@@ -20,6 +20,22 @@ two closing prices both match 200 shares with zero imbalance. The morning
 trade breaks the tie. Run `--explain-auctions FILE` to inspect every price
 level considered by the engine and the rule that picked the winner.
 
+**Try it visually:** run the command below from a checkout with Java 17 and
+Maven, then open the loopback URL printed by the JAR. Set the opening trade
+to 32.30 and rerun: watch the selected closing row move from 31.90 to 32.40.
+The engine computes your edit; no account, Node installation or external
+service is needed.
+
+```bash
+mvn -q package -DskipTests
+java -jar target/limitforge-engine-1.0.0.jar --auction-lab
+```
+
+The dashboard's **Explore the auction lab** link opens the same interface
+in replay mode, with three verified examples and no backend requirement.
+For a single HTML file you can share, run `python3 scripts/package-auction-replay.py`
+or download the `auction-lab-replay` artifact from a CI run containing this lab.
+
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):
 

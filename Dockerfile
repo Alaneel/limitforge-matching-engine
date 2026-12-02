@@ -4,6 +4,7 @@ WORKDIR /workspace
 COPY pom.xml ./
 RUN mvn --batch-mode --no-transfer-progress dependency:go-offline
 COPY src ./src
+COPY ui/public/auction-lab ./ui/public/auction-lab
 RUN mvn --batch-mode --no-transfer-progress package -DskipTests
 
 FROM eclipse-temurin:17-jre-noble

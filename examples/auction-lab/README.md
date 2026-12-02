@@ -30,6 +30,25 @@ quantity columns, but the closer price is now **32.40**.
 
 ## Reading any decision
 
+**Use the browser lab:** launch `java -jar target/limitforge-engine-1.0.0.jar --auction-lab`
+and open the address it prints. The JAR hosts both the page and the real Java
+engine on loopback; Ctrl-C stops it. Optional example: `--auction-lab 8081`
+requests a specific port. The browser exercise accepts positive prices up to
+999.99 with at most two decimal places. That's a UI limit for this synthetic
+stock, not the engine's decimal limit. Use the JSON CLI to edit other fields.
+
+The dashboard links to a static version: switch between the original close,
+a higher reference price and a non-crossing bid. These are **stored Java
+reports**, not live calculations. From the repo root, run
+`python3 scripts/auction-lab-fixtures.py --check` against a freshly built JAR
+to verify all three reports. To update them after an intentional rule change,
+run the script without `--check`.
+
+For a portable copy, run `python3 scripts/package-auction-replay.py` from
+the repository root. Open `target/auction-lab-replay.html` directly or send
+that one file to a reader. Its script, style and three Java results are
+embedded; browsing them makes no network requests and does not need Java.
+
 Each row corresponds to a distinct submitted limit price. Eligible buys are
 market buys plus limits at or above that price; eligible sells are market sells
 plus limits at or below it. Quantities are **remaining shares**, not order counts.

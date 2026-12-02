@@ -1,8 +1,8 @@
 # LimitForge Dashboard
 
 An interactive companion UI for the LimitForge matching engine. It presents a
-sample trading session through market statistics, order-book depth, execution
-history, rejected orders, and client positions.
+sample trading session through market statistics, an illustrative depth chart,
+execution history, rejected orders, and client positions.
 
 ## Prerequisites
 
@@ -15,7 +15,11 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Open the printed local URL. Select **Explore the auction lab** for the three
+verified closing auctions. The static page displays committed engine results;
+it has no live backend and makes no requests to the visitor's localhost.
+To enter custom prices, start the [Java browser lab](../examples/auction-lab/)
+from the repository root instead. Both modes share the same HTML and script.
 
 ## Verification
 

@@ -104,6 +104,11 @@ export default function Home() {
         </button>
       </section>
 
+      <aside className="auction-entry" aria-label="Interactive matching rule">
+        <div><strong>Which price wins the close?</strong><span>Two prices can fill the same order. Inspect the engine’s deciding rule.</span></div>
+        <a href="/auction-lab/index.html">Explore the auction lab</a>
+      </aside>
+
       {view === "overview" && (
         <div className="dashboard-grid">
           <section className="panel chart-panel">

@@ -291,7 +291,7 @@ public final class SimulationServer {
         return value == null || value.isBlank();
     }
 
-    private static void requireJson(HttpExchange exchange) {
+    static void requireJson(HttpExchange exchange) {
         String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
         if (contentType == null || !contentType.toLowerCase().startsWith("application/json")) {
             throw new RequestException(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json");
@@ -314,14 +314,14 @@ public final class SimulationServer {
         writeJson(exchange, status, JSON.writeValueAsBytes(value));
     }
 
-    private static void writeJson(HttpExchange exchange, int status, byte[] body) throws IOException {
+    static void writeJson(HttpExchange exchange, int status, byte[] body) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.sendResponseHeaders(status, body.length);
         exchange.getResponseBody().write(body);
     }
 
-    private static void error(HttpExchange exchange, int status, String code, String message)
+    static void error(HttpExchange exchange, int status, String code, String message)
         throws IOException {
         json(exchange, status, Map.of("error", Map.of("code", code, "message", message)));
     }
@@ -341,7 +341,7 @@ public final class SimulationServer {
             this.code = code;
         }
 
-        private int status() {
+        int status() {
             return status;
         }
 

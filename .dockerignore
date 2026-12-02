@@ -6,7 +6,10 @@ docs
 examples
 logs
 target
-ui
+ui/*
+!ui/public/
+ui/public/*
+!ui/public/auction-lab/
 *.iml
 *.log
 output_*

@@ -114,6 +114,12 @@ neither the HTTP response nor `--simulate` adds these candidate lists.
 See the [auction lab](../examples/auction-lab/) for a worked closing example,
 candidate quantities, tie-break reasons, and the no-price cases.
 
+`--auction-lab [PORT]` is a separate, loopback-only browser launcher.
+It serves bundled assets and accepts same-origin JSON requests at
+`POST /auction-lab/run` using the same explanation operation. The normal
+API server does **not** register the lab. The static dashboard replays
+committed results; it does not reach into a visitor's localhost.
+
 ## Request boundaries
 
 - `Content-Type` must be `application/json`.

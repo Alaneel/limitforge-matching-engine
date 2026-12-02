@@ -1,0 +1,336 @@
+{
+  "request": {
+    "clients": [
+      {
+        "clientId": "BUYER",
+        "currencies": [
+          "SGD"
+        ],
+        "positionCheck": false,
+        "rating": 1
+      },
+      {
+        "clientId": "SELLER",
+        "currencies": [
+          "SGD"
+        ],
+        "positionCheck": false,
+        "rating": 1
+      }
+    ],
+    "instruments": [
+      {
+        "instrumentId": "SIA",
+        "currency": "SGD",
+        "lotSize": 100
+      }
+    ],
+    "orders": [
+      {
+        "orderId": "OS",
+        "clientId": "SELLER",
+        "instrumentId": "SIA",
+        "side": "SELL",
+        "type": "LIMIT",
+        "time": "09:28:00",
+        "price": 32.00,
+        "quantity": 100
+      },
+      {
+        "orderId": "OB",
+        "clientId": "BUYER",
+        "instrumentId": "SIA",
+        "side": "BUY",
+        "type": "LIMIT",
+        "time": "09:29:00",
+        "price": 32.00,
+        "quantity": 100
+      },
+      {
+        "orderId": "CS",
+        "clientId": "SELLER",
+        "instrumentId": "SIA",
+        "side": "SELL",
+        "type": "LIMIT",
+        "time": "16:00:00",
+        "price": 31.90,
+        "quantity": 200
+      },
+      {
+        "orderId": "CB",
+        "clientId": "BUYER",
+        "instrumentId": "SIA",
+        "side": "BUY",
+        "type": "LIMIT",
+        "time": "16:02:00",
+        "price": 32.40,
+        "quantity": 200
+      }
+    ]
+  },
+  "presets": [
+    {
+      "id": "baseline",
+      "opening": "32.00",
+      "bid": "32.40",
+      "report": {
+        "simulation": {
+          "executions": [
+            {
+              "time": "09:30",
+              "instrument": "SIA",
+              "price": 32.00,
+              "quantity": 100,
+              "seller": "SELLER",
+              "buyer": "BUYER"
+            },
+            {
+              "time": "16:10",
+              "instrument": "SIA",
+              "price": 31.90,
+              "quantity": 200,
+              "seller": "SELLER",
+              "buyer": "BUYER"
+            }
+          ],
+          "rejections": [],
+          "positions": [
+            {
+              "clientId": "BUYER",
+              "instrument": "SIA",
+              "netPosition": 300
+            },
+            {
+              "clientId": "SELLER",
+              "instrument": "SIA",
+              "netPosition": -300
+            }
+          ],
+          "openPrices": {
+            "SIA": 32.00
+          },
+          "closePrices": {
+            "SIA": 31.90
+          }
+        },
+        "auctions": [
+          {
+            "phase": "OPEN",
+            "instrument": "SIA",
+            "decision": {
+              "referencePrice": null,
+              "clearingPrice": 32.00,
+              "reason": "ONLY_CANDIDATE",
+              "candidates": [
+                {
+                  "price": 32.00,
+                  "buyQuantity": 100,
+                  "sellQuantity": 100,
+                  "matchedQuantity": 100,
+                  "imbalance": 0
+                }
+              ]
+            }
+          },
+          {
+            "phase": "CLOSE",
+            "instrument": "SIA",
+            "decision": {
+              "referencePrice": 32.00,
+              "clearingPrice": 31.90,
+              "reason": "NEAREST_REFERENCE",
+              "candidates": [
+                {
+                  "price": 31.90,
+                  "buyQuantity": 200,
+                  "sellQuantity": 200,
+                  "matchedQuantity": 200,
+                  "imbalance": 0
+                },
+                {
+                  "price": 32.40,
+                  "buyQuantity": 200,
+                  "sellQuantity": 200,
+                  "matchedQuantity": 200,
+                  "imbalance": 0
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "higher-open",
+      "opening": "32.30",
+      "bid": "32.40",
+      "report": {
+        "simulation": {
+          "executions": [
+            {
+              "time": "09:30",
+              "instrument": "SIA",
+              "price": 32.30,
+              "quantity": 100,
+              "seller": "SELLER",
+              "buyer": "BUYER"
+            },
+            {
+              "time": "16:10",
+              "instrument": "SIA",
+              "price": 32.40,
+              "quantity": 200,
+              "seller": "SELLER",
+              "buyer": "BUYER"
+            }
+          ],
+          "rejections": [],
+          "positions": [
+            {
+              "clientId": "BUYER",
+              "instrument": "SIA",
+              "netPosition": 300
+            },
+            {
+              "clientId": "SELLER",
+              "instrument": "SIA",
+              "netPosition": -300
+            }
+          ],
+          "openPrices": {
+            "SIA": 32.30
+          },
+          "closePrices": {
+            "SIA": 32.40
+          }
+        },
+        "auctions": [
+          {
+            "phase": "OPEN",
+            "instrument": "SIA",
+            "decision": {
+              "referencePrice": null,
+              "clearingPrice": 32.30,
+              "reason": "ONLY_CANDIDATE",
+              "candidates": [
+                {
+                  "price": 32.30,
+                  "buyQuantity": 100,
+                  "sellQuantity": 100,
+                  "matchedQuantity": 100,
+                  "imbalance": 0
+                }
+              ]
+            }
+          },
+          {
+            "phase": "CLOSE",
+            "instrument": "SIA",
+            "decision": {
+              "referencePrice": 32.30,
+              "clearingPrice": 32.40,
+              "reason": "NEAREST_REFERENCE",
+              "candidates": [
+                {
+                  "price": 31.90,
+                  "buyQuantity": 200,
+                  "sellQuantity": 200,
+                  "matchedQuantity": 200,
+                  "imbalance": 0
+                },
+                {
+                  "price": 32.40,
+                  "buyQuantity": 200,
+                  "sellQuantity": 200,
+                  "matchedQuantity": 200,
+                  "imbalance": 0
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-cross",
+      "opening": "32.00",
+      "bid": "31.80",
+      "report": {
+        "simulation": {
+          "executions": [
+            {
+              "time": "09:30",
+              "instrument": "SIA",
+              "price": 32.00,
+              "quantity": 100,
+              "seller": "SELLER",
+              "buyer": "BUYER"
+            }
+          ],
+          "rejections": [],
+          "positions": [
+            {
+              "clientId": "BUYER",
+              "instrument": "SIA",
+              "netPosition": 100
+            },
+            {
+              "clientId": "SELLER",
+              "instrument": "SIA",
+              "netPosition": -100
+            }
+          ],
+          "openPrices": {
+            "SIA": 32.00
+          },
+          "closePrices": {}
+        },
+        "auctions": [
+          {
+            "phase": "OPEN",
+            "instrument": "SIA",
+            "decision": {
+              "referencePrice": null,
+              "clearingPrice": 32.00,
+              "reason": "ONLY_CANDIDATE",
+              "candidates": [
+                {
+                  "price": 32.00,
+                  "buyQuantity": 100,
+                  "sellQuantity": 100,
+                  "matchedQuantity": 100,
+                  "imbalance": 0
+                }
+              ]
+            }
+          },
+          {
+            "phase": "CLOSE",
+            "instrument": "SIA",
+            "decision": {
+              "referencePrice": 32.00,
+              "clearingPrice": null,
+              "reason": "NO_CROSS",
+              "candidates": [
+                {
+                  "price": 31.80,
+                  "buyQuantity": 200,
+                  "sellQuantity": 0,
+                  "matchedQuantity": 0,
+                  "imbalance": 200
+                },
+                {
+                  "price": 31.90,
+                  "buyQuantity": 0,
+                  "sellQuantity": 200,
+                  "matchedQuantity": 0,
+                  "imbalance": 200
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

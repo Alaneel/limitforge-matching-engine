@@ -71,6 +71,22 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>ui/public/auction-lab</directory>
+                <targetPath>auction-lab</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>index.html</include>
+                    <include>lab.js</include>
+                    <include>style.css</include>
+                    <include>examples.json</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

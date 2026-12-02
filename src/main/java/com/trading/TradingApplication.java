@@ -3,6 +3,7 @@ package com.trading;
 import com.trading.csv.CSVReader;
 import com.trading.csv.CSVWriter;
 import com.trading.api.SimulationCli;
+import com.trading.api.AuctionLabServer;
 import com.trading.engine.OrderMatchingEngine;
 import com.trading.fix.FIXServer;
 import com.trading.model.*;
@@ -49,8 +50,9 @@ public class TradingApplication {
                 case "--simulate" -> SimulationCli.run(commandArgs, System.out, System.err);
                 case "--compare" -> SimulationCli.runCompare(commandArgs, System.out, System.err);
                 case "--explain-auctions" -> SimulationCli.explainAuctions(commandArgs, System.out, System.err);
+                case "--auction-lab" -> AuctionLabServer.run(commandArgs, System.out, System.err);
                 default -> {
-                    System.err.println("Usage: java -jar limitforge.jar [--simulate FILE | --compare BEFORE AFTER | --explain-auctions FILE]");
+                    System.err.println("Usage: java -jar limitforge.jar [--simulate FILE | --compare BEFORE AFTER | --explain-auctions FILE | --auction-lab [PORT]]");
                     yield 2;
                 }
             };
