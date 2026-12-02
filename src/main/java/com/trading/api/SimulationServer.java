@@ -120,14 +120,19 @@ public final class SimulationServer {
 
     /** Runs an already-read request through the same bounded HTTP operation. */
     static byte[] simulateJson(byte[] body) throws IOException {
-        return runBatch(body, false);
+        return JSON.writeValueAsBytes(runBatch(body, false).simulation());
     }
 
     static byte[] explainAuctions(byte[] body) throws IOException {
+        return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(auctionReport(body));
+    }
+
+    /** Typed evidence lets local views choose a writer without reparsing prices. */
+    static AuctionReport auctionReport(byte[] body) throws IOException {
         return runBatch(body, true);
     }
 
-    private static byte[] runBatch(byte[] body, boolean captureAuctions) throws IOException {
+    private static AuctionReport runBatch(byte[] body, boolean captureAuctions) throws IOException {
         requireBounded(body);
         final SimulationRequest request;
         try {
@@ -159,9 +164,7 @@ public final class SimulationServer {
         try {
             engine.processOrders(orders);
             SimulationResponse simulation = response(engine);
-            if (!captureAuctions) return JSON.writeValueAsBytes(simulation);
-            return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(
-                new AuctionReport(simulation, engine.getAuctionEvidence()));
+            return new AuctionReport(simulation, engine.getAuctionEvidence());
         } finally {
             engine.shutdown();
         }

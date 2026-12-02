@@ -1,7 +1,9 @@
 package com.trading.api;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.PrintStream;
+import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -33,7 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AuctionLabServerTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final String SCENARIO = """
         {
           "clients":[
@@ -107,26 +111,107 @@ class AuctionLabServerTest {
     }
 
     @Test
+    void exactDecimalViewKeepsOppositeSidesOfTheMidpointDistinct() throws Exception {
+        for (String[] example : List.of(
+            new String[] {"32.149999999999999999999999999999", "31.90", "NEAREST_REFERENCE"},
+            new String[] {"32.150000000000000000000000000001", "32.40", "NEAREST_REFERENCE"},
+            new String[] {"32.15", "32.40", "HIGHEST_PRICE"}
+        )) {
+            ObjectNode input = requestFor(corpus().path("request"), example[0], "32.40");
+            for (JsonNode order : input.path("orders")) assertTrue(order.path("price").isTextual());
+            String body = JSON.writeValueAsString(input);
+            HttpResponse<String> response = postAt("/auction-lab/run-view", body, "application/json", server.origin());
+            assertEquals(200, response.statusCode(), response.body());
+            JsonNode report = JSON.readTree(response.body());
+            assertPriceAndQuantityTypes(report, true);
+            JsonNode opening = report.at("/auctions/0/decision");
+            JsonNode closing = report.at("/auctions/1/decision");
+            assertEquals(example[0], opening.path("clearingPrice").asText());
+            assertEquals(example[0], opening.at("/candidates/0/price").asText());
+            assertEquals(example[0], closing.path("referencePrice").asText());
+            assertEquals(example[1], closing.path("clearingPrice").asText());
+            assertEquals(example[2], closing.path("reason").asText());
+            assertEquals("31.90", closing.at("/candidates/0/price").asText());
+            assertEquals("32.40", closing.at("/candidates/1/price").asText());
+            assertEquals(example[0], report.at("/simulation/openPrices/SIA").asText());
+            assertEquals(example[1], report.at("/simulation/closePrices/SIA").asText());
+            assertEquals(example[0], report.at("/simulation/executions/0/price").asText());
+            assertEquals(example[1], report.at("/simulation/executions/1/price").asText());
+            assertEquals(100, report.at("/simulation/executions/0/quantity").asInt());
+            assertEquals(200, report.at("/simulation/executions/1/quantity").asInt());
+            assertEquals(300, report.at("/simulation/positions/0/netPosition").asInt());
+            assertEquals(-300, report.at("/simulation/positions/1/netPosition").asInt());
+
+            // The isolated view writer must not change the existing local route,
+            // CLI explanation, or ordinary simulation JSON numeric contract.
+            HttpResponse<String> legacyResponse = post(body, "application/json", server.origin());
+            assertEquals(200, legacyResponse.statusCode(), legacyResponse.body());
+            JsonNode legacy = JSON.readTree(legacyResponse.body());
+            assertPriceAndQuantityTypes(legacy, false);
+            assertEquals(0, new BigDecimal(example[0]).compareTo(
+                legacy.at("/auctions/1/decision/referencePrice").decimalValue()));
+            assertEquals(legacy, JSON.readTree(SimulationServer.explainAuctions(body.getBytes(StandardCharsets.UTF_8))));
+            JsonNode ordinary = JSON.readTree(SimulationServer.simulateJson(body.getBytes(StandardCharsets.UTF_8)));
+            assertEquals(legacy.path("simulation"), ordinary);
+        }
+    }
+
+    @Test
+    void decimalStringsRetainCompactExponentNotationFromBigDecimalToString() throws Exception {
+        ObjectNode input = requestFor(corpus().path("request"), "1E-10000", "32.40");
+        HttpResponse<String> response = postAt("/auction-lab/run-view", JSON.writeValueAsString(input),
+            "application/json", null);
+        assertEquals(200, response.statusCode(), response.body());
+        JsonNode report = JSON.readTree(response.body());
+        assertEquals("1E-10000", report.at("/auctions/1/decision/referencePrice").asText());
+        assertEquals("1E-10000", report.at("/simulation/executions/0/price").asText());
+        assertTrue(response.body().length() < 10_000, "The view must not expand decimal exponents");
+        assertPriceAndQuantityTypes(report, true);
+    }
+
+    @Test
+    void everyBundledReplayMatchesTheCompleteLiveDecimalView() throws Exception {
+        JsonNode examples = corpus();
+        assertEquals(5, examples.path("presets").size());
+        for (JsonNode preset : examples.path("presets")) {
+            ObjectNode input = requestFor(examples.path("request"), preset.path("opening").textValue(),
+                preset.path("bid").textValue());
+            HttpResponse<String> response = postAt("/auction-lab/run-view", JSON.writeValueAsString(input),
+                "application/json", server.origin());
+            assertEquals(200, response.statusCode(), preset.path("id").asText() + ": " + response.body());
+            JsonNode actual = JSON.readTree(response.body());
+            assertPriceAndQuantityTypes(actual, true);
+            assertEquals(preset.path("report"), actual, preset.path("id").asText());
+        }
+    }
+
+    @Test
     void sharesBoundedInputAndSchemaErrorsWithTheOrdinaryApi() throws Exception {
-        assertError(post("{", "application/json", null), 400, "INVALID_JSON");
-        assertError(post("{}", "application/json", null), 400, "INVALID_REQUEST");
-        assertError(post("null", "application/json", null), 400, "INVALID_REQUEST");
-        assertError(post(SCENARIO, "text/plain", null), 415, "UNSUPPORTED_MEDIA_TYPE");
-        assertError(post(" ".repeat(1_048_577), "application/json", null), 413, "REQUEST_TOO_LARGE");
+        for (String path : List.of("/auction-lab/run", "/auction-lab/run-view")) {
+            assertError(postAt(path, "{", "application/json", null), 400, "INVALID_JSON");
+            assertError(postAt(path, "{}", "application/json", null), 400, "INVALID_REQUEST");
+            assertError(postAt(path, "null", "application/json", null), 400, "INVALID_REQUEST");
+            assertError(postAt(path, SCENARIO, "text/plain", null), 415, "UNSUPPORTED_MEDIA_TYPE");
+            assertError(postAt(path, " ".repeat(1_048_577), "application/json", null), 413, "REQUEST_TOO_LARGE");
+        }
     }
 
     @Test
     void rejectsForeignOrAmbiguousOriginsWithoutCors() throws Exception {
         for (String origin : List.of("https://evil.example", "null", "http://localhost:" + server.port(),
             server.origin() + "/", "http://127.0.0.1:" + (server.port() == 65_535 ? 1 : server.port() + 1))) {
-            HttpResponse<String> response = post(SCENARIO, "application/json", origin);
-            assertError(response, 403, "FORBIDDEN_ORIGIN");
-            assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+            for (String path : List.of("/auction-lab/run", "/auction-lab/run-view")) {
+                HttpResponse<String> response = postAt(path, SCENARIO, "application/json", origin);
+                assertError(response, 403, "FORBIDDEN_ORIGIN");
+                assertTrue(response.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+            }
         }
-        HttpRequest duplicate = request("/auction-lab/run").header("Content-Type", "application/json")
-            .header("Origin", server.origin()).header("Origin", "https://evil.example")
-            .POST(HttpRequest.BodyPublishers.ofString(SCENARIO)).build();
-        assertError(client.send(duplicate, HttpResponse.BodyHandlers.ofString()), 403, "FORBIDDEN_ORIGIN");
+        for (String path : List.of("/auction-lab/run", "/auction-lab/run-view")) {
+            HttpRequest duplicate = request(path).header("Content-Type", "application/json")
+                .header("Origin", server.origin()).header("Origin", "https://evil.example")
+                .POST(HttpRequest.BodyPublishers.ofString(SCENARIO)).build();
+            assertError(client.send(duplicate, HttpResponse.BodyHandlers.ofString()), 403, "FORBIDDEN_ORIGIN");
+        }
     }
 
     @Test
@@ -144,16 +229,19 @@ class AuctionLabServerTest {
     void rejectsNonAllowlistedPathsAndMethods() throws Exception {
         for (String path : List.of("/", "/auction-lab/", "/auction-lab/pom.xml", "/auction-lab/../pom.xml",
             "/auction-lab/%2e%2e/pom.xml", "/auction-lab/%69ndex.html", "/auction-lab/index.html/extra",
-            "/auction-lab/index.html?file=pom.xml", "/api/v1/simulations")) {
+            "/auction-lab/index.html?file=pom.xml", "/auction-lab/run-view/extra", "/auction-lab/run%2dview",
+            "/api/v1/simulations")) {
             assertEquals(404, get(path).statusCode(), path);
         }
-        HttpResponse<String> run = get("/auction-lab/run");
-        assertEquals(405, run.statusCode());
-        assertEquals("POST", run.headers().firstValue("Allow").orElseThrow());
-        HttpResponse<String> options = client.send(request("/auction-lab/run")
-            .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(405, options.statusCode());
-        assertTrue(options.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+        for (String path : List.of("/auction-lab/run", "/auction-lab/run-view")) {
+            HttpResponse<String> run = get(path);
+            assertEquals(405, run.statusCode());
+            assertEquals("POST", run.headers().firstValue("Allow").orElseThrow());
+            HttpResponse<String> options = client.send(request(path)
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(405, options.statusCode());
+            assertTrue(options.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+        }
         HttpResponse<String> asset = client.send(request("/auction-lab/index.html")
             .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(405, asset.statusCode());
@@ -164,7 +252,7 @@ class AuctionLabServerTest {
     void ordinaryApiDoesNotExposeTheOptInLab() throws Exception {
         try (SimulationServer.RunningServer ordinary = SimulationServer.create(0)) {
             ordinary.start();
-            for (String path : List.of("/auction-lab/index.html", "/auction-lab/mode.json", "/auction-lab/run")) {
+            for (String path : List.of("/auction-lab/index.html", "/auction-lab/mode.json", "/auction-lab/run", "/auction-lab/run-view")) {
                 HttpResponse<String> response = client.send(HttpRequest.newBuilder(
                     URI.create("http://127.0.0.1:" + ordinary.port() + path)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -233,10 +321,63 @@ class AuctionLabServerTest {
     }
 
     private HttpResponse<String> post(String body, String contentType, String origin) throws Exception {
-        HttpRequest.Builder builder = request("/auction-lab/run").header("Content-Type", contentType);
+        return postAt("/auction-lab/run", body, contentType, origin);
+    }
+
+    private HttpResponse<String> postAt(String path, String body, String contentType, String origin) throws Exception {
+        HttpRequest.Builder builder = request(path).header("Content-Type", contentType);
         if (origin != null) builder.header("Origin", origin);
         return client.send(builder.POST(HttpRequest.BodyPublishers.ofString(body)).build(),
             HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static JsonNode corpus() throws Exception {
+        try (var input = AuctionLabServerTest.class.getResourceAsStream("/auction-lab/examples.json")) {
+            assertNotNull(input);
+            return JSON.readTree(input);
+        }
+    }
+
+    private static ObjectNode requestFor(JsonNode base, String opening, String bid) {
+        ObjectNode request = base.deepCopy();
+        for (JsonNode order : request.path("orders")) {
+            assertTrue(order.path("price").isTextual(), "The bundled form base must retain decimal strings");
+            if (List.of("OS", "OB").contains(order.path("orderId").asText())) {
+                ((ObjectNode) order).put("price", opening);
+            } else if ("CB".equals(order.path("orderId").asText())) {
+                ((ObjectNode) order).put("price", bid);
+            }
+        }
+        return request;
+    }
+
+    private static void assertPriceAndQuantityTypes(JsonNode report, boolean textual) {
+        JsonNode simulation = report.path("simulation");
+        for (JsonNode execution : simulation.path("executions")) {
+            assertPriceType(execution.path("price"), textual);
+            assertTrue(execution.path("quantity").isIntegralNumber());
+        }
+        for (JsonNode position : simulation.path("positions")) {
+            assertTrue(position.path("netPosition").isIntegralNumber());
+        }
+        for (String field : List.of("openPrices", "closePrices")) {
+            for (JsonNode price : simulation.path(field)) assertPriceType(price, textual);
+        }
+        for (JsonNode auction : report.path("auctions")) {
+            JsonNode decision = auction.path("decision");
+            assertPriceType(decision.path("referencePrice"), textual);
+            assertPriceType(decision.path("clearingPrice"), textual);
+            for (JsonNode candidate : decision.path("candidates")) {
+                assertPriceType(candidate.path("price"), textual);
+                for (String field : List.of("buyQuantity", "sellQuantity", "matchedQuantity", "imbalance")) {
+                    assertTrue(candidate.path(field).isIntegralNumber(), field);
+                }
+            }
+        }
+    }
+
+    private static void assertPriceType(JsonNode price, boolean textual) {
+        assertTrue(price.isNull() || (textual ? price.isTextual() : price.isNumber()), price.toString());
     }
 
     private String rawRequest(String hostHeaders) throws Exception {

@@ -2,7 +2,14 @@
 """Generate or verify static Auction Lab replays using the actual Java CLI.
 
 Uses only Python's standard library. Decimal JSON tokens stay Decimal values
-through parsing and serialization; they are never converted to binary floats.
+through engine input/output parsing; they are never converted to binary floats.
+The browser fixture represents every price as an exact decimal string.
+
+Midpoint oracle, independent of the engine: closing candidates 31.90 and 32.40
+both pair 200 shares with zero imbalance, so their midpoint is exactly 32.15.
+The below-midpoint reference must select 31.90; the above-midpoint reference
+must select 32.40. Both decisions must be NEAREST_REFERENCE. Integer-ratio
+comparisons avoid rounding either reference in Python's default Decimal context.
 """
 
 import argparse
@@ -22,6 +29,8 @@ PRESETS = (
     ("baseline", "32.00", "32.40"),
     ("higher-open", "32.30", "32.40"),
     ("no-cross", "32.00", "31.80"),
+    ("below-midpoint", "32.149999999999999999999999999999", "32.40"),
+    ("above-midpoint", "32.150000000000000000000000000001", "32.40"),
 )
 
 
@@ -110,6 +119,60 @@ def scenario(request, opening, bid):
     return result
 
 
+def browser_prices(value, field=None):
+    """Stringify price fields only, preserving quantities, booleans, and nulls.
+
+    str(Decimal) preserves the CLI's positive decimal token representation,
+    including trailing zeros and all digits, like BigDecimal.toString here.
+    No arithmetic, quantization, or float conversion participates in this step.
+    """
+    if field in {"price", "referencePrice", "clearingPrice"}:
+        if value is None:
+            return None
+        if not isinstance(value, (Decimal, int)) or isinstance(value, bool):
+            raise ValueError(f"Expected an exact numeric {field}, not {type(value).__name__}")
+        if isinstance(value, Decimal) and not value.is_finite():
+            raise ValueError(f"Non-finite {field}")
+        return str(value)
+    if field in {"openPrices", "closePrices"}:
+        if not isinstance(value, dict):
+            raise ValueError(f"Expected a {field} price map")
+        return {key: browser_prices(price, "price") for key, price in value.items()}
+    if isinstance(value, dict):
+        return {key: browser_prices(entry, key) for key, entry in value.items()}
+    if isinstance(value, list):
+        return [browser_prices(entry) for entry in value]
+    return value
+
+
+def check_midpoint_report(preset_id, opening, report):
+    if preset_id not in {"below-midpoint", "above-midpoint"}:
+        return
+    reference = Decimal(opening)
+    numerator, denominator = reference.as_integer_ratio()
+    middle_numerator, middle_denominator = Decimal("32.15").as_integer_ratio()
+    offset = numerator * middle_denominator - middle_numerator * denominator
+    if (preset_id == "below-midpoint" and offset >= 0) or (preset_id == "above-midpoint" and offset <= 0):
+        raise ValueError(f"{preset_id}: reference must lie strictly on its documented side of 32.15")
+    winner = Decimal("31.90") if offset < 0 else Decimal("32.40")
+    closes = [row for row in report.get("auctions", []) if row.get("phase") == "CLOSE" and row.get("instrument") == "SIA"]
+    if len(closes) != 1:
+        raise ValueError(f"{preset_id}: expected exactly one SIA closing decision")
+    decision = closes[0]["decision"]
+    rows = [(row["price"], row["buyQuantity"], row["sellQuantity"], row["matchedQuantity"], row["imbalance"])
+            for row in decision["candidates"]]
+    expected_rows = [(Decimal("31.90"), 200, 200, 200, 0), (Decimal("32.40"), 200, 200, 200, 0)]
+    simulation = report["simulation"]
+    closing_fills = [fill for fill in simulation["executions"] if fill["instrument"] == "SIA" and fill["time"] in {"16:10", "16:10:00"}]
+    if (decision["referencePrice"] != reference or decision["clearingPrice"] != winner
+            or decision["reason"] != "NEAREST_REFERENCE" or rows != expected_rows
+            or simulation["openPrices"].get("SIA") != reference
+            or simulation["closePrices"].get("SIA") != winner
+            or len(closing_fills) != 1 or closing_fills[0]["price"] != winner
+            or closing_fills[0]["quantity"] != 200 or simulation["rejections"]):
+        raise ValueError(f"{preset_id}: real engine output violates the independent midpoint oracle (winner {winner}, NEAREST_REFERENCE)")
+
+
 def run_engine(jar, request, preset_id, directory):
     request_file = directory / f"{preset_id}.json"
     request_file.write_text(exact_json(request) + "\n", encoding="utf-8")
@@ -146,16 +209,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="limitforge-auction-lab-") as temporary:
         for preset_id, opening, bid in PRESETS:
             report = run_engine(jar, scenario(request, opening, bid), preset_id, Path(temporary))
+            check_midpoint_report(preset_id, opening, report)
             presets.append({"id": preset_id, "opening": opening, "bid": bid, "report": report})
-    fixture = (exact_json({"request": request, "presets": presets}) + "\n").encode("utf-8")
+    fixture = (exact_json(browser_prices({"request": request, "presets": presets})) + "\n").encode("utf-8")
     if args.check:
         if not OUTPUT.is_file() or OUTPUT.read_bytes() != fixture:
             raise ValueError("Auction Lab fixture differs from the canonical request or live Java output; regenerate it with python3 scripts/auction-lab-fixtures.py")
-        print("Verified all 3 Auction Lab presets and the complete fixture against the Java JAR.")
+        print(f"Verified all {len(PRESETS)} Auction Lab presets and the complete fixture against the Java JAR.")
     else:
         OUTPUT.parent.mkdir(parents=True, exist_ok=True)
         OUTPUT.write_bytes(fixture)
-        print(f"Generated all 3 Auction Lab presets from the Java JAR: {OUTPUT.relative_to(ROOT)}")
+        print(f"Generated all {len(PRESETS)} Auction Lab presets from the Java JAR: {OUTPUT.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

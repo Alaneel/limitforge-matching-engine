@@ -1,11 +1,16 @@
 package com.trading.api;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectWriter;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AuctionLabServer {
     private static final String ROOT = "/auction-lab/";
     private static final String RUN_PATH = ROOT + "run";
+    private static final String RUN_VIEW_PATH = ROOT + "run-view";
     private static final String MODE_PATH = ROOT + "mode.json";
     private static final Map<String, String> STATIC_TYPES = Map.of(
         ROOT + "index.html", "text/html; charset=utf-8",
@@ -27,8 +33,15 @@ public final class AuctionLabServer {
         ROOT + "examples.json", "application/json; charset=utf-8"
     );
     private static final byte[] LIVE_MODE = "{\"mode\":\"live\"}".getBytes(StandardCharsets.UTF_8);
+    private static final ObjectWriter VIEW_JSON = viewWriter();
 
     private AuctionLabServer() {
+    }
+
+    private static ObjectWriter viewWriter() {
+        SimpleModule prices = new SimpleModule();
+        prices.addSerializer(BigDecimal.class, ToStringSerializer.instance);
+        return new ObjectMapper().registerModule(prices).writerWithDefaultPrettyPrinter();
     }
 
     /** Starts a background host; HttpServer keeps the application alive until shutdown. */
@@ -92,7 +105,7 @@ public final class AuctionLabServer {
                 SimulationServer.error(exchange, 404, "NOT_FOUND", "Route not found");
                 return;
             }
-            if (RUN_PATH.equals(path)) {
+            if (RUN_PATH.equals(path) || RUN_VIEW_PATH.equals(path)) {
                 if (!method(exchange, "POST")) return;
                 List<String> origins = exchange.getRequestHeaders().get("Origin");
                 if (origins != null && !singleHeaderEquals(exchange, "Origin", "http://" + authority)) {
@@ -101,7 +114,10 @@ public final class AuctionLabServer {
                 }
                 SimulationServer.requireJson(exchange);
                 byte[] input = SimulationServer.readBounded(exchange.getRequestBody());
-                SimulationServer.writeJson(exchange, 200, SimulationServer.explainAuctions(input));
+                byte[] response = RUN_VIEW_PATH.equals(path)
+                    ? VIEW_JSON.writeValueAsBytes(SimulationServer.auctionReport(input))
+                    : SimulationServer.explainAuctions(input);
+                SimulationServer.writeJson(exchange, 200, response);
                 return;
             }
             if (MODE_PATH.equals(path)) {

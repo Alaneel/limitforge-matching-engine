@@ -49,6 +49,12 @@ uses a 96-bit coefficient. This is not a limitation of Rust, nor a claim that
 venues use such prices. Choose an exact representation or version the input
 contract deliberately; do not silently round an accepted request.
 
+This is now visible without reading a test: two opening trades that a browser
+`Number` cannot distinguish yield **different closing prices** in the
+[midpoint experiment](../examples/auction-lab/#can-the-30th-decimal-place-change-the-close).
+Prices cross the browser boundary as decimal strings; only the Java engine
+ranks candidates. A browser-native port should pass this pair as well.
+
 ## What would change the decision?
 
 1. Run a small Rust/Wasm spike for the opening auction on a static page. Edit

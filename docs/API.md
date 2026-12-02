@@ -116,7 +116,13 @@ candidate quantities, tie-break reasons, and the no-price cases.
 
 `--auction-lab [PORT]` is a separate, loopback-only browser launcher.
 It serves bundled assets and accepts same-origin JSON requests at
-`POST /auction-lab/run` using the same explanation operation. The normal
+`POST /auction-lab/run` using the same explanation operation. The browser
+instead posts to `/auction-lab/run-view`: the response has the same structure
+and matching rules, but prices are **decimal strings**, including the price
+maps and auction candidates. Share quantities remain JSON numbers and an
+absent decision price is still `null`. The browser also sends the form's
+prices as decimal strings, so JSON number parsing cannot erase a price digit.
+The existing `/run`, CLI and public simulation outputs keep numeric prices. The normal
 API server does **not** register the lab. The static dashboard replays
 committed results; it does not reach into a visitor's localhost.
 

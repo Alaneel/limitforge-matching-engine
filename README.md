@@ -32,7 +32,10 @@ java -jar target/limitforge-engine-1.0.0.jar --auction-lab
 ```
 
 The dashboard's **Explore the auction lab** link opens the same interface
-in replay mode, with three verified examples and no backend requirement.
+in replay mode, with five verified examples and no backend requirement.
+Try **Just below the midpoint** and **Just above the midpoint**: two opening
+prices that JavaScript's usual number type sees as identical pick different
+closing prices. [See the two exact inputs and why the winner changes](examples/auction-lab/#can-the-30th-decimal-place-change-the-close).
 For a single HTML file you can share, run `python3 scripts/package-auction-replay.py`
 or download the `auction-lab-replay` artifact from a CI run containing this lab.
 

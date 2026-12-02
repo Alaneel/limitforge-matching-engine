@@ -28,25 +28,44 @@ quantity columns, but the closer price is now **32.40**.
 
 </details>
 
+## Can the 30th decimal place change the close?
+
+The midpoint between 31.90 and 32.40 is **32.15**. Keep both closing orders
+fixed and change only the price of the opening trade:
+
+| Opening trade (SGD) | Where is it? | Closing price | Rule separating the two candidates |
+| --- | --- | ---: | --- |
+| `32.149999999999999999999999999999` | Midpoint minus 10⁻³⁰ | 31.90 | Nearest reference |
+| `32.15` | Exact midpoint | 32.40 | Higher price |
+| `32.150000000000000000000000000001` | Midpoint plus 10⁻³⁰ | 32.40 | Nearest reference |
+
+Try the **Just below** and **Just above** presets in either version of the lab.
+In the local version, type the exact midpoint to see the tie-break change.
+All three opening prices round to the same JavaScript `Number`. Here the web
+form sends decimal strings and the receipt returns them as strings: you can
+inspect the original digits used by Java, with no price comparison delegated
+to the browser. This is a synthetic precision test, not a venue tick-size rule.
+
 ## Reading any decision
 
 **Use the browser lab:** launch `java -jar target/limitforge-engine-1.0.0.jar --auction-lab`
 and open the address it prints. The JAR hosts both the page and the real Java
 engine on loopback; Ctrl-C stops it. Optional example: `--auction-lab 8081`
-requests a specific port. The browser exercise accepts positive prices up to
-999.99 with at most two decimal places. That's a UI limit for this synthetic
+requests a specific port. The browser exercise accepts prices from 0.01 to
+999.99 inclusive with at most 30 decimal places. That's a UI limit for this synthetic
 stock, not the engine's decimal limit. Use the JSON CLI to edit other fields.
 
 The dashboard links to a static version: switch between the original close,
-a higher reference price and a non-crossing bid. These are **stored Java
+a higher reference price, a non-crossing bid, and the two midpoint neighbors.
+These are **stored Java
 reports**, not live calculations. From the repo root, run
 `python3 scripts/auction-lab-fixtures.py --check` against a freshly built JAR
-to verify all three reports. To update them after an intentional rule change,
+to verify all five reports. To update them after an intentional rule change,
 run the script without `--check`.
 
 For a portable copy, run `python3 scripts/package-auction-replay.py` from
 the repository root. Open `target/auction-lab-replay.html` directly or send
-that one file to a reader. Its script, style and three Java results are
+that one file to a reader. Its script, style and five Java results are
 embedded; browsing them makes no network requests and does not need Java.
 
 Each row corresponds to a distinct submitted limit price. Eligible buys are

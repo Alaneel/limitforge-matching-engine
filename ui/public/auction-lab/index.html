@@ -29,14 +29,17 @@
           <button type="button" data-preset="baseline" disabled><span>Baseline</span><small>Open 32.00 · bid 32.40</small></button>
           <button type="button" data-preset="higher-open" disabled><span>Higher opening trade</span><small>Open 32.30 · bid 32.40</small></button>
           <button type="button" data-preset="no-cross" disabled><span>Bid below the ask</span><small>Open 32.00 · bid 31.80</small></button>
+          <button type="button" data-preset="below-midpoint" disabled><span>Just below the midpoint</span><small>Open 32.15 minus 10<sup>−30</sup> · bid 32.40</small></button>
+          <button type="button" data-preset="above-midpoint" disabled><span>Just above the midpoint</span><small>Open 32.15 plus 10<sup>−30</sup> · bid 32.40</small></button>
         </div>
         <form id="controls">
           <fieldset id="editor" disabled>
             <legend>Custom prices <span>(SGD)</span></legend>
             <div class="fields">
-              <label for="opening">Opening trade<input id="opening" name="opening" type="text" inputmode="decimal" value="32.00" maxlength="6" required autocomplete="off"></label>
-              <label for="bid">Closing bid<input id="bid" name="bid" type="text" inputmode="decimal" value="32.40" maxlength="6" required autocomplete="off"></label>
+              <label for="opening">Opening trade<input id="opening" name="opening" type="text" inputmode="decimal" value="32.00" required autocomplete="off" aria-describedby="price-help"></label>
+              <label for="bid">Closing bid<input id="bid" name="bid" type="text" inputmode="decimal" value="32.40" required autocomplete="off" aria-describedby="price-help"></label>
             </div>
+            <p id="price-help" class="hint">0.01–999.99 SGD, up to 30 decimal places. Prices are sent as typed decimals, never rounded to cents.</p>
             <button class="run" type="submit" id="run">Run auction</button>
           </fieldset>
         </form>
@@ -59,7 +62,7 @@
           </table>
         </div>
         <p class="hint">Quantities are shares, not order counts. Imbalance is the difference between eligible buy and sell quantities, regardless of side.</p>
-        <details><summary>Inspect the Java response</summary><pre id="receipt" tabindex="0" aria-label="Engine JSON response"></pre></details>
+        <details><summary>Inspect the Java receipt</summary><p class="hint">The browser receipt quotes prices to preserve every digit. Quantities stay numeric.</p><pre id="receipt" tabindex="0" aria-label="Exact-price engine JSON receipt"></pre></details>
       </section>
     </div>
     <section class="notes" aria-label="Using this lab">
