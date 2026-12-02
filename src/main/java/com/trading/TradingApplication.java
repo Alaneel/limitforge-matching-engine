@@ -41,15 +41,18 @@ public class TradingApplication {
 
     public static void main(String[] args) {
         if (args.length > 0) {
-            if (!"--simulate".equals(args[0])) {
-                System.err.println("Usage: java -jar limitforge.jar [--simulate FILE]");
+            if (!"--simulate".equals(args[0]) && !"--compare".equals(args[0])) {
+                System.err.println("Usage: java -jar limitforge.jar [--simulate FILE | --compare BEFORE AFTER]");
                 System.exit(2);
                 return;
             }
             if (System.getProperty("logback.configurationFile") == null) {
                 System.setProperty("logback.configurationFile", "logback-cli.xml");
             }
-            int status = SimulationCli.run(Arrays.copyOfRange(args, 1, args.length), System.out, System.err);
+            String[] commandArgs = Arrays.copyOfRange(args, 1, args.length);
+            int status = "--compare".equals(args[0])
+                ? SimulationCli.runCompare(commandArgs, System.out, System.err)
+                : SimulationCli.run(commandArgs, System.out, System.err);
             if (status != 0) System.exit(status);
             return;
         }

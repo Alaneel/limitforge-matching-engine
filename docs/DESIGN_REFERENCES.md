@@ -4,11 +4,14 @@ LimitForge focuses on executable explanations of its batch matching rules.
 These official projects informed how examples should be presented and checked;
 their broader capabilities also help define this project's scope.
 
+For the implementation choice, see [Should LimitForge change engine languages?](ENGINE_LANGUAGE.md).
+
 | Reference | Relationship and useful practice | When to choose it |
 | --- | --- | --- |
 | [exchange-core](https://github.com/exchange-core/exchange-core#quick-start) | A direct Java engine peer. Its quick start links a runnable integration example and identifies an observable expected result; its scope includes matching, risk/accounting, and journaling/snapshots. | Embedding a stateful exchange core through a Java API, with application interfaces supplied separately. |
 | [Surbeivol/PythonMatchingEngine](https://github.com/Surbeivol/PythonMatchingEngine#orderbook) | A direct price-time order-book peer, with an adjacent [historical-replay Gateway](https://github.com/Surbeivol/PythonMatchingEngine#gateway). Its examples show submitted orders, resulting trades, and the resulting book. | Historical Level 3 replay and order experiments involving simulated market-access latency. |
 | [ABIDES RMSC03](https://github.com/abides-sim/abides/wiki/RMSC03) | An adjacent agent-based market simulator. Its tutorial runs a seeded baseline, adds an execution agent, and compares outcomes across participation levels and seeds; a [demo script](https://github.com/abides-sim/abides/blob/master/scripts/rmsc03_demo.sh) makes the experiment repeatable. | Research involving interacting agents and their responses to an intervention in a synthetic market. |
+| [NautilusTrader reports](https://nautilustrader.io/docs/latest/concepts/reports/#fills-report) | An adjacent trading framework. Its fills report keeps individual fills distinct from order summaries and positions, and exposes trade identifiers. | Post-run analysis that needs individual fill identity, order metadata, or portfolio reporting. |
 
 ## Decision: two small, executable case pairs
 
@@ -24,6 +27,14 @@ and `expected-after.json`. The expected responses make executions, rejection
 reasons, final positions, and auction-price maps reviewable. Automated checks
 run the actual Java simulation and compare its complete output with those
 expectations, while also verifying that only the declared input field changed.
+
+**What we borrowed:** ABIDES makes the baseline explicit; NautilusTrader makes
+the unit of observation explicit. LimitForge's [offline comparison](API.md#compare-two-runs)
+takes two independently executed requests and reports changed request fields
+separately from changed result fields. An unchanged fill count can hide a
+different price. Conversely, a real input edit need not change any output.
+Our execution records have no trade IDs: comparing prices at array index zero
+does not establish that the trades are the same event across both runs.
 
 This makes the onboarding question concrete: change one field, run both cases,
 and explain the observed difference. These examples describe this

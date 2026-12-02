@@ -1,13 +1,17 @@
 package com.trading.api;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.PrintStream;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,7 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SimulationCliTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Path RULEBOOK = Path.of("examples", "rulebook").toAbsolutePath();
     private static final String CROSSING = """
         {
           "clients": [
@@ -39,6 +46,94 @@ class SimulationCliTest {
 
     @TempDir
     Path directory;
+
+    @TempDir
+    Path captures;
+
+    @Test
+    void openingComparisonReportsOnlyTheInputTimeFillPriceAndMissingOpeningPrint() throws Exception {
+        Path lesson = RULEBOOK.resolve("opening-boundary");
+        JsonNode report = compare(lesson.resolve("before.json"), lesson.resolve("after.json"));
+        assertJsonEquals(JSON.readTree("""
+            {"inputChanges":[{"path":"/orders/1/time","before":"09:29:59","after":"09:30:00"}],
+             "outputChanges":[
+               {"path":"/executions/0/price","before":32.20,"after":32.00},
+               {"path":"/openPrices/SIA","before":32.20}
+             ]}
+            """), report);
+        assertDirectoryContains();
+    }
+
+    @Test
+    void reservationComparisonReplacesOnlyChangedLengthArraysInLexicalFieldOrder() throws Exception {
+        Path lesson = RULEBOOK.resolve("sell-reservation");
+        JsonNode before = JSON.readTree(lesson.resolve("expected-before.json").toFile());
+        JsonNode after = JSON.readTree(lesson.resolve("expected-after.json").toFile());
+        ObjectNode expected = (ObjectNode) JSON.readTree("""
+            {"inputChanges":[{"path":"/orders/0/quantity","before":100,"after":200}]}
+            """);
+        ArrayNode outputs = expected.putArray("outputChanges");
+        // These fixtures include the lost 100-share fill, S2 rejection and resulting positions.
+        for (String field : List.of("executions", "positions", "rejections")) {
+            ObjectNode change = outputs.addObject().put("path", "/" + field);
+            change.set("before", before.required(field));
+            change.set("after", after.required(field));
+        }
+        assertJsonEquals(expected, compare(lesson.resolve("before.json"), lesson.resolve("after.json")));
+        assertDirectoryContains();
+    }
+
+    @Test
+    void preservesA105BitUnscaledAuctionPriceInTheInputAndBothResults() throws Exception {
+        String precise = "32.200000000000000000000000000001";
+        Path before = RULEBOOK.resolve("opening-boundary/before.json");
+        ObjectNode variant = (ObjectNode) JSON.readTree(before.toFile());
+        ((ObjectNode) variant.at("/orders/1")).put("price", new BigDecimal(precise));
+        Path after = directory.resolve("precise.json");
+        JSON.writeValue(after.toFile(), variant);
+        assertJsonEquals(JSON.readTree("""
+            {"inputChanges":[{"path":"/orders/1/price","before":32.20,"after":PRICE}],
+             "outputChanges":[{"path":"/executions/0/price","before":32.20,"after":PRICE},
+                              {"path":"/openPrices/SIA","before":32.20,"after":PRICE}]}
+            """.replace("PRICE", precise)), compare(before, after));
+    }
+
+    @Test
+    void distinguishesAnIneffectiveBidEditFromARepresentationOnlyChange() throws Exception {
+        Path before = directory.resolve("before.json");
+        Path after = directory.resolve("after.json");
+        // An incoming continuous bid pays the resting ask in both runs, even one decimal unit higher.
+        String limit = "32.1000000000000000001";
+        Files.writeString(before, CROSSING);
+        Files.writeString(after, CROSSING.replace(limit + ",\"side\":\"BUY\"", "32.1000000000000000002,\"side\":\"BUY\""));
+        assertJsonEquals(JSON.readTree("""
+            {"inputChanges":[{"path":"/orders/1/price","before":32.1000000000000000001,"after":32.1000000000000000002}],
+             "outputChanges":[]}
+            """), compare(before, after));
+
+        Files.writeString(after, CROSSING.replace(limit, limit + "0"));
+        assertJsonEquals(JSON.readTree("{\"inputChanges\":[],\"outputChanges\":[]}"), compare(before, after));
+        assertEquals(CROSSING, Files.readString(before));
+        assertEquals(CROSSING.replace(limit, limit + "0"), Files.readString(after));
+        assertDirectoryContains("before.json", "after.json");
+    }
+
+    @Test
+    void comparisonInputFailuresIdentifyTheFileSideAndNeverPrintAPartialReport() throws Exception {
+        Path good = RULEBOOK.resolve("opening-boundary/before.json");
+        Path malformed = Files.writeString(directory.resolve("malformed.json"), "{");
+        Path duplicate = Files.writeString(directory.resolve("duplicate.json"),
+            CROSSING.replace("\"lotSize\":100", "\"lotSize\":200,\"lotSize\":100"));
+        Path oversized = Files.writeString(directory.resolve("oversized.json"), " ".repeat(1_048_577));
+        Path missing = directory.resolve("missing.json");
+        assertFailure(invoke("--compare", good.toString(), malformed.toString()), "AFTER INVALID_JSON:");
+        assertFailure(invoke("--compare", good.toString(), oversized.toString()), "AFTER REQUEST_TOO_LARGE:");
+        assertFailure(invoke("--compare", good.toString(), missing.toString()), "AFTER INPUT_ERROR:");
+        assertFailure(invoke("--compare", malformed.toString(), good.toString()), "BEFORE INVALID_JSON:");
+        assertFailure(invoke("--compare", good.toString(), duplicate.toString()), "AFTER INVALID_JSON:");
+        assertFailure(invoke("--simulate", duplicate.toString()), "INVALID_JSON:");
+        assertDirectoryContains("malformed.json", "duplicate.json", "oversized.json");
+    }
 
     @Test
     void emitsOnlyExactJsonFromAnOfflineFileWithoutCsvInputsOrReports() throws Exception {
@@ -75,6 +170,9 @@ class SimulationCliTest {
         assertFailure(invoke("--simulate", "one.json", "two.json"), "Usage:");
         assertFailure(invoke("--simualte", "scenario.json"), "Usage:");
         assertFailure(invoke("unexpected.csv"), "Usage:");
+        assertFailure(invoke("--compare"), "Usage:");
+        assertFailure(invoke("--compare", "one.json"), "Usage:");
+        assertFailure(invoke("--compare", "one.json", "two.json", "three.json"), "Usage:");
         assertNoReportsOrLogFiles();
     }
 
@@ -107,6 +205,27 @@ class SimulationCliTest {
         assertFalse(result.stderr().contains("Exception"), result.stderr());
     }
 
+    private JsonNode compare(Path before, Path after) throws Exception {
+        CliResult result = invoke("--compare", before.toString(), after.toString());
+        assertEquals(0, result.status(), result.stderr());
+        assertEquals("", result.stderr());
+        return JSON.readTree(result.stdout());
+    }
+
+    private static void assertJsonEquals(JsonNode expected, JsonNode actual) {
+        // Equal JSON numbers may be serialized as 32, 32.0 or 32.00; never round through double.
+        assertTrue(expected.equals((a, b) -> a.isNumber() && b.isNumber()
+            ? a.decimalValue().compareTo(b.decimalValue()) : (a.equals(b) ? 0 : 1), actual),
+            () -> "Expected: " + expected + ", got: " + actual);
+    }
+
+    private void assertDirectoryContains(String... filenames) throws Exception {
+        try (var files = Files.list(directory)) {
+            assertEquals(Arrays.stream(filenames).sorted().toList(),
+                files.map(path -> path.getFileName().toString()).sorted().toList());
+        }
+    }
+
     private void assertNoReportsOrLogFiles() throws Exception {
         try (var files = Files.list(directory)) {
             assertTrue(files.noneMatch(path -> path.getFileName().toString().startsWith("output_")
@@ -123,13 +242,16 @@ class SimulationCliTest {
             "-cp", classpath, "com.trading.TradingApplication"
         ));
         command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).directory(directory.toFile()).start();
+        // Don't wait on a process blocked on a full pipe (whole-array diff values can be large).
+        Path output = captures.resolve("stdout");
+        Path errors = captures.resolve("stderr");
+        Process process = new ProcessBuilder(command).directory(directory.toFile())
+            .redirectOutput(output.toFile()).redirectError(errors.toFile()).start();
         try {
             assertTrue(process.waitFor(10, TimeUnit.SECONDS), "Offline command did not terminate");
             return new CliResult(
                 process.exitValue(),
-                new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8),
-                new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8)
+                Files.readString(output), Files.readString(errors)
             );
         } finally {
             if (process.isAlive()) process.destroyForcibly();

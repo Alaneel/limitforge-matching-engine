@@ -38,6 +38,9 @@ jobs:
           set -o pipefail
           java -jar target/limitforge-engine-1.0.0.jar --simulate examples/rulebook/opening-boundary/after.json |
             jq -es --slurpfile expected examples/rulebook/opening-boundary/expected-after.json '. == $expected'
+          case_dir=examples/rulebook/opening-boundary
+          java -jar target/limitforge-engine-1.0.0.jar --compare "$case_dir/before.json" "$case_dir/after.json" |
+            jq -es 'map([(.inputChanges[].path), (.outputChanges[].path)]) == [["/orders/1/time", "/executions/0/price", "/openPrices/SIA"]]'
 
       - name: Verify dashboard session fixture
         run: |

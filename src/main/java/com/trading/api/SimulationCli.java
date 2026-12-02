@@ -42,4 +42,61 @@ public final class SimulationCli {
             return 1;
         }
     }
+
+    /**
+     * Compares two independently simulated JSON files. Input errors identify
+     * their BEFORE or AFTER side; no output is written until both runs and the
+     * complete comparison report have succeeded. Caller-owned streams stay open.
+     */
+    public static int runCompare(String[] args, PrintStream stdout, PrintStream stderr) {
+        if (args.length != 2 || args[0].isBlank() || args[1].isBlank()) {
+            stderr.println("Usage: java -jar limitforge.jar --compare BEFORE AFTER");
+            return 2;
+        }
+        try {
+            Scenario before = readAndSimulate(args[0], "BEFORE");
+            Scenario after = readAndSimulate(args[1], "AFTER");
+            byte[] report = SimulationComparison.report(
+                before.input(), after.input(), before.output(), after.output()
+            );
+            stdout.write(report, 0, report.length);
+            stdout.println();
+            if (stdout.checkError()) {
+                stderr.println("OUTPUT_ERROR: Unable to write comparison result");
+                return 1;
+            }
+            return 0;
+        } catch (ComparisonInputException exception) {
+            stderr.println(exception.getMessage());
+            return 2;
+        } catch (IOException | RuntimeException exception) {
+            stderr.println("INTERNAL_ERROR: Comparison failed");
+            return 1;
+        }
+    }
+
+    private static Scenario readAndSimulate(String file, String side) throws IOException {
+        final byte[] body;
+        try (InputStream input = Files.newInputStream(Path.of(file))) {
+            body = SimulationServer.readBounded(input);
+        } catch (SimulationServer.RequestException exception) {
+            throw new ComparisonInputException(side, exception.code(), exception.getMessage());
+        } catch (InvalidPathException | IOException exception) {
+            throw new ComparisonInputException(side, "INPUT_ERROR", "Unable to read simulation file");
+        }
+        try {
+            return new Scenario(body, SimulationServer.simulateJson(body));
+        } catch (SimulationServer.RequestException exception) {
+            throw new ComparisonInputException(side, exception.code(), exception.getMessage());
+        }
+    }
+
+    private record Scenario(byte[] input, byte[] output) {
+    }
+
+    private static final class ComparisonInputException extends RuntimeException {
+        private ComparisonInputException(String side, String code, String message) {
+            super(side + " " + code + ": " + message);
+        }
+    }
 }

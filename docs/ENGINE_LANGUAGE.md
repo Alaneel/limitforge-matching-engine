@@ -1,0 +1,65 @@
+# Should LimitForge change engine languages?
+
+**Recommendation (December 2026): keep Java as the reference engine. Rust is
+the first alternative to test if a visitor must be able to edit and execute
+arbitrary scenarios in a static web page without a backend.** Keep TypeScript
+for the interface. Do not maintain a second production matcher for the demo.
+
+## What the alternatives buy
+
+- **Java:** [exchange-core](https://github.com/exchange-core/exchange-core#quick-start)
+  is a Java engine with matching, risk and journaling. Its benchmark does not
+  predict ours. Our reason to keep Java is more specific: one implementation
+  already runs the auction, continuous phase and sell reservations behind the
+  offline and HTTP interfaces. A reader can test those rules today.
+- **Rust:** [NautilusTrader](https://github.com/nautechsystems/nautilus_trader#why-nautilustrader)
+  uses a Rust core with Python as its control plane. The lesson is to share
+  execution semantics across entry points. For LimitForge, a
+  [Rust/Wasm module callable from a static page](https://rustwasm.github.io/docs/wasm-bindgen/examples/without-a-bundler.html)
+  would add a capability: a visitor's edit could run without a JVM or hosted
+  engine. That is a reason to try Rust, not proof that the project will be
+  faster. A fair spike should also consider reusing a small Java kernel:
+  [TeaVM documents](https://teavm.org/docs/intro/overview.html) both reuse and
+  limits around reflection and other JVM APIs.
+- **Python:** [PythonMatchingEngine](https://github.com/Surbeivol/PythonMatchingEngine#gateway)
+  demonstrates an excellent use case: interactively injecting orders into
+  historical replay. If our audience shifts to notebook researchers, expose
+  the existing JSON contract in a notebook first. We need not port matching
+  rules to make experiments accessible to Python users.
+
+## Evidence specific to this engine
+
+Our [benchmark](BENCHMARKS.md) measures a warmed, one-price continuous batch;
+it cannot diagnose auction cost, JVM startup, browser download or order-level
+tail latency. In the [auction implementation](../src/main/java/com/trading/engine/OrderMatchingEngine.java),
+each candidate price rescans both sides: with N orders and P distinct limit
+prices this stage costs O(N × P). A line-for-line port keeps that cost. If
+auction speed becomes a requirement, measure diverse price levels and compare
+against a cumulative-volume implementation **before** comparing runtimes.
+
+Precision is observable, too. In the opening case, bidding
+`32.200000000000000000000000000001` returns exactly that fill and opening
+price; a [CLI test](../src/test/java/com/trading/api/SimulationCliTest.java)
+checks both. Its unscaled integer needs 105 bits. Java's
+[BigDecimal](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/math/BigDecimal.html)
+supports it; the common Rust [rust_decimal](https://docs.rs/rust_decimal/)
+uses a 96-bit coefficient. This is not a limitation of Rust, nor a claim that
+venues use such prices. Choose an exact representation or version the input
+contract deliberately; do not silently round an accepted request.
+
+## What would change the decision?
+
+1. Run a small Rust/Wasm spike for the opening auction on a static page. Edit
+   a previously unseen bid and run with backend requests disabled. Measure
+   transferred bytes and time to the first correct result, separately from
+   warmed execution. Compare the same user task with the Java-backed lab.
+2. Before selecting a replacement, match the complete JSON outputs of both
+   [rulebook pairs](../examples/rulebook/) plus tests for equal-time ties,
+   partial fills, close, rejection order, exact decimals and invalid requests.
+   A browser port must preserve price digits at the JavaScript boundary too.
+   Passing the first auction alone is not backend parity.
+3. Switch the backend only if a deployment constraint or measured user need
+   justifies it **and** the candidate can own the contract without two drifting
+   engines. Keep the fixtures independent of implementation and preserve
+   upstream attribution regardless of language. No Rust implementation or
+   cross-language performance result is implied by this recommendation.

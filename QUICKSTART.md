@@ -6,7 +6,7 @@
 
 Read the [two paired experiments](examples/rulebook/README.md) or run
 `mvn -Dtest=RulebookTest test` to check their predictions. To edit an order,
-build the JAR and pass the modified request to `--simulate` as shown in the
+build the JAR and compare the original and modified requests with `--compare` as shown in the
 [README](README.md#try-a-rule-before-reading-the-engine).
 
 ### Basic Usage (CSV Mode)

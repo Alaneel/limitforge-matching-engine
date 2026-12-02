@@ -15,12 +15,19 @@ is identical. Predict which orders fill, then [see both inputs, results and the 
 
 Or try the [opening-boundary case](examples/rulebook/README.md#2-can-two-trades-at-0930-have-different-prices): moving a bid by one second changes the fill price even though the reported execution time is identical.
 
-No installation is needed to read the cases on GitHub. To verify all four
-outcomes from source (Java 17 + Maven):
+No installation is needed to read the cases on GitHub. To make the engine
+show **only what changed**, run this from the repository root (Java 17 + Maven):
 
 ```bash
-mvn -Dtest=RulebookTest test
+mvn -q package -DskipTests
+case_dir=examples/rulebook/opening-boundary
+java -jar target/limitforge-engine-1.0.0.jar --compare "$case_dir/before.json" "$case_dir/after.json"
 ```
+
+The report names one input edit (`/orders/1/time`) and two output changes:
+the fill price goes from **32.20 to 32.00**, and the opening price for SIA is
+**absent** in the second run. Quantity and execution time don't appear in the
+report because neither changed. [How the comparison works](docs/API.md#compare-two-runs).
 
 **Try a third outcome.** Keep the buyer in the opening auction, but raise
 its bid from 32.20 to 32.40. Predict the clearing price before running this
@@ -28,16 +35,15 @@ from the repository root (macOS/Linux shell). The edit writes a temporary
 copy; it does not change the checked-in case.
 
 ```bash
-mvn -q package -DskipTests
 lesson_dir=$(mktemp -d)
 sed 's/"price": 32\.20,/"price": 32.40,/' examples/rulebook/opening-boundary/before.json > "$lesson_dir/my-open.json"
-java -jar target/limitforge-engine-1.0.0.jar --simulate "$lesson_dir/my-open.json"
+java -jar target/limitforge-engine-1.0.0.jar --compare examples/rulebook/opening-boundary/before.json "$lesson_dir/my-open.json"
 ```
 
 <details>
 <summary>What should change in the JSON?</summary>
 
-Both `executions[0].price` and `openPrices.SIA` should be 32.40. The time
+Both `/executions/0/price` and `/openPrices/SIA` should move to 32.40. The time
 is still 09:30, the quantity is still 100, and neither order is rejected.
 No API server or UI is needed. You can edit the temporary file and rerun the
 last command to test another prediction.

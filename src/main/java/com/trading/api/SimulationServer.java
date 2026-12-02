@@ -1,5 +1,6 @@
 package com.trading.api;
 
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,6 +38,7 @@ public final class SimulationServer {
     private static final int DEFAULT_PORT = 8080;
     private static final int MAX_REQUEST_BYTES = 1_048_576;
     private static final ObjectMapper JSON = new ObjectMapper()
+        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
@@ -113,7 +115,12 @@ public final class SimulationServer {
 
     /** Runs the HTTP contract without requiring a server or writing CSV reports. */
     static byte[] simulateJson(InputStream inputStream) throws IOException {
-        byte[] body = readBounded(inputStream);
+        return simulateJson(readBounded(inputStream));
+    }
+
+    /** Runs an already-read request through the same bounded HTTP operation. */
+    static byte[] simulateJson(byte[] body) throws IOException {
+        requireBounded(body);
         final SimulationRequest request;
         try {
             request = JSON.readValue(body, SimulationRequest.class);
@@ -280,12 +287,16 @@ public final class SimulationServer {
         }
     }
 
-    private static byte[] readBounded(InputStream input) throws IOException {
+    static byte[] readBounded(InputStream input) throws IOException {
         byte[] body = input.readNBytes(MAX_REQUEST_BYTES + 1);
+        requireBounded(body);
+        return body;
+    }
+
+    private static void requireBounded(byte[] body) {
         if (body.length > MAX_REQUEST_BYTES) {
             throw new RequestException(413, "REQUEST_TOO_LARGE", "Request body exceeds 1 MiB");
         }
-        return body;
     }
 
     private static void json(HttpExchange exchange, int status, Object value) throws IOException {

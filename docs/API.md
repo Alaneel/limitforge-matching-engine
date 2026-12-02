@@ -67,10 +67,48 @@ listen on a port or create the CSV reports produced by a no-argument run.
 The [executable rulebook](../examples/rulebook/README.md) includes complete
 requests and expected responses for two one-field experiments.
 
+### Compare two runs
+
+```bash
+case_dir=examples/rulebook/opening-boundary
+java -jar target/limitforge-engine-1.0.0.jar --compare "$case_dir/before.json" "$case_dir/after.json"
+```
+
+Both files are ordinary requests, not saved results. Each gets a fresh engine
+and the same 1 MiB input limit. For this pair the report is equivalent to:
+
+```json
+{
+  "inputChanges": [
+    {"path":"/orders/1/time","before":"09:29:59","after":"09:30:00"}
+  ],
+  "outputChanges": [
+    {"path":"/executions/0/price","before":32.20,"after":32.00},
+    {"path":"/openPrices/SIA","before":32.20}
+  ]
+}
+```
+
+A missing `after` means the field disappeared, not that its new value is
+zero or null. A missing `before` means a field was added. If you edit an
+input without affecting the result, `inputChanges` records the edit and
+`outputChanges` is empty. Equal numeric values (e.g. `32` vs `32.00`),
+object key order and whitespace are not changes.
+
+Paths are JSON Pointers. Equal-length arrays are compared **by position**:
+`/executions/0/price` means the first fill in each run, not a shared trade ID.
+When an array changes length the report shows both arrays, preserving their
+order and any duplicate records. This is a comparison of observable values,
+not a causal trace or a patch to apply. For one complete result, use `--simulate`.
+
+A completed comparison exits 0, even when outputs differ. Bad input or usage
+exits 2; an internal or output error exits 1. Neither result is printed if
+one input fails. There is no comparison HTTP endpoint.
+
 ## Request boundaries
 
 - `Content-Type` must be `application/json`.
-- Unknown JSON fields and trailing JSON values are rejected.
+- Unknown or duplicate JSON fields and trailing JSON values are rejected.
 - Request bodies are limited to 1 MiB.
 - A request may contain at most 100,000 orders.
 - Client and instrument identifiers must be unique within a request.

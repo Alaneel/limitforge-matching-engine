@@ -65,11 +65,22 @@ From the repository root, `mvn -Dtest=RulebookTest test` checks that exactly
 the declared field changes and that both complete responses match expectations,
 including the order of executions. JSON whitespace is not significant.
 
+To inspect just the differences in the reservation case, build the JAR, then run:
+
+```bash
+mvn -q package -DskipTests
+java -jar target/limitforge-engine-1.0.0.jar --compare examples/rulebook/sell-reservation/before.json examples/rulebook/sell-reservation/after.json
+```
+
+Look for the lost fill in `/executions` and the newly rejected S2 in
+`/rejections`. The CLI ran both requests; no expected-response files are read.
+
 For a worked variation, follow [“Try a third outcome” in the README](../../README.md#try-a-rule-before-reading-the-engine).
 It copies the pre-open case with a higher bid, runs it and gives you two
 specific response fields to check. On any OS you can also save a copy of
 `opening-boundary/before.json` as `my-open.json`, edit the buy order’s
-`price` in a text editor, and pass that file to `--simulate`.
+`price` in a text editor, then pass the original and your copy to `--compare`.
+Use `--simulate my-open.json` instead to see your complete result.
 
 The files are also ordinary requests for [the HTTP simulation API](../../docs/API.md).
 The expected files are test oracles, not inputs the engine uses to produce an answer.
