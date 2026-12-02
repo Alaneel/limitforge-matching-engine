@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
@@ -65,6 +64,9 @@ jobs:
             -cp target/limitforge-engine-1.0.0.jar \
             com.trading.benchmark.MatchingEngineBenchmark \
             --orders 1000 --warmup 1 --iterations 2
+
+      - name: Verify the auction benchmark protocol (no speed threshold)
+        run: python3 -m unittest discover -s benchmarks/auction -p 'test_*.py' -v
 
   dashboard:
     name: Build and test dashboard (Node 22)

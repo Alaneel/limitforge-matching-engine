@@ -1,7 +1,11 @@
 # Performance benchmarks
 
-LimitForge includes a dependency-free benchmark for repeatable, end-to-end
-measurement of the matching path.
+LimitForge has two batch benchmarks. They answer different questions:
+
+| Question | Experiment |
+| --- | --- |
+| How long does one in-memory batch of crossing orders take? | [Single-price throughput](#workload), below |
+| What changes when the same number of auction orders spans 2 to 2,048 prices? | [Two-revision closing-auction study](../benchmarks/auction/), including the driver, raw samples and correctness checks |
 
 ## Workload
 

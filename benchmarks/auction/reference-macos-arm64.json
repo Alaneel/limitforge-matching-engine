@@ -1,0 +1,811 @@
+{
+  "schemaVersion": 1,
+  "measuredAtUtc": "2026-12-02T15:19:48Z",
+  "metric": {
+    "name": "median-of-fork-medians",
+    "unit": "ms",
+    "timedRegion": "one full OrderMatchingEngine.processOrders(batch) call",
+    "aggregation": "median of per-JVM fork sample medians; not pooled samples",
+    "speedup": "baseline median-of-fork-medians / candidate median-of-fork-medians; >1 favors candidate",
+    "excludes": [
+      "JVM startup",
+      "input generation",
+      "result validation",
+      "engine shutdown",
+      "network",
+      "persistence"
+    ],
+    "notMeasured": [
+      "p99",
+      "per-order latency",
+      "production capacity"
+    ]
+  },
+  "driver": {
+    "path": "benchmarks/auction/AuctionPriceLevels.java",
+    "sha256": "8b3ce5a476941f4e734481cfce6996187ccff856f8793ed068ea20fdab3cf6c4",
+    "compiledAgainst": "baseline",
+    "release": 17
+  },
+  "artifacts": {
+    "baseline": {
+      "path": "limitforge-engine-1.0.0.jar",
+      "sha256": "3fb7fe6e32febb397af5796ca1983c6795015e9922ce85ce4cd763b71744f7fc"
+    },
+    "candidate": {
+      "path": "limitforge-engine-1.0.0.jar",
+      "sha256": "eb3a8fefe3524ea8f7fc50e9bebb61b662e25ec5603b83dbc82362f28df6f7dc"
+    }
+  },
+  "jvmFlags": [
+    "-Xms256m",
+    "-Xmx256m",
+    "-Dlogback.configurationFile=logback-benchmark.xml"
+  ],
+  "orchestrator": {
+    "pythonVersion": "3.13.0",
+    "java": "java",
+    "javac": "javac",
+    "ignoredEnvironmentVariables": [
+      "JAVA_TOOL_OPTIONS",
+      "_JAVA_OPTIONS",
+      "JDK_JAVA_OPTIONS",
+      "JDK_JAVAC_OPTIONS",
+      "CLASSPATH"
+    ],
+    "LC_ALL": "C",
+    "elapsedSeconds": 13.988
+  },
+  "workload": {
+    "orders": 4096,
+    "levels": [
+      2,
+      32,
+      256,
+      2048
+    ],
+    "warmup": 5,
+    "iterations": 7,
+    "forks": 4,
+    "seed": 42
+  },
+  "environment": {
+    "javaVersion": "17.0.14",
+    "vmName": "OpenJDK 64-Bit Server VM",
+    "osName": "Mac OS X",
+    "osArch": "aarch64",
+    "availableProcessors": 12
+  },
+  "runOrder": [
+    {
+      "sequence": 1,
+      "levels": 2,
+      "fork": 1,
+      "build": "baseline"
+    },
+    {
+      "sequence": 2,
+      "levels": 2,
+      "fork": 1,
+      "build": "candidate"
+    },
+    {
+      "sequence": 3,
+      "levels": 2,
+      "fork": 2,
+      "build": "candidate"
+    },
+    {
+      "sequence": 4,
+      "levels": 2,
+      "fork": 2,
+      "build": "baseline"
+    },
+    {
+      "sequence": 5,
+      "levels": 2,
+      "fork": 3,
+      "build": "baseline"
+    },
+    {
+      "sequence": 6,
+      "levels": 2,
+      "fork": 3,
+      "build": "candidate"
+    },
+    {
+      "sequence": 7,
+      "levels": 2,
+      "fork": 4,
+      "build": "candidate"
+    },
+    {
+      "sequence": 8,
+      "levels": 2,
+      "fork": 4,
+      "build": "baseline"
+    },
+    {
+      "sequence": 9,
+      "levels": 32,
+      "fork": 1,
+      "build": "baseline"
+    },
+    {
+      "sequence": 10,
+      "levels": 32,
+      "fork": 1,
+      "build": "candidate"
+    },
+    {
+      "sequence": 11,
+      "levels": 32,
+      "fork": 2,
+      "build": "candidate"
+    },
+    {
+      "sequence": 12,
+      "levels": 32,
+      "fork": 2,
+      "build": "baseline"
+    },
+    {
+      "sequence": 13,
+      "levels": 32,
+      "fork": 3,
+      "build": "baseline"
+    },
+    {
+      "sequence": 14,
+      "levels": 32,
+      "fork": 3,
+      "build": "candidate"
+    },
+    {
+      "sequence": 15,
+      "levels": 32,
+      "fork": 4,
+      "build": "candidate"
+    },
+    {
+      "sequence": 16,
+      "levels": 32,
+      "fork": 4,
+      "build": "baseline"
+    },
+    {
+      "sequence": 17,
+      "levels": 256,
+      "fork": 1,
+      "build": "baseline"
+    },
+    {
+      "sequence": 18,
+      "levels": 256,
+      "fork": 1,
+      "build": "candidate"
+    },
+    {
+      "sequence": 19,
+      "levels": 256,
+      "fork": 2,
+      "build": "candidate"
+    },
+    {
+      "sequence": 20,
+      "levels": 256,
+      "fork": 2,
+      "build": "baseline"
+    },
+    {
+      "sequence": 21,
+      "levels": 256,
+      "fork": 3,
+      "build": "baseline"
+    },
+    {
+      "sequence": 22,
+      "levels": 256,
+      "fork": 3,
+      "build": "candidate"
+    },
+    {
+      "sequence": 23,
+      "levels": 256,
+      "fork": 4,
+      "build": "candidate"
+    },
+    {
+      "sequence": 24,
+      "levels": 256,
+      "fork": 4,
+      "build": "baseline"
+    },
+    {
+      "sequence": 25,
+      "levels": 2048,
+      "fork": 1,
+      "build": "baseline"
+    },
+    {
+      "sequence": 26,
+      "levels": 2048,
+      "fork": 1,
+      "build": "candidate"
+    },
+    {
+      "sequence": 27,
+      "levels": 2048,
+      "fork": 2,
+      "build": "candidate"
+    },
+    {
+      "sequence": 28,
+      "levels": 2048,
+      "fork": 2,
+      "build": "baseline"
+    },
+    {
+      "sequence": 29,
+      "levels": 2048,
+      "fork": 3,
+      "build": "baseline"
+    },
+    {
+      "sequence": 30,
+      "levels": 2048,
+      "fork": 3,
+      "build": "candidate"
+    },
+    {
+      "sequence": 31,
+      "levels": 2048,
+      "fork": 4,
+      "build": "candidate"
+    },
+    {
+      "sequence": 32,
+      "levels": 2048,
+      "fork": 4,
+      "build": "baseline"
+    }
+  ],
+  "results": [
+    {
+      "levels": 2,
+      "baseline": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              5734167,
+              5477542,
+              5237208,
+              5078500,
+              5228042,
+              5165208,
+              5124875
+            ],
+            "medianNs": 5228042,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              5781083,
+              5294917,
+              5282167,
+              5287417,
+              5205042,
+              5293750,
+              5263583
+            ],
+            "medianNs": 5287417,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              5343458,
+              5138917,
+              5163750,
+              5468416,
+              4968459,
+              4860625,
+              4932833
+            ],
+            "medianNs": 5138917,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              5197167,
+              5117750,
+              5169083,
+              5143125,
+              5267916,
+              5139250,
+              5411000
+            ],
+            "medianNs": 5169083,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          }
+        ],
+        "medianOfForkMediansMs": 5.1985625
+      },
+      "candidate": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              5553791,
+              5399625,
+              5302750,
+              5472083,
+              5346042,
+              5061084,
+              5036792
+            ],
+            "medianNs": 5346042,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              5665125,
+              5548125,
+              5595750,
+              5678833,
+              5140584,
+              5350084,
+              5270958
+            ],
+            "medianNs": 5548125,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              5720333,
+              5626209,
+              5647791,
+              5340667,
+              5198792,
+              5186166,
+              5371000
+            ],
+            "medianNs": 5371000,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              5551708,
+              5491292,
+              5479500,
+              5175166,
+              5402542,
+              5015542,
+              5345875
+            ],
+            "medianNs": 5402542,
+            "executions": 1024,
+            "closingPrice": "100.01"
+          }
+        ],
+        "medianOfForkMediansMs": 5.386771
+      },
+      "speedupBaselineOverCandidate": 0.9650609799451285
+    },
+    {
+      "levels": 32,
+      "baseline": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              5855084,
+              5596333,
+              5845209,
+              5816125,
+              5516375,
+              5345083,
+              5537333
+            ],
+            "medianNs": 5596333,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              5621417,
+              5852833,
+              5812167,
+              5331083,
+              5226375,
+              5442250,
+              5584875
+            ],
+            "medianNs": 5584875,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              5611041,
+              5766167,
+              5824625,
+              6101959,
+              5503792,
+              5316709,
+              5516958
+            ],
+            "medianNs": 5611041,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              6180291,
+              5961666,
+              5875166,
+              5576916,
+              5404583,
+              5379208,
+              5503500
+            ],
+            "medianNs": 5576916,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          }
+        ],
+        "medianOfForkMediansMs": 5.590604
+      },
+      "candidate": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              5558834,
+              5429833,
+              5435625,
+              5072250,
+              5132917,
+              5170125,
+              4820208
+            ],
+            "medianNs": 5170125,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              5472708,
+              5547500,
+              5681500,
+              5201167,
+              5191666,
+              5017458,
+              4936959
+            ],
+            "medianNs": 5201167,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              5334250,
+              5393417,
+              5340458,
+              5400333,
+              5088208,
+              4912083,
+              4677875
+            ],
+            "medianNs": 5334250,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              5252541,
+              5310583,
+              5152750,
+              5080541,
+              4947583,
+              5153542,
+              5363042
+            ],
+            "medianNs": 5153542,
+            "executions": 1024,
+            "closingPrice": "100.16"
+          }
+        ],
+        "medianOfForkMediansMs": 5.185646
+      },
+      "speedupBaselineOverCandidate": 1.0780921027004156
+    },
+    {
+      "levels": 256,
+      "baseline": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              10338958,
+              9852042,
+              9745708,
+              10432708,
+              10266000,
+              9835125,
+              10268375
+            ],
+            "medianNs": 10266000,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              10244375,
+              10176834,
+              9903792,
+              10382167,
+              10019458,
+              10115334,
+              10154584
+            ],
+            "medianNs": 10154584,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              10486250,
+              10165917,
+              9959333,
+              9808834,
+              10114500,
+              10014500,
+              10126958
+            ],
+            "medianNs": 10114500,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              10766167,
+              10251417,
+              9969042,
+              10360584,
+              10238042,
+              10455333,
+              10637375
+            ],
+            "medianNs": 10360584,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          }
+        ],
+        "medianOfForkMediansMs": 10.210292
+      },
+      "candidate": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              5517791,
+              5187083,
+              4897875,
+              5016250,
+              4776917,
+              5156167,
+              5136500
+            ],
+            "medianNs": 5136500,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              5117792,
+              5358375,
+              5051708,
+              4859875,
+              4810625,
+              4907416,
+              5090166
+            ],
+            "medianNs": 5051708,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              5076041,
+              5465625,
+              5037333,
+              5165625,
+              5103334,
+              5230292,
+              5198917
+            ],
+            "medianNs": 5165625,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              5433208,
+              5241250,
+              5350875,
+              5030791,
+              5117041,
+              5131541,
+              5312375
+            ],
+            "medianNs": 5241250,
+            "executions": 1024,
+            "closingPrice": "101.28"
+          }
+        ],
+        "medianOfForkMediansMs": 5.1510625
+      },
+      "speedupBaselineOverCandidate": 1.982172027615662
+    },
+    {
+      "levels": 2048,
+      "baseline": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              49324458,
+              49638666,
+              48864542,
+              49553250,
+              50581375,
+              48229458,
+              48069542
+            ],
+            "medianNs": 49324458,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              48103709,
+              48638584,
+              49108917,
+              48893417,
+              50198417,
+              48982417,
+              48392166
+            ],
+            "medianNs": 48893417,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              49281834,
+              49198083,
+              49903416,
+              49139125,
+              50550666,
+              49088083,
+              48378209
+            ],
+            "medianNs": 49198083,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              48490208,
+              48398250,
+              48355625,
+              49029834,
+              50100667,
+              47952792,
+              49153250
+            ],
+            "medianNs": 48490208,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          }
+        ],
+        "medianOfForkMediansMs": 49.04575
+      },
+      "candidate": {
+        "forks": [
+          {
+            "fork": 1,
+            "samplesNs": [
+              7516958,
+              5903667,
+              5946333,
+              5753959,
+              5580041,
+              5067416,
+              4730084
+            ],
+            "medianNs": 5753959,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          },
+          {
+            "fork": 2,
+            "samplesNs": [
+              7736667,
+              7687542,
+              5761792,
+              5711417,
+              5533875,
+              5427791,
+              5463959
+            ],
+            "medianNs": 5711417,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          },
+          {
+            "fork": 3,
+            "samplesNs": [
+              8126250,
+              5986625,
+              6062000,
+              5826583,
+              5529375,
+              5469334,
+              5657083
+            ],
+            "medianNs": 5826583,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          },
+          {
+            "fork": 4,
+            "samplesNs": [
+              5948167,
+              5823125,
+              5510375,
+              5629041,
+              5818000,
+              5436792,
+              5310083
+            ],
+            "medianNs": 5629041,
+            "executions": 1024,
+            "closingPrice": "110.24"
+          }
+        ],
+        "medianOfForkMediansMs": 5.732688
+      },
+      "speedupBaselineOverCandidate": 8.555454265084721
+    }
+  ]
+}

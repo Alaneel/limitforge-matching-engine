@@ -29,13 +29,15 @@ for the interface. Do not maintain a second production matcher for the demo.
 
 ## Evidence specific to this engine
 
-Our [benchmark](BENCHMARKS.md) measures a warmed, one-price continuous batch;
-it cannot diagnose auction cost, JVM startup, browser download or order-level
-tail latency. Our earlier auction implementation rescanned both sides for
+The [original throughput benchmark](BENCHMARKS.md#workload) measures a
+one-price continuous batch. Our earlier auction implementation rescanned both sides for
 each candidate price. The [cumulative-volume evaluator](../src/main/java/com/trading/engine/AuctionClearing.java)
 now builds ordered price levels once and sweeps them. The [auction lab](../examples/auction-lab/)
 exposes the resulting curve, checked against an independent rescan in tests.
-Neither the one-price benchmark nor this change compares Java and Rust.
+The [two-revision auction study](../benchmarks/auction/) times real engine
+batches and verifies the clearing price and every fill as the price count
+changes. Neither experiment compares Java with Rust, measures browser
+download time, or establishes order-level tail latency.
 
 Precision is observable, too. In the opening case, bidding
 `32.200000000000000000000000000001` returns exactly that fill and opening

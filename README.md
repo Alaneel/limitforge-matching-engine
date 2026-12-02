@@ -117,6 +117,10 @@ See the [request example](examples/simulation-request.json) and [API guide](docs
 
 The [benchmark harness](scripts/run-benchmark.sh) measures a deterministic, single-process batch of crossing orders. It excludes network transport, persistence, FIX parsing, and concurrent external clients. See [workload, environment and historical measurements](docs/BENCHMARKS.md) before using a number. Batch throughput is not a comparison with another engine’s command latency.
 
+**What if 4,096 auction orders are spread across 2 prices instead of 2,048?**
+The [auction scaling experiment](benchmarks/auction/) times two Java revisions on
+the same books and checks that each still produces the expected 1,024 fills.
+
 The experimental QuickFIX/J adapter accepts a focused subset of FIX 4.4 New Order Single messages. Immediate acceptance or conversion rejection reports do not represent a complete execution-report lifecycle: engine fills are not routed back through the FIX session. Enable it with:
 
 ```bash
