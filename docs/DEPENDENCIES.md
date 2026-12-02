@@ -1,11 +1,29 @@
 # Dependency review
 
-Review date: **2026-10-22**. These results describe this revision's committed
-`ui/package-lock.json` against the npm advisory database at review time. They
+## Mainline reconciliation — 2026-12-02
+
+The release branch retains main's Jackson `2.21.7`, Next.js and ESLint
+configuration `16.4.5`, and React / React DOM / React Server Components
+`19.2.9`. It also retains the distribution branch's matched Cloudflare
+plugin / Wrangler pair, Worker type checks, and license-bearing Java build.
+The original review below is historical, not an audit of this merged lockfile.
+
+After a clean `npm ci`, the December npm audit reported **1 high and 9
+moderate** affected packages across the full installation, and **0** in the
+`--omit=dev` subset. The high finding was in `zod`; the moderate findings
+were in `@esbuild-kit/core-utils`, `@esbuild-kit/esm-loader`, `@vercel/og`,
+`drizzle-kit`, `esbuild`, `fflate`, `satori`, `terser`, and `vinext`.
+These counts include transitive parent packages. Some development dependencies
+build or serve the dashboard; the smaller audit is not a deployment clearance.
+
+## October audit snapshot
+
+Review date: **2026-10-22**. These results describe the October
+`ui/package-lock.json` against the npm advisory database at that time. They
 are an inventory check, not an assertion that every finding is reachable or
 that the application has no other vulnerabilities.
 
-## UI audit result
+### UI audit result
 
 | Audit scope | Critical | High | Moderate | Low | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -13,13 +31,13 @@ that the application has no other vulnerabilities.
 | After updates, all dependencies | 0 | 8 | 4 | 0 | 12 |
 | After updates, `--omit=dev` | 0 | 0 | 0 | 0 | 0 |
 
-Reproduce from `ui/` with `npm audit --json` and
+For a fresh inventory, run from `ui/` with `npm audit --json` and
 `npm audit --omit=dev --json`. An audit exits nonzero when findings are present;
 that is distinct from a failed registry request. npm counts affected packages,
 including parent packages affected through dependencies, rather than counting
 independent exploitable defects.
 
-## Updates applied
+### Updates applied in October
 
 - Next.js and its ESLint configuration: `16.4.2`.
 - React, React DOM, and `react-server-dom-webpack`: aligned at `19.2.8`.
@@ -39,7 +57,7 @@ The Next.js advisory requires specific server features and attacker-controlled
 input; an affected installed version alone did not establish an exploit in
 this dashboard.
 
-## Remaining findings
+### Findings remaining in October
 
 | Origin and dependency path | Packages counted by npm | Assessment |
 | --- | --- | --- |
@@ -75,7 +93,7 @@ Those versions do not preserve the current framework setup. Revisit upstream
 patches or an intentional tooling migration, with build and rendering checks,
 rather than treating a lower audit count as sufficient validation.
 
-## Java dependency baseline
+### Java dependency baseline in October
 
 The same review updated SLF4J `2.0.9` to `2.0.19`, Logback `1.4.11` to
 `1.6.5`, and MINA `2.1.4` to `2.1.15`. QuickFIX/J remains at `2.3.1` and
