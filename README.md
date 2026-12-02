@@ -39,6 +39,11 @@ closing prices. [See the two exact inputs and why the winner changes](examples/a
 For a single HTML file you can share, run `python3 scripts/package-auction-replay.py`
 or download the `auction-lab-replay` artifact from a CI run containing this lab.
 
+**Want to change the book without running Java?** The separate
+[offline Rust/Wasm experiment](experiments/auction-wasm/) computes *new*
+auction decisions inside a single HTML file. It evaluates limit-order price
+levels only; the Java engine remains the reference for the full session.
+
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):
 

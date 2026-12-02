@@ -1,9 +1,11 @@
 # Should LimitForge change engine languages?
 
-**Recommendation (December 2026): keep Java as the reference engine. Rust is
-the first alternative to test if a visitor must be able to edit and execute
-arbitrary scenarios in a static web page without a backend.** Keep TypeScript
-for the interface. Do not maintain a second production matcher for the demo.
+**Recommendation (December 2026): keep Java as the reference engine. Use
+Rust/Wasm when the specific requirement is an editable, offline auction
+workbench.** The [working spike](../experiments/auction-wasm/) shows that a
+single HTML file can clear a previously unseen bounded limit book without a
+backend. It does not run an arbitrary trading session. Keep TypeScript for
+the dashboard; do not replace the full matcher on this evidence.
 
 ## What the alternatives buy
 
@@ -57,10 +59,14 @@ ranks candidates. A browser-native port should pass this pair as well.
 
 ## What would change the decision?
 
-1. Run a small Rust/Wasm spike for the opening auction on a static page. Edit
-   a previously unseen bid and run with backend requests disabled. Measure
-   transferred bytes and time to the first correct result, separately from
-   warmed execution. Compare the same user task with the Java-backed lab.
+1. **The bounded offline task is demonstrated.** A reader can edit the
+   closing-reference example in both the Java lab and the Rust workbench.
+   Java computes the whole session on a loopback server; the HTML computes
+   the auction curve in the browser. See the [actual browser measurement
+   and differential checks](../experiments/auction-wasm/#reference-check).
+   This is evidence about distribution and correctness for one task, not
+   comparative execution speed. A Java-to-browser build of the same kernel
+   remains a useful control before taking on two implementations permanently.
 2. Before selecting a replacement, match the complete JSON outputs of both
    [rulebook pairs](../examples/rulebook/) plus tests for equal-time ties,
    partial fills, close, rejection order, exact decimals and invalid requests.
@@ -69,5 +75,5 @@ ranks candidates. A browser-native port should pass this pair as well.
 3. Switch the backend only if a deployment constraint or measured user need
    justifies it **and** the candidate can own the contract without two drifting
    engines. Keep the fixtures independent of implementation and preserve
-   upstream attribution regardless of language. No Rust implementation or
+   upstream attribution regardless of language. No full Rust exchange or
    cross-language performance result is implied by this recommendation.
