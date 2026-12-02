@@ -35,11 +35,21 @@ public class OrderMatchingEngine {
     // Price tracking
     private final ConcurrentHashMap<String, BigDecimal> openPrices;
     private final ConcurrentHashMap<String, BigDecimal> closePrices;
+    private final boolean captureAuctions;
+    private final Queue<AuctionEvidence> auctionEvidence;
 
     private final ExecutorService executorService;
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
     public OrderMatchingEngine(Map<String, Client> clients, Map<String, Instrument> instruments) {
+        this(clients, instruments, false);
+    }
+
+    public OrderMatchingEngine(
+        Map<String, Client> clients,
+        Map<String, Instrument> instruments,
+        boolean captureAuctions
+    ) {
         this.clients = new ConcurrentHashMap<>(clients);
         this.instruments = new ConcurrentHashMap<>(instruments);
         this.transactions = new CopyOnWriteArrayList<>();
@@ -54,6 +64,8 @@ public class OrderMatchingEngine {
 
         this.openPrices = new ConcurrentHashMap<>();
         this.closePrices = new ConcurrentHashMap<>();
+        this.captureAuctions = captureAuctions;
+        this.auctionEvidence = captureAuctions ? new ConcurrentLinkedQueue<>() : null;
 
         // Create thread pool for concurrent order processing
         this.executorService = Executors.newFixedThreadPool(
@@ -213,7 +225,7 @@ public class OrderMatchingEngine {
         }
 
         // Calculate best price for each instrument
-        Map<String, BigDecimal> bestPrices = calculateBestPrices();
+        Map<String, BigDecimal> bestPrices = calculateBestPrices("OPEN");
 
         // Execute transactions at best prices
         for (String instrumentId : instruments.keySet()) {
@@ -242,13 +254,20 @@ public class OrderMatchingEngine {
         }
     }
 
-    private Map<String, BigDecimal> calculateBestPrices() {
+    private Map<String, BigDecimal> calculateBestPrices(String phase) {
         Map<String, BigDecimal> bestPrices = new ConcurrentHashMap<>();
         List<Future<?>> futures = new ArrayList<>();
 
         for (String instrumentId : instruments.keySet()) {
+            boolean noBuys = buyOrderBooks.get(instrumentId).isEmpty();
+            boolean noSells = sellOrderBooks.get(instrumentId).isEmpty();
+            // Ordinary simulations need no candidate table for a one-sided book.
+            // Audit mode retains these cases, but never invents an empty phase.
+            if ((noBuys && noSells) || (!captureAuctions && (noBuys || noSells))) {
+                continue;
+            }
             futures.add(executorService.submit(() -> {
-                BigDecimal bestPrice = calculateBestPriceForInstrument(instrumentId);
+                BigDecimal bestPrice = calculateBestPriceForInstrument(instrumentId, phase);
                 if (bestPrice.signum() > 0) {
                     bestPrices.put(instrumentId, bestPrice);
                 }
@@ -259,75 +278,42 @@ public class OrderMatchingEngine {
         for (Future<?> future : futures) {
             try {
                 future.get();
-            } catch (InterruptedException | ExecutionException e) {
-                logger.error("Error calculating best prices", e);
+            } catch (InterruptedException e) {
+                futures.forEach(pending -> pending.cancel(true));
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Auction price calculation interrupted", e);
+            } catch (ExecutionException e) {
+                futures.forEach(pending -> pending.cancel(true));
+                throw new IllegalStateException("Auction price calculation failed", e.getCause());
             }
         }
 
         return bestPrices;
     }
 
-    private BigDecimal calculateBestPriceForInstrument(String instrumentId) {
+    private BigDecimal calculateBestPriceForInstrument(String instrumentId, String phase) {
         PriorityBlockingQueue<Order> buyBook = buyOrderBooks.get(instrumentId);
         PriorityBlockingQueue<Order> sellBook = sellOrderBooks.get(instrumentId);
 
         List<Order> buyList = new ArrayList<>(buyBook);
         List<Order> sellList = new ArrayList<>(sellBook);
 
+        if ((buyList.isEmpty() && sellList.isEmpty())
+            || (!captureAuctions && (buyList.isEmpty() || sellList.isEmpty()))) {
+            return BigDecimal.ZERO;
+        }
+
+        // Preserve the old first-seen BigDecimal representative when equal
+        // numeric prices have different scales in the submitted orders.
         buyList.sort(buyOrderComparator());
         sellList.sort(sellOrderComparator());
-
-        if (buyList.isEmpty() || sellList.isEmpty()) {
-            return BigDecimal.ZERO;
+        AuctionClearing.Decision decision = AuctionClearing.evaluate(
+            buyList, sellList, referencePriceFor(instrumentId)
+        );
+        if (captureAuctions) {
+            auctionEvidence.add(new AuctionEvidence(phase, instrumentId, decision));
         }
-
-        SortedSet<BigDecimal> candidatePrices = new TreeSet<>();
-        buyList.stream()
-            .filter(order -> !order.isMarketOrder())
-            .map(Order::getPrice)
-            .forEach(candidatePrices::add);
-        sellList.stream()
-            .filter(order -> !order.isMarketOrder())
-            .map(Order::getPrice)
-            .forEach(candidatePrices::add);
-
-        if (candidatePrices.isEmpty()) {
-            return BigDecimal.ZERO;
-        }
-
-        BigDecimal referencePrice = referencePriceFor(instrumentId);
-        ClearingCandidate best = null;
-        for (BigDecimal candidatePrice : candidatePrices) {
-            long buyVolume = executableBuyVolume(buyList, candidatePrice);
-            long sellVolume = executableSellVolume(sellList, candidatePrice);
-            ClearingCandidate candidate = new ClearingCandidate(
-                candidatePrice,
-                Math.min(buyVolume, sellVolume),
-                Math.abs(buyVolume - sellVolume),
-                referencePrice.signum() > 0
-                    ? candidatePrice.subtract(referencePrice).abs()
-                    : BigDecimal.ZERO
-            );
-            if (candidate.isBetterThan(best)) {
-                best = candidate;
-            }
-        }
-
-        return best != null && best.volume() > 0 ? best.price() : BigDecimal.ZERO;
-    }
-
-    private long executableBuyVolume(List<Order> orders, BigDecimal price) {
-        return orders.stream()
-            .filter(order -> order.isMarketOrder() || order.getPrice().compareTo(price) >= 0)
-            .mapToLong(Order::getRemainingQuantity)
-            .sum();
-    }
-
-    private long executableSellVolume(List<Order> orders, BigDecimal price) {
-        return orders.stream()
-            .filter(order -> order.isMarketOrder() || order.getPrice().compareTo(price) <= 0)
-            .mapToLong(Order::getRemainingQuantity)
-            .sum();
+        return decision.clearingPrice() == null ? BigDecimal.ZERO : decision.clearingPrice();
     }
 
     private BigDecimal referencePriceFor(String instrumentId) {
@@ -535,7 +521,7 @@ public class OrderMatchingEngine {
         }
 
         // Calculate best prices and execute
-        Map<String, BigDecimal> bestPrices = calculateBestPrices();
+        Map<String, BigDecimal> bestPrices = calculateBestPrices("CLOSE");
 
         for (String instrumentId : instruments.keySet()) {
             BigDecimal bestPrice = bestPrices.get(instrumentId);
@@ -548,30 +534,6 @@ public class OrderMatchingEngine {
 
     private void executeEveningAuctionTransactions(String instrumentId, BigDecimal price) {
         executeAuctionTransactions(instrumentId, price, LocalTime.of(16, 10), false);
-    }
-
-    private record ClearingCandidate(
-        BigDecimal price,
-        long volume,
-        long imbalance,
-        BigDecimal referenceDistance
-    ) {
-        private boolean isBetterThan(ClearingCandidate other) {
-            if (other == null) {
-                return true;
-            }
-            if (volume != other.volume) {
-                return volume > other.volume;
-            }
-            if (imbalance != other.imbalance) {
-                return imbalance < other.imbalance;
-            }
-            int distanceComparison = referenceDistance.compareTo(other.referenceDistance);
-            if (distanceComparison != 0) {
-                return distanceComparison < 0;
-            }
-            return price.compareTo(other.price) > 0;
-        }
     }
 
     private void executeTransaction(Order sellOrder, Order buyOrder, String instrumentId,
@@ -625,6 +587,21 @@ public class OrderMatchingEngine {
 
     public Map<String, Client> getClients() {
         return new HashMap<>(clients);
+    }
+
+    public record AuctionEvidence(String phase, String instrument, AuctionClearing.Decision decision) {
+    }
+
+    /** Captured decisions in phase/instrument order, independent of worker completion order. */
+    public List<AuctionEvidence> getAuctionEvidence() {
+        if (!captureAuctions) {
+            return List.of();
+        }
+        return auctionEvidence.stream()
+            .sorted(Comparator.comparingInt((AuctionEvidence evidence) ->
+                "OPEN".equals(evidence.phase()) ? 0 : 1)
+                .thenComparing(AuctionEvidence::instrument))
+            .toList();
     }
 
     public void shutdown() {

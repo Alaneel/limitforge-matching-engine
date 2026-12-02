@@ -80,6 +80,16 @@ reference-price distance, then the higher price. Continuous limit-limit trades
 execute at the older resting order's price; market orders execute against the
 available opposing limit price.
 
+Both auctions use the same [price evaluator](../src/main/java/com/trading/engine/AuctionClearing.java).
+It aggregates remaining quantity by distinct limit price, then visits prices
+in ascending order. At each level add the newly eligible sells, record the
+row, and only then subtract the buys that cannot execute at the next price.
+Market orders stay eligible throughout. For N orders and P distinct limit
+prices, aggregation costs O(N log(P+1)) and the sweep O(P); the engine
+separately sorts its snapshots to preserve price representation and priority.
+The [auction lab](../examples/auction-lab/) reads the very decision used for
+execution, not a later reconstruction from the fill history.
+
 ## Core invariants
 
 - Order IDs are unique for the lifetime of an engine instance.

@@ -120,6 +120,14 @@ public final class SimulationServer {
 
     /** Runs an already-read request through the same bounded HTTP operation. */
     static byte[] simulateJson(byte[] body) throws IOException {
+        return runBatch(body, false);
+    }
+
+    static byte[] explainAuctions(byte[] body) throws IOException {
+        return runBatch(body, true);
+    }
+
+    private static byte[] runBatch(byte[] body, boolean captureAuctions) throws IOException {
         requireBounded(body);
         final SimulationRequest request;
         try {
@@ -147,10 +155,13 @@ public final class SimulationServer {
         ));
         List<Order> orders = request.orders().stream().map(SimulationServer::order).toList();
 
-        OrderMatchingEngine engine = new OrderMatchingEngine(clients, instruments);
+        OrderMatchingEngine engine = new OrderMatchingEngine(clients, instruments, captureAuctions);
         try {
             engine.processOrders(orders);
-            return JSON.writeValueAsBytes(response(engine));
+            SimulationResponse simulation = response(engine);
+            if (!captureAuctions) return JSON.writeValueAsBytes(simulation);
+            return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(
+                new AuctionReport(simulation, engine.getAuctionEvidence()));
         } finally {
             engine.shutdown();
         }
@@ -377,6 +388,9 @@ public final class SimulationServer {
         Map<String, BigDecimal> openPrices,
         Map<String, BigDecimal> closePrices
     ) {
+    }
+
+    record AuctionReport(SimulationResponse simulation, List<OrderMatchingEngine.AuctionEvidence> auctions) {
     }
 
     public record ExecutionOutput(

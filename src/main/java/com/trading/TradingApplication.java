@@ -41,18 +41,19 @@ public class TradingApplication {
 
     public static void main(String[] args) {
         if (args.length > 0) {
-            if (!"--simulate".equals(args[0]) && !"--compare".equals(args[0])) {
-                System.err.println("Usage: java -jar limitforge.jar [--simulate FILE | --compare BEFORE AFTER]");
-                System.exit(2);
-                return;
-            }
             if (System.getProperty("logback.configurationFile") == null) {
                 System.setProperty("logback.configurationFile", "logback-cli.xml");
             }
             String[] commandArgs = Arrays.copyOfRange(args, 1, args.length);
-            int status = "--compare".equals(args[0])
-                ? SimulationCli.runCompare(commandArgs, System.out, System.err)
-                : SimulationCli.run(commandArgs, System.out, System.err);
+            int status = switch (args[0]) {
+                case "--simulate" -> SimulationCli.run(commandArgs, System.out, System.err);
+                case "--compare" -> SimulationCli.runCompare(commandArgs, System.out, System.err);
+                case "--explain-auctions" -> SimulationCli.explainAuctions(commandArgs, System.out, System.err);
+                default -> {
+                    System.err.println("Usage: java -jar limitforge.jar [--simulate FILE | --compare BEFORE AFTER | --explain-auctions FILE]");
+                    yield 2;
+                }
+            };
             if (status != 0) System.exit(status);
             return;
         }

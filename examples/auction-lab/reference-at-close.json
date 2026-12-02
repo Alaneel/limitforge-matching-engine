@@ -1,0 +1,13 @@
+{
+  "clients": [
+    {"clientId":"BUYER","currencies":["SGD"],"positionCheck":false,"rating":1},
+    {"clientId":"SELLER","currencies":["SGD"],"positionCheck":false,"rating":1}
+  ],
+  "instruments": [{"instrumentId":"SIA","currency":"SGD","lotSize":100}],
+  "orders": [
+    {"orderId":"OS","clientId":"SELLER","instrumentId":"SIA","side":"SELL","type":"LIMIT","time":"09:28:00","price":32.00,"quantity":100},
+    {"orderId":"OB","clientId":"BUYER","instrumentId":"SIA","side":"BUY","type":"LIMIT","time":"09:29:00","price":32.00,"quantity":100},
+    {"orderId":"CS","clientId":"SELLER","instrumentId":"SIA","side":"SELL","type":"LIMIT","time":"16:00:00","price":31.90,"quantity":200},
+    {"orderId":"CB","clientId":"BUYER","instrumentId":"SIA","side":"BUY","type":"LIMIT","time":"16:02:00","price":32.40,"quantity":200}
+  ]
+}

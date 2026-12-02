@@ -51,6 +51,74 @@ class SimulationCliTest {
     Path captures;
 
     @Test
+    void explainReusesTheActualCloseAndChangingOnlyTheOpeningReferenceFlipsItsWinner() throws Exception {
+        Path scenario = Path.of("examples", "auction-lab", "reference-at-close.json").toAbsolutePath();
+        JsonNode report = explain(scenario);
+        CliResult plain = invoke("--simulate", scenario.toString());
+        assertEquals(0, plain.status(), plain.stderr());
+        assertJsonEquals(JSON.readTree(plain.stdout()), report.required("simulation"));
+        assertEquals(2, report.required("auctions").size());
+        assertEquals("OPEN", report.at("/auctions/0/phase").textValue());
+        assertEquals("ONLY_CANDIDATE", report.at("/auctions/0/decision/reason").textValue());
+        assertEquals("CLOSE", report.at("/auctions/1/phase").textValue());
+        assertEquals("SIA", report.at("/auctions/1/instrument").textValue());
+        JsonNode close = report.at("/auctions/1/decision");
+        assertJsonEquals(JSON.readTree("""
+            {"referencePrice":32.00,"clearingPrice":31.90,"reason":"NEAREST_REFERENCE","candidates":[
+              {"price":31.90,"buyQuantity":200,"sellQuantity":200,"matchedQuantity":200,"imbalance":0},
+              {"price":32.40,"buyQuantity":200,"sellQuantity":200,"matchedQuantity":200,"imbalance":0}]}
+            """), close);
+        assertJsonEquals(close.required("clearingPrice"), report.at("/simulation/closePrices/SIA"));
+
+        ObjectNode variant = (ObjectNode) JSON.readTree(scenario.toFile());
+        for (int i : List.of(0, 1)) ((ObjectNode) variant.at("/orders/" + i)).put("price", new BigDecimal("32.30"));
+        Path copy = directory.resolve("variant.json");
+        JSON.writeValue(copy.toFile(), variant);
+        JsonNode changed = explain(copy);
+        assertJsonEquals(close.required("candidates"), changed.at("/auctions/1/decision/candidates"));
+        assertJsonEquals(JSON.readTree("32.40"), changed.at("/simulation/closePrices/SIA"));
+        assertEquals("NEAREST_REFERENCE", changed.at("/auctions/1/decision/reason").textValue());
+        assertDirectoryContains("variant.json");
+    }
+
+    @Test
+    void aOneSidedAuctionDoesNotInventAnOpeningPriceOrAnEmptyClosingAuction() throws Exception {
+        JsonNode report = explain(RULEBOOK.resolve("opening-boundary/after.json"));
+        assertEquals(1, report.required("auctions").size());
+        JsonNode opening = report.at("/auctions/0/decision");
+        assertEquals("NO_CROSS", opening.required("reason").textValue());
+        assertTrue(opening.required("clearingPrice").isNull());
+        assertEquals(0, opening.at("/candidates/0/matchedQuantity").intValue());
+        assertEquals(100, opening.at("/candidates/0/sellQuantity").intValue());
+        assertTrue(report.at("/simulation/openPrices/SIA").isMissingNode());
+        assertFailure(invoke("--explain-auctions"), "Usage:");
+        assertFailure(invoke("--explain-auctions", "not-a-file.json"), "INPUT_ERROR:");
+        assertDirectoryContains();
+    }
+
+    private JsonNode explain(Path input) throws Exception {
+        CliResult result = invoke("--explain-auctions", input.toString());
+        assertEquals(0, result.status(), result.stderr());
+        assertEquals("", result.stderr());
+        return JSON.readTree(result.stdout());
+    }
+
+    @Test
+    void aRejectedSellNeverContributesToTheClosingCurve() throws Exception {
+        JsonNode report = explain(RULEBOOK.resolve("sell-reservation/after.json"));
+        assertEquals("S2", report.at("/simulation/rejections/0/orderId").textValue());
+        assertEquals(1, report.required("auctions").size());
+        assertEquals("CLOSE", report.at("/auctions/0/phase").textValue());
+        JsonNode curve = report.at("/auctions/0/decision");
+        assertEquals("NO_CROSS", curve.required("reason").textValue());
+        assertJsonEquals(JSON.readTree("""
+            [{"price":32,"buyQuantity":100,"sellQuantity":0,"matchedQuantity":0,"imbalance":100},
+             {"price":33,"buyQuantity":0,"sellQuantity":200,"matchedQuantity":0,"imbalance":200}]
+            """), curve.required("candidates"));
+        assertDirectoryContains();
+    }
+
+    @Test
     void openingComparisonReportsOnlyTheInputTimeFillPriceAndMissingOpeningPrint() throws Exception {
         Path lesson = RULEBOOK.resolve("opening-boundary");
         JsonNode report = compare(lesson.resolve("before.json"), lesson.resolve("after.json"));

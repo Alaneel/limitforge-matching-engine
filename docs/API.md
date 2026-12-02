@@ -105,6 +105,15 @@ A completed comparison exits 0, even when outputs differ. Bad input or usage
 exits 2; an internal or output error exits 1. Neither result is printed if
 one input fails. There is no comparison HTTP endpoint.
 
+### Explain the engine's auction prices
+
+`--explain-auctions FILE` takes the same bounded request and returns a
+single JSON object: `simulation` is the usual response and `auctions` holds
+the decisions captured during that run. This is an opt-in offline command;
+neither the HTTP response nor `--simulate` adds these candidate lists.
+See the [auction lab](../examples/auction-lab/) for a worked closing example,
+candidate quantities, tie-break reasons, and the no-price cases.
+
 ## Request boundaries
 
 - `Content-Type` must be `application/json`.

@@ -15,6 +15,11 @@ is identical. Predict which orders fill, then [see both inputs, results and the 
 
 Or try the [opening-boundary case](examples/rulebook/README.md#2-can-two-trades-at-0930-have-different-prices): moving a bid by one second changes the fill price even though the reported execution time is identical.
 
+**Inspect the price calculation itself.** In the [auction lab](examples/auction-lab/),
+two closing prices both match 200 shares with zero imbalance. The morning
+trade breaks the tie. Run `--explain-auctions FILE` to inspect every price
+level considered by the engine and the rule that picked the winner.
+
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):
 

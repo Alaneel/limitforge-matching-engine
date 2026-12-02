@@ -41,6 +41,8 @@ jobs:
           case_dir=examples/rulebook/opening-boundary
           java -jar target/limitforge-engine-1.0.0.jar --compare "$case_dir/before.json" "$case_dir/after.json" |
             jq -es 'map([(.inputChanges[].path), (.outputChanges[].path)]) == [["/orders/1/time", "/executions/0/price", "/openPrices/SIA"]]'
+          java -jar target/limitforge-engine-1.0.0.jar --explain-auctions examples/auction-lab/reference-at-close.json |
+            jq -e '.auctions[1].decision.reason == "NEAREST_REFERENCE" and .simulation.closePrices.SIA == 31.9'
 
       - name: Verify dashboard session fixture
         run: |

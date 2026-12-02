@@ -31,11 +31,11 @@ for the interface. Do not maintain a second production matcher for the demo.
 
 Our [benchmark](BENCHMARKS.md) measures a warmed, one-price continuous batch;
 it cannot diagnose auction cost, JVM startup, browser download or order-level
-tail latency. In the [auction implementation](../src/main/java/com/trading/engine/OrderMatchingEngine.java),
-each candidate price rescans both sides: with N orders and P distinct limit
-prices this stage costs O(N × P). A line-for-line port keeps that cost. If
-auction speed becomes a requirement, measure diverse price levels and compare
-against a cumulative-volume implementation **before** comparing runtimes.
+tail latency. Our earlier auction implementation rescanned both sides for
+each candidate price. The [cumulative-volume evaluator](../src/main/java/com/trading/engine/AuctionClearing.java)
+now builds ordered price levels once and sweeps them. The [auction lab](../examples/auction-lab/)
+exposes the resulting curve, checked against an independent rescan in tests.
+Neither the one-price benchmark nor this change compares Java and Rust.
 
 Precision is observable, too. In the opening case, bidding
 `32.200000000000000000000000000001` returns exactly that fill and opening
