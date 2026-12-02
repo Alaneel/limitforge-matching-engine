@@ -1,36 +1,19 @@
 // Differential test of static LIMIT-book price discovery, not of the whole exchange.
 // Run: node experiments/auction-wasm/parity.mjs (Node 22+, Java, built JAR and Wasm).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import "./bridge.js";
+import { auctionIndex, canonicalPrice as canonical, corroborateBook, javaDecisions,
+  priceText, requestFor, requireExactJsonSupport } from "./java-oracle.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const jarPath = resolve(process.env.AUCTION_JAR || join(root, "target/limitforge-engine-1.0.0.jar"));
 const wasmPath = resolve(process.env.AUCTION_WASM || join(root, "target/auction-wasm/auction.wasm"));
 const scale = 10n ** 30n;
 const seed = 0x51A243D;
 const buy = (price, quantity = 1) => ({ side: "BUY", price, quantity });
 const sell = (price, quantity = 1) => ({ side: "SELL", price, quantity });
-
-function priceText(units) {
-  const [whole, fraction] = [units / scale, (units % scale).toString().padStart(30, "0")];
-  return whole + "." + fraction.replace(/0+$/, "").padEnd(2, "0");
-}
-
-// Jackson can emit 1E-30. Work from the exact JSON token, not the reviver's
-// IEEE-754 value. Normalize only monetary leaves; quantities remain safe integers.
-function canonical(token) {
-  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(token);
-  assert.ok(match, "invalid Java price token: " + token);
-  const fraction = match[2] || "";
-  const shift = 30n - BigInt(fraction.length) + BigInt(match[3] || 0);
-  assert.ok(shift >= 0n && shift <= 33n, "unexpected price scale: " + token);
-  return priceText(BigInt(match[1] + fraction) * 10n ** shift);
-}
 
 function directedBooks() {
   const books = [];
@@ -86,56 +69,6 @@ function randomBooks() {
   });
 }
 
-function requestFor(books) {
-  const instruments = [{ instrumentId: "EMPTY", currency: "SGD", lotSize: 1 }];
-  const orders = [];
-  for (const [i, book] of books.entries()) {
-    const id = book.instrument = "CASE_" + i;
-    instruments.push({ instrumentId: id, currency: "SGD", lotSize: 1 });
-    const append = (order, time) => orders.push({
-      instrumentId: id, orderId: "ID_" + orders.length, clientId: order.side === "BUY" ? "BUYER" : "SELLER",
-      type: "LIMIT", side: order.side, time, quantity: order.quantity,
-      // Java consumes genuine numeric JSON tokens, with no float round trip.
-      price: JSON.rawJSON(canonical(order.price))
-    });
-    if (book.ref !== null) {
-      // A real, fully consumed opening pair sets this instrument's reference; no residual inventory in its book.
-      append(buy(book.ref), "09:28:00");
-      append(sell(book.ref), "09:29:00");
-    }
-    book.orders.forEach(order => append(order, book.ref === null ? "09:29:00" : "16:02:00"));
-  }
-  const clients = ["BUYER", "SELLER"].map(clientId => ({ clientId, currencies: ["SGD"], positionCheck: false, rating: 1 }));
-  return { clients, instruments, orders };
-}
-
-async function javaDecisions(request) {
-  const directory = await mkdtemp(join(tmpdir(), "auction-wasm-parity-"));
-  const file = join(directory, "books.json");
-  const body = JSON.stringify(request);
-  assert.ok(Buffer.byteLength(body) < 1_048_576, "parity batch must fit the CLI request limit");
-  let created = false;
-  try {
-    await writeFile(file, body, { flag: "wx" });
-    created = true;
-    const result = spawnSync("java", ["-jar", jarPath, "--explain-auctions", file], {
-      cwd: directory, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60_000
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, "Java failed: " + result.stderr);
-    const priceKeys = new Set(["price", "clearingPrice", "referencePrice", ...request.instruments.map(i => i.instrumentId)]);
-    return JSON.parse(result.stdout, (key, value, context) => {
-      if (value === null || !priceKeys.has(key)) return value;
-      assert.equal(typeof value, "number", "expected an exact Java numeric price token at " + key);
-      assert.ok(context?.source, "JSON reviver source not supported; use Node 22+");
-      return canonical(context.source);
-    });
-  } finally {
-    if (created) await unlink(file);
-    await rmdir(directory);
-  }
-}
-
 function invalidInputs(run) {
   // Bridge-domain negative tests (not Java parity: Java supports a larger price / order domain).
   const invalid = [
@@ -150,22 +83,19 @@ function invalidInputs(run) {
 }
 
 async function main() {
-  assert.equal(typeof JSON.rawJSON, "function", "requires Node 22+ with exact JSON token support");
+  requireExactJsonSupport();
   const binary = await readFile(wasmPath);
   const { instance } = await WebAssembly.instantiate(binary, {});
   const run = (orders, ref) => globalThis.LimitForgeWasm.runAuction(instance.exports, orders, ref);
   const directed = directedBooks();
   const random = randomBooks();
-  const books = [...directed, ...random];
-  const java = await javaDecisions(requestFor(books));
+  const { request, books } = requestFor([...directed, ...random]);
+  const java = await javaDecisions(request);
   assert.deepEqual(java.simulation.rejections, [], "oracle books must be fully admitted");
-  const index = new Map(java.auctions.map(a => [a.instrument + ":" + a.phase, a.decision]));
-  assert.equal(index.size, java.auctions.length, "duplicate Java auction evidence");
+  const index = auctionIndex(java);
   const reasonsSeen = new Set();
   for (const book of books) {
-    const phase = book.ref === null ? "OPEN" : "CLOSE";
-    const expected = index.get(book.instrument + ":" + phase);
-    assert.ok(expected, book.name + ": missing Java " + phase + " evidence");
+    const { decision: expected } = corroborateBook(java, book, index);
     assert.equal(expected.referencePrice, book.ref === null ? null : canonical(book.ref), book.name + ": reference setup");
     if (book.reason !== undefined) {
       assert.equal(expected.reason, book.reason, book.name + ": directed Java reason");

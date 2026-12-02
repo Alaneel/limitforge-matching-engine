@@ -33,7 +33,7 @@ jobs:
           cargo +1.100.0 test --offline --locked --manifest-path experiments/auction-wasm/Cargo.toml
           node experiments/auction-wasm/build.mjs
           python3 experiments/auction-wasm/demo_archive.py
-          node --test experiments/auction-wasm/bridge.test.mjs
+          node --test experiments/auction-wasm/*.test.mjs
           node experiments/auction-wasm/parity.mjs
       - name: Attach the self-contained prototype
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

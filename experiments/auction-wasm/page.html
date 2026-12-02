@@ -18,6 +18,7 @@
   output{display:block;font-size:clamp(1.8rem,4vw,2.75rem);font-weight:720;color:var(--accent);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
   .scroll{overflow-x:auto}table{border-collapse:collapse;font-size:.9rem;width:100%;font-variant-numeric:tabular-nums}th,td{padding:.4rem;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child{text-align:left}tr.chosen{background:#daf1e5;color:#004d39;font-weight:650}
   details{margin-top:1rem}summary{cursor:pointer;font-weight:650}details p{margin:.6rem 0 0}#status{min-height:1.6em;margin-top:.65rem}#why{margin-bottom:.8rem}footer{font-size:.875rem}
+  .actions{display:flex;align-items:center;flex-wrap:wrap;gap:.8rem;margin:.8rem 0}.actions a{color:var(--accent);font-weight:650}.actions a[aria-disabled="true"]{color:#53665e;text-decoration:none}#receipt-file{max-width:28rem}#receipt-json{font-size:.875rem}code{overflow-wrap:anywhere}
   @media(max-width:48rem){.grid{grid-template-columns:minmax(0,1fr)}}
   </style>
 </head>
@@ -31,7 +32,7 @@
       <section aria-labelledby="book-title">
         <h2 id="book-title">Order book</h2>
         <form id="form">
-          <label>Starting point<select id="scenario" disabled><option value="open">Opening auction</option><option value="imbalance">Uneven demand</option><option value="close">Closing reference tie</option></select></label>
+          <label>Starting point<select id="scenario" disabled><option value="open">Opening auction</option><option value="imbalance">Uneven demand</option><option value="close">Closing reference tie</option><option value="custom" disabled>Custom book</option></select></label>
           <label>Limit orders<textarea id="orders" rows="5" spellcheck="false" aria-describedby="book-help" disabled>SELL 32.00 100
 BUY 32.20 100</textarea></label>
           <p class="hint" id="book-help">One order per line: BUY or SELL, decimal price, integer shares. Up to 64 orders; prices between 0 and 1,000 (exclusive), up to 30 decimal places.</p>
@@ -45,6 +46,16 @@ BUY 32.20 100</textarea></label>
         <div class="scroll" role="region" aria-label="Candidate price table" tabindex="0"><table><thead><tr><th>Price</th><th>Buy</th><th>Sell</th><th>Can fill</th><th>Imbalance</th><th>Selected</th></tr></thead><tbody id="rows"></tbody></table></div>
       </section>
     </div>
+    <details id="receipt-panel"><summary>Save or replay this auction</summary>
+      <p>A receipt contains the orders, reference price and every candidate row. Save it to share the experiment, or paste someone else's receipt to recompute it here. Nothing is uploaded.</p>
+      <div class="actions"><a id="save-receipt" download="limitforge-auction-receipt.json" aria-disabled="true">Download verified JSON</a></div>
+      <label>Receipt JSON<textarea id="receipt-json" rows="5" spellcheck="false" disabled></textarea></label>
+      <button id="replay-receipt" type="button" disabled>Replay JSON and compare</button>
+      <label>Or open a receipt file (64 KiB max)<input id="receipt-file" type="file" accept=".json,application/json" disabled></label>
+      <p id="receipt-status" role="status" aria-live="polite">No receipt yet.</p>
+      <p class="hint">Independent check from the repository root, with the Java JAR built and Node 22.13+:</p>
+      <code>node experiments/auction-wasm/verify-receipt.mjs limitforge-auction-receipt.json</code>
+    </details>
     <details><summary>What runs here, and what was measured?</summary>
       <p>The file contains its own <strong>%WASM_BYTES%-byte Wasm module</strong>. No server, Java runtime, account, or external asset is needed. The page policy disables network requests.</p>
       <p id="startup">First correct result: pending.</p><p id="delivery">Document delivery: pending.</p><p id="timing">Last evaluation: pending.</p>

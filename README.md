@@ -43,6 +43,9 @@ or download the `auction-lab-replay` artifact from a CI run containing this lab.
 [offline Rust/Wasm experiment](experiments/auction-wasm/) computes *new*
 auction decisions inside a single HTML file. It evaluates limit-order price
 levels only; the Java engine remains the reference for the full session.
+Use **Save or replay this auction** to send someone your own book and its
+result in one JSON file. They can [check the receipt against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
+without compiling Rust or opening the workbench.
 
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):

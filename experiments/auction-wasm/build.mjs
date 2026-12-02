@@ -16,9 +16,9 @@ const wasm = await readFile(join(cargoOut, 'wasm32-unknown-unknown/release/limit
 const module = await WebAssembly.compile(wasm);
 if (WebAssembly.Module.imports(module).length !== 0) throw new Error('This experiment requires a host-import-free module.');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const [template, bridge, ui] = await Promise.all(
-  ['page.html', 'bridge.js', 'workbench.js'].map(file => readFile(join(here, file), 'utf8')));
-const code = [bridge, ui].join('\n');
+const [template, bridge, receipt, ui] = await Promise.all(
+  ['page.html', 'bridge.js', 'receipt.js', 'workbench.js'].map(file => readFile(join(here, file), 'utf8')));
+const code = [bridge, receipt, ui].join('\n');
 if (/<\/script|<!--/i.test(code)) throw new Error('Source cannot be safely inlined');
 const tags = {
   '<!--INLINE_CODE-->': '<script>' + code + '</script>',

@@ -16,7 +16,28 @@
     NO_CROSS: 'No candidate can pair a buyer and seller.',
     NO_LIMIT_PRICE: 'The book has no candidate price.'
   };
-  let kernel;
+  let kernel, downloadUrl;
+  // Ignore a slow file read if the visitor has since chosen a different input.
+  let revision = 0;
+
+  function retireReceipt(message) {
+    revision++;
+    const link = byId('save-receipt');
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled', 'true');
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = null;
+    byId('receipt-status').textContent = message;
+  }
+
+  function offerReceipt(text, message) {
+    retireReceipt(message);
+    downloadUrl = URL.createObjectURL(new Blob([text], {type: 'application/json'}));
+    const link = byId('save-receipt');
+    link.href = downloadUrl;
+    link.setAttribute('aria-disabled', 'false');
+    byId('receipt-json').value = text;
+  }
 
   function parseBook(text) {
     return text.split(/\r?\n/).flatMap((line, i) => {
@@ -41,25 +62,36 @@
     });
     byId('rows').replaceChildren(...rows);
   }
-  function clear(first = false) {
-    const orders = parseBook(byId('orders').value);
-    const ref = byId('reference').value.trim() || null;
+  function calculate(orders, ref) {
     const start = performance.now();
     const decision = globalThis.LimitForgeWasm.runAuction(kernel, orders, ref);
     const elapsed = performance.now() - start;
-    if (first && (decision.clearingPrice !== '32.20' || decision.reason !== 'HIGHEST_PRICE' ||
-        decision.candidates.length !== 2 || decision.candidates.some(c => c.matchedQuantity !== 100)))
-      throw new Error('The opening example failed its startup check.');
+    return { decision, elapsed };
+  }
+  function present(orders, ref, {decision, elapsed}, message) {
+    const text = globalThis.LimitForgeReceipt.encode(orders, ref, decision);
     render(decision);
+    offerReceipt(text, message);
     byId('timing').textContent = 'Last bridge + Wasm call: ' + (elapsed < 0.1 ? '<0.1' : elapsed.toFixed(1)) +
       ' ms. Excludes book text parsing, display and module startup; limited by the browser clock.';
     byId('status').textContent = 'Calculated in this browser · ' + orders.length + ' orders · ' + decision.reason;
+  }
+  function clear(first = false) {
+    const orders = parseBook(byId('orders').value);
+    const ref = byId('reference').value.trim() || null;
+    const result = calculate(orders, ref);
+    const {decision} = result;
+    if (first && (decision.clearingPrice !== '32.20' || decision.reason !== 'HIGHEST_PRICE' ||
+        decision.candidates.length !== 2 || decision.candidates.some(c => c.matchedQuantity !== 100)))
+      throw new Error('The opening example failed its startup check.');
+    present(orders, ref, result, 'Receipt ready for the displayed calculation.');
     if (first) byId('startup').textContent = 'Navigation start to first checked result in the DOM: ' +
       performance.now().toFixed(1) + ' ms on this load (not first paint).';
   }
   function recalculate() {
     try { clear(); }
     catch (error) {
+      retireReceipt('No receipt to save. Correct the order book and clear it again.');
       byId('winner').textContent = 'No result';
       byId('why').textContent = 'Fix the input and clear the book again.';
       byId('rows').replaceChildren();
@@ -67,18 +99,53 @@
       byId('status').textContent = error.message;
     }
   }
+  function replay(text) {
+    const codec = globalThis.LimitForgeReceipt;
+    const {book, decision} = codec.decode(text);
+    const result = calculate(book.orders, book.referencePrice);
+    codec.assertDecision(decision, result.decision);
+    // Do not replace the current book or its displayed decision on a mismatch.
+    present(book.orders, book.referencePrice, result, 'Replay matched every field. This receipt can be saved again.');
+    byId('orders').value = book.orders.map(o => [o.side, o.price, o.quantity].join(' ')).join('\n');
+    byId('reference').value = book.referencePrice ?? '';
+    byId('scenario').value = 'custom';
+  }
+  function replayFailed(error) {
+    retireReceipt('Receipt not applied. ' + error.message + ' Displayed book has not been replaced.');
+  }
   async function start() {
     const encoded = byId('kernel').content.textContent.trim();
     const bytes = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
     const {instance} = await WebAssembly.instantiate(bytes, {});
     kernel = instance.exports;
     clear(true);
-    for (const id of ['scenario','orders','reference','run']) byId(id).disabled = false;
+    for (const id of ['scenario','orders','reference','run','receipt-json','replay-receipt','receipt-file']) byId(id).disabled = false;
     byId('form').addEventListener('submit', event => { event.preventDefault(); recalculate(); });
-    byId('form').addEventListener('input', () => { byId('status').textContent = 'Inputs changed. Clear the book to update the displayed result.'; });
+    byId('form').addEventListener('input', event => {
+      if (event.target !== byId('scenario')) byId('scenario').value = 'custom';
+      byId('status').textContent = 'Inputs changed. Clear the book to update the displayed result.';
+      retireReceipt('Book edited. Clear it before downloading a receipt.');
+      byId('receipt-json').value = '';
+    });
     byId('scenario').addEventListener('change', event => {
       [byId('orders').value, byId('reference').value] = books[event.target.value];
       recalculate();
+    });
+    byId('receipt-json').addEventListener('input', () => retireReceipt('Receipt edited. Replay it before downloading.'));
+    byId('replay-receipt').addEventListener('click', () => {
+      try { replay(byId('receipt-json').value); } catch (error) { replayFailed(error); }
+    });
+    byId('receipt-file').addEventListener('change', async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      retireReceipt('Reading receipt file locally…');
+      const current = revision;
+      event.target.value = ''; // Allow the same file to be chosen again.
+      try {
+        if (file.size > globalThis.LimitForgeReceipt.MAX_BYTES) throw new Error('File exceeds 64 KiB.');
+        const text = await file.text();
+        if (current === revision) replay(text);
+      } catch (error) { if (current === revision) replayFailed(error); }
     });
   }
   function delivery() {

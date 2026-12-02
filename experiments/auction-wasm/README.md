@@ -15,6 +15,43 @@ price wins. Drop the bid to 31.99 and neither candidate can trade. Add more
 lines to explore other books, or select **Closing reference tie** to repeat the
 [Java lab's reference-price experiment](../../examples/auction-lab/).
 
+## Share and independently verify a receipt
+
+After clearing a book, open **Save or replay this auction** and select
+**Download verified JSON**. The file carries the ordered inputs, optional
+reference, all candidate rows, winner and deciding rule. Prices are decimal
+strings so a generic JSON reader cannot round away the 30th place. Editing
+an input disables the download until you calculate the new result.
+
+Another reader can open the file in that same panel or paste its JSON. The
+workbench recalculates before replacing the displayed book. It points to the
+first differing field if the saved decision and recalculation disagree.
+Nothing is sent to a server.
+
+The v1 format accepts at most 64 KiB of UTF-8 JSON. Prices must be quoted;
+share counts must be written as plain nonnegative integer tokens. Unknown
+or duplicate fields are rejected rather than silently ignored.
+
+For an **independent calculation**, use Node 22.13+ and the Java 17 JAR from
+this checkout (build it with Maven if needed). No Rust installation, Wasm
+binary or UI build is required:
+
+```sh
+mvn -q package -Dmaven.test.skip=true
+node experiments/auction-wasm/verify-receipt.mjs experiments/auction-wasm/examples/midpoint-receipt.json
+# Substitute a receipt downloaded from the workbench:
+node experiments/auction-wasm/verify-receipt.mjs limitforge-auction-receipt.json
+```
+
+The [sample receipt](examples/midpoint-receipt.json) has two equally
+executable prices. Its reference is just above the midpoint, so 32.40 wins.
+Change only its saved winner to 31.90: verification should exit unsuccessfully
+and name `/decision/clearingPrice`. With a reference, the verifier creates an
+opening trade at that price and checks the Java close; without one it checks
+the opening auction. For an empty book Java omits the phase, which the
+verifier distinguishes from a returned decision. Receipts check reproducibility,
+not authorship: an internally consistent receipt is not a digital signature.
+
 ## Reproduce
 
 From the repository root, using Node 22.13+ and rustup:
@@ -32,6 +69,7 @@ To compare with the actual reference engine, also install JDK 17 and Maven:
 
 ```sh
 mvn -q package -Dmaven.test.skip=true
+node --test experiments/auction-wasm/*.test.mjs
 node experiments/auction-wasm/parity.mjs
 ```
 
@@ -69,7 +107,8 @@ books, adjacent prices a binary float cannot distinguish, and all three
 cases around the Java lab's 32.15 midpoint. Nine invalid inputs were
 rejected separately; these are not counted as Java/Wasm matches.
 
-Two local HTTP navigations in the Codex browser on macOS arm64 each delivered
+Before receipt support (commit `21a9050`), two local HTTP navigations in the
+Codex browser on macOS arm64 each delivered
 **55,027 bytes of HTML**, including a **29,884-byte module**. Navigation
 Timing reported **55,327 transfer bytes** including overhead. The first default
 result was checked and written to the DOM at **47.9 ms** on the initial build
