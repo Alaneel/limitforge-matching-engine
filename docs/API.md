@@ -49,6 +49,24 @@ prices, and closing prices. Market orders omit `price`; limit orders require it.
 Times determine whether an order enters the opening auction, continuous phase,
 or closing auction.
 
+### Run the same JSON without HTTP
+
+Once the JAR is built, pass a request file to the offline command:
+
+```bash
+java -jar target/limitforge-engine-1.0.0.jar --simulate examples/simulation-request.json
+```
+
+It uses the same bounded JSON reader, validation, engine and response writer
+as the POST endpoint. With the default logging configuration, a completed
+batch writes just its JSON result to standard output. Rejected **orders**
+are part of a successful batch; an invalid **request** instead writes a
+diagnostic to standard error and exits nonzero. The offline command does not
+listen on a port or create the CSV reports produced by a no-argument run.
+
+The [executable rulebook](../examples/rulebook/README.md) includes complete
+requests and expected responses for two one-field experiments.
+
 ## Request boundaries
 
 - `Content-Type` must be `application/json`.

@@ -2,6 +2,7 @@ package com.trading;
 
 import com.trading.csv.CSVReader;
 import com.trading.csv.CSVWriter;
+import com.trading.api.SimulationCli;
 import com.trading.engine.OrderMatchingEngine;
 import com.trading.fix.FIXServer;
 import com.trading.model.*;
@@ -18,7 +19,11 @@ import java.util.stream.Collectors;
  * Supports both CSV file processing and FIX protocol communication
  */
 public class TradingApplication {
-    private static final Logger logger = LoggerFactory.getLogger(TradingApplication.class);
+    // Keep logging lazy so the offline JSON command can select a quiet logging
+    // configuration before SLF4J initializes any console or file appenders.
+    private static final class CsvLogging {
+        private static final Logger LOGGER = LoggerFactory.getLogger(TradingApplication.class);
+    }
 
     private static final String CLIENTS_FILE = "input_clients.csv";
     private static final String INSTRUMENTS_FILE = "input_instruments.csv";
@@ -35,6 +40,20 @@ public class TradingApplication {
     private static final String FIX_CONFIG_FILE = "src/main/resources/fix-server.cfg";
 
     public static void main(String[] args) {
+        if (args.length > 0) {
+            if (!"--simulate".equals(args[0])) {
+                System.err.println("Usage: java -jar limitforge.jar [--simulate FILE]");
+                System.exit(2);
+                return;
+            }
+            if (System.getProperty("logback.configurationFile") == null) {
+                System.setProperty("logback.configurationFile", "logback-cli.xml");
+            }
+            int status = SimulationCli.run(Arrays.copyOfRange(args, 1, args.length), System.out, System.err);
+            if (status != 0) System.exit(status);
+            return;
+        }
+        Logger logger = CsvLogging.LOGGER;
         logger.info("Starting LimitForge Matching Engine");
 
         try {
@@ -123,6 +142,7 @@ public class TradingApplication {
     }
 
     private static void waitForFIXOrders(FIXServer fixServer, OrderMatchingEngine engine) {
+        Logger logger = CsvLogging.LOGGER;
         int maxWaitSeconds = 30;
         int waitedSeconds = 0;
 
@@ -155,6 +175,7 @@ public class TradingApplication {
 
     private static void generateReports(OrderMatchingEngine engine,
                                        Map<String, Instrument> instruments) throws Exception {
+        Logger logger = CsvLogging.LOGGER;
         // Exchange report (rejections)
         CSVWriter.writeExchangeReport(EXCHANGE_REPORT_FILE, engine.getRejections());
 

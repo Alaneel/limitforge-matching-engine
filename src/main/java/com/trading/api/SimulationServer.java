@@ -108,7 +108,12 @@ public final class SimulationServer {
 
     private static void simulate(HttpExchange exchange) throws IOException {
         requireJson(exchange);
-        byte[] body = readBounded(exchange.getRequestBody());
+        writeJson(exchange, 200, simulateJson(exchange.getRequestBody()));
+    }
+
+    /** Runs the HTTP contract without requiring a server or writing CSV reports. */
+    static byte[] simulateJson(InputStream inputStream) throws IOException {
+        byte[] body = readBounded(inputStream);
         final SimulationRequest request;
         try {
             request = JSON.readValue(body, SimulationRequest.class);
@@ -138,7 +143,7 @@ public final class SimulationServer {
         OrderMatchingEngine engine = new OrderMatchingEngine(clients, instruments);
         try {
             engine.processOrders(orders);
-            json(exchange, 200, response(engine));
+            return JSON.writeValueAsBytes(response(engine));
         } finally {
             engine.shutdown();
         }
@@ -224,6 +229,9 @@ public final class SimulationServer {
     }
 
     private static void validate(SimulationRequest request) {
+        if (request == null) {
+            throw new RequestException(400, "INVALID_REQUEST", "Request body must be an object");
+        }
         if (request.clients() == null || request.clients().isEmpty()) {
             throw new RequestException(400, "INVALID_REQUEST", "At least one client is required");
         }
@@ -237,7 +245,7 @@ public final class SimulationServer {
             throw new RequestException(413, "TOO_MANY_ORDERS", "At most 100000 orders are allowed");
         }
         for (ClientInput client : request.clients()) {
-            if (blank(client.clientId()) || client.currencies() == null
+            if (client == null || blank(client.clientId()) || client.currencies() == null
                 || client.currencies().isEmpty() || client.currencies().stream().anyMatch(SimulationServer::blank)) {
                 throw new RequestException(400, "INVALID_CLIENT", "Client ID and currencies are required");
             }
@@ -247,12 +255,13 @@ public final class SimulationServer {
             }
         }
         for (InstrumentInput instrument : request.instruments()) {
-            if (blank(instrument.instrumentId()) || blank(instrument.currency()) || instrument.lotSize() <= 0) {
+            if (instrument == null || blank(instrument.instrumentId())
+                || blank(instrument.currency()) || instrument.lotSize() <= 0) {
                 throw new RequestException(400, "INVALID_INSTRUMENT", "Instrument fields are invalid");
             }
         }
         for (OrderInput order : request.orders()) {
-            if (blank(order.time()) || blank(order.orderId()) || blank(order.instrumentId())
+            if (order == null || blank(order.time()) || blank(order.orderId()) || blank(order.instrumentId())
                 || blank(order.clientId()) || blank(order.type()) || blank(order.side())
                 || order.quantity() <= 0) {
                 throw new RequestException(400, "INVALID_ORDER", "Required order fields are invalid");
@@ -280,7 +289,10 @@ public final class SimulationServer {
     }
 
     private static void json(HttpExchange exchange, int status, Object value) throws IOException {
-        byte[] body = JSON.writeValueAsBytes(value);
+        writeJson(exchange, status, JSON.writeValueAsBytes(value));
+    }
+
+    private static void writeJson(HttpExchange exchange, int status, byte[] body) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.sendResponseHeaders(status, body.length);
@@ -297,7 +309,7 @@ public final class SimulationServer {
         void handle(HttpExchange exchange) throws IOException;
     }
 
-    private static final class RequestException extends RuntimeException {
+    static final class RequestException extends RuntimeException {
         private final int status;
         private final String code;
 
@@ -311,7 +323,7 @@ public final class SimulationServer {
             return status;
         }
 
-        private String code() {
+        String code() {
             return code;
         }
     }
