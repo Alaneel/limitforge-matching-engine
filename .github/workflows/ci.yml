@@ -33,6 +33,12 @@ jobs:
       - name: Verify project
         run: mvn --batch-mode --no-transfer-progress clean verify
 
+      - name: Replay a documented experiment with the packaged CLI
+        run: |
+          set -o pipefail
+          java -jar target/limitforge-engine-1.0.0.jar --simulate examples/rulebook/opening-boundary/after.json |
+            jq -es --slurpfile expected examples/rulebook/opening-boundary/expected-after.json '. == $expected'
+
       - name: Verify dashboard session fixture
         run: |
           java -Dsession.report=/tmp/limitforge-session.json -jar target/limitforge-engine-1.0.0.jar

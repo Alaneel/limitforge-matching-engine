@@ -1,0 +1,39 @@
+# Design references
+
+LimitForge focuses on executable explanations of its batch matching rules.
+These official projects informed how examples should be presented and checked;
+their broader capabilities also help define this project's scope.
+
+| Reference | Relationship and useful practice | When to choose it |
+| --- | --- | --- |
+| [exchange-core](https://github.com/exchange-core/exchange-core#quick-start) | A direct Java engine peer. Its quick start links a runnable integration example and identifies an observable expected result; its scope includes matching, risk/accounting, and journaling/snapshots. | Embedding a stateful exchange core through a Java API, with application interfaces supplied separately. |
+| [Surbeivol/PythonMatchingEngine](https://github.com/Surbeivol/PythonMatchingEngine#orderbook) | A direct price-time order-book peer, with an adjacent [historical-replay Gateway](https://github.com/Surbeivol/PythonMatchingEngine#gateway). Its examples show submitted orders, resulting trades, and the resulting book. | Historical Level 3 replay and order experiments involving simulated market-access latency. |
+| [ABIDES RMSC03](https://github.com/abides-sim/abides/wiki/RMSC03) | An adjacent agent-based market simulator. Its tutorial runs a seeded baseline, adds an execution agent, and compares outcomes across participation levels and seeds; a [demo script](https://github.com/abides-sim/abides/blob/master/scripts/rmsc03_demo.sh) makes the experiment repeatable. | Research involving interacting agents and their responses to an intervention in a synthetic market. |
+
+## Decision: two small, executable case pairs
+
+The rulebook uses synthetic inputs and changes exactly one field per pair:
+
+| Case | Input change | Checked outcome |
+| --- | --- | --- |
+| [Sell reservations](../examples/rulebook/sell-reservation/) | `/orders/0/quantity`: `100` → `200` | The first sell reserves all available seller inventory in the changed case. The second sell is rejected, and executions change from one to zero. |
+| [Opening boundary](../examples/rulebook/opening-boundary/) | `/orders/1/time`: `09:29:59` → `09:30:00` | With a sell at `32.00` and a buy at `32.20`, both cases execute once at `09:30`. The execution price changes from `32.20` to `32.00`; `openPrices` changes from `{"SIA":32.20}` to an empty object. |
+
+Each directory contains `before.json`, `after.json`, `expected-before.json`,
+and `expected-after.json`. The expected responses make executions, rejection
+reasons, final positions, and auction-price maps reviewable. Automated checks
+run the actual Java simulation and compare its complete output with those
+expectations, while also verifying that only the declared input field changed.
+
+This makes the onboarding question concrete: change one field, run both cases,
+and explain the observed difference. These examples describe this
+implementation's behavior for the supplied inputs. They do not model reactive
+agents, historical order flow, network latency, or real-market impact, and
+they do not establish compatibility with the referenced engines.
+
+The audience hypothesis is narrower than “traders”: a developer learning or
+reviewing exchange rules wants to reproduce a surprising trade without first
+integrating an exchange stack. A useful next check is to ask a new reader to
+predict the opening-boundary outcome, find the two response fields that
+distinguish it, and try a new timestamp without author help. A passing test
+suite establishes the mechanics, not that readers find the explanation useful.

@@ -1,10 +1,37 @@
 # LimitForge
 
-**A Java exchange simulator, with an engine-backed dashboard and batch simulation API.**
+**A Java exchange simulator for answering “why did this trade happen?”** Change one order field, run the same batch again, and inspect what happened to the fills, rejections and positions.
 
 Originally authored by **EricFan2002**. This repository extends that work with Alan Wang / Alaneel’s dashboard, deterministic session export, simulation API, benchmark tooling, and container delivery. The original **Copyright (c) 2024 EricFan2002** and [MIT license](LICENSE) are retained.
 
 [Architecture](docs/ARCHITECTURE.md) · [API contract](docs/API.md) · [Benchmark method](docs/BENCHMARKS.md) · [Java implementation guide](README-JAVA.md)
+
+## Try a rule before reading the engine
+
+**A seller owns 200 shares. Can an order that never trades prevent another sale?**
+Two sell orders ask 33.00 and 32.00. A buyer bids 32.00. In the first run the
+expensive ask is for 100 shares; in the second it is for 200. Everything else
+is identical. Predict which orders fill, then [see both inputs, results and the explanation](examples/rulebook/README.md#1-can-an-unfilled-order-block-a-trade).
+
+Or try the [opening-boundary case](examples/rulebook/README.md#2-can-two-trades-at-0930-have-different-prices): moving a bid by one second changes the fill price even though the reported execution time is identical.
+
+No installation is needed to read the cases on GitHub. To verify all four
+outcomes from source (Java 17 + Maven):
+
+```bash
+mvn -Dtest=RulebookTest test
+```
+
+For a custom input, build once, edit a copy of a request, and run it offline.
+The command prints the Java engine’s JSON response; no API server or UI is needed.
+
+```bash
+mvn -q package -DskipTests
+java -jar target/limitforge-engine-1.0.0.jar --simulate examples/rulebook/sell-reservation/before.json
+```
+
+These are synthetic experiments in **LimitForge’s rules**, not predictions of
+venue behavior or real trading outcomes. [Why this focus?](docs/DESIGN_REFERENCES.md)
 
 ## Explore an exchange session
 
@@ -47,7 +74,7 @@ See the [request example](examples/simulation-request.json) and [API guide](docs
 
 ## Measurement and boundaries
 
-The [benchmark harness](scripts/run-benchmark.sh) measures a deterministic, single-process batch matching workload. The documented local reference is roughly 822k orders/s for 20,000 balanced crossing orders; it excludes network transport, persistence, FIX parsing, and concurrent external clients. This is batch throughput, not per-order latency or production capacity. Environment and reproduction details belong beside the result in [BENCHMARKS.md](docs/BENCHMARKS.md).
+The [benchmark harness](scripts/run-benchmark.sh) measures a deterministic, single-process batch of crossing orders. It excludes network transport, persistence, FIX parsing, and concurrent external clients. See [workload, environment and historical measurements](docs/BENCHMARKS.md) before using a number. Batch throughput is not a comparison with another engine’s command latency.
 
 The experimental QuickFIX/J adapter accepts a focused subset of FIX 4.4 New Order Single messages. Immediate acceptance or conversion rejection reports do not represent a complete execution-report lifecycle: engine fills are not routed back through the FIX session. Enable it with:
 
