@@ -8,10 +8,12 @@ configuration `16.4.5`, and React / React DOM / React Server Components
 plugin / Wrangler pair, Worker type checks, and license-bearing Java build.
 The original review below is historical, not an audit of this merged lockfile.
 
-After a clean `npm ci`, the December npm audit reported **1 high and 9
-moderate** affected packages across the full installation, and **0** in the
-`--omit=dev` subset. The high finding was in `zod`; the moderate findings
-were in `@esbuild-kit/core-utils`, `@esbuild-kit/esm-loader`, `@vercel/og`,
+The first December audit found a high-severity [Zod advisory](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+under the React Hooks lint plugin. Updating just that lockfile entry from
+`4.4.3` to `4.6.7` stayed within the consumers' declared ranges. After a
+clean install, the full audit reported **9 moderate, 0 high, 0 critical**;
+the `--omit=dev` subset had **0** findings. The remaining findings were
+in `@esbuild-kit/core-utils`, `@esbuild-kit/esm-loader`, `@vercel/og`,
 `drizzle-kit`, `esbuild`, `fflate`, `satori`, `terser`, and `vinext`.
 These counts include transitive parent packages. Some development dependencies
 build or serve the dashboard; the smaller audit is not a deployment clearance.
