@@ -65,12 +65,11 @@ From the repository root, `mvn -Dtest=RulebookTest test` checks that exactly
 the declared field changes and that both complete responses match expectations,
 including the order of executions. JSON whitespace is not significant.
 
-To run your own variation, copy either request, change one value, and run:
-
-```bash
-mvn -q package -DskipTests
-java -jar target/limitforge-engine-1.0.0.jar --simulate path/to/your-request.json
-```
+For a worked variation, follow [“Try a third outcome” in the README](../../README.md#try-a-rule-before-reading-the-engine).
+It copies the pre-open case with a higher bid, runs it and gives you two
+specific response fields to check. On any OS you can also save a copy of
+`opening-boundary/before.json` as `my-open.json`, edit the buy order’s
+`price` in a text editor, and pass that file to `--simulate`.
 
 The files are also ordinary requests for [the HTTP simulation API](../../docs/API.md).
 The expected files are test oracles, not inputs the engine uses to produce an answer.

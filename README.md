@@ -22,13 +22,27 @@ outcomes from source (Java 17 + Maven):
 mvn -Dtest=RulebookTest test
 ```
 
-For a custom input, build once, edit a copy of a request, and run it offline.
-The command prints the Java engine’s JSON response; no API server or UI is needed.
+**Try a third outcome.** Keep the buyer in the opening auction, but raise
+its bid from 32.20 to 32.40. Predict the clearing price before running this
+from the repository root (macOS/Linux shell). The edit writes a temporary
+copy; it does not change the checked-in case.
 
 ```bash
 mvn -q package -DskipTests
-java -jar target/limitforge-engine-1.0.0.jar --simulate examples/rulebook/sell-reservation/before.json
+lesson_dir=$(mktemp -d)
+sed 's/"price": 32\.20,/"price": 32.40,/' examples/rulebook/opening-boundary/before.json > "$lesson_dir/my-open.json"
+java -jar target/limitforge-engine-1.0.0.jar --simulate "$lesson_dir/my-open.json"
 ```
+
+<details>
+<summary>What should change in the JSON?</summary>
+
+Both `executions[0].price` and `openPrices.SIA` should be 32.40. The time
+is still 09:30, the quantity is still 100, and neither order is rejected.
+No API server or UI is needed. You can edit the temporary file and rerun the
+last command to test another prediction.
+
+</details>
 
 These are synthetic experiments in **LimitForge’s rules**, not predictions of
 venue behavior or real trading outcomes. [Why this focus?](docs/DESIGN_REFERENCES.md)
