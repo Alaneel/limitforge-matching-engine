@@ -144,6 +144,6 @@ phase, and concurrency diagrams.
 - QuickFIX/J 2.3.1 (FIX protocol)
 - Apache Commons CSV 1.10.0 (CSV parsing)
 - SLF4J + Logback (Logging)
-- Jackson 2.21.3 (API JSON mapping)
+- Jackson 2.21.7 (API JSON mapping)
 
 All dependencies are bundled in the JAR file.
