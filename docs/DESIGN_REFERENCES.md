@@ -97,3 +97,21 @@ Note where they first need help and whether they can explain the result
 using the candidate quantities. A working download and agreement between
 Java and Wasm establish that the exercise is reproducible. Neither those
 checks nor an agent walkthrough establish how real visitors use it.
+
+## Decision: test equivalent inputs and show a boundary
+
+[Liquibook](https://github.com/enewhuis/liquibook) distinguishes price-level
+depth (including both order counts and total quantities) from individual fill
+and trade notifications. LimitForge's **candidate table** is narrower: it
+records eligible quantities, not the number of orders. The
+[one-buy / two-buys example](../experiments/auction-wasm/examples/order-split/)
+makes the consequence observable, without implying that Liquibook uses the
+same auction rules.
+
+[SQLite's sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki)
+compares engines and can give logically equivalent queries the same result
+label. We borrowed the distinction: checking two engines on the *same* input
+is useful, but it does not check what should stay unchanged across *different*
+inputs. Our [two-price experiment](../experiments/auction-wasm/#what-stays-the-same-when-you-split-an-order)
+groups inputs by side and price totals, checks a separate arithmetic answer,
+and pairs the invariance claim with real Java executions that do change.

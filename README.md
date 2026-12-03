@@ -50,6 +50,10 @@ replay this auction** panel exports the inputs and resulting candidate table
 as a JSON receipt; a reviewer can [check it independently against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
 without compiling Rust.
 
+**Can the candidate table tell you how many trades were recorded?** Compare
+[one buy for 100 shares with two buys for 60 and 40](experiments/auction-wasm/examples/order-split/).
+Both inputs and both complete Java reports are readable on GitHub.
+
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):
 

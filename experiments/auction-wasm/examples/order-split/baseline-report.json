@@ -1,0 +1,42 @@
+{
+  "simulation" : {
+    "executions" : [ {
+      "time" : "09:30",
+      "instrument" : "SIA",
+      "price" : 32.00,
+      "quantity" : 100,
+      "seller" : "SELLER",
+      "buyer" : "BUYER"
+    } ],
+    "rejections" : [ ],
+    "positions" : [ {
+      "clientId" : "BUYER",
+      "instrument" : "SIA",
+      "netPosition" : 100
+    }, {
+      "clientId" : "SELLER",
+      "instrument" : "SIA",
+      "netPosition" : -100
+    } ],
+    "openPrices" : {
+      "SIA" : 32.00
+    },
+    "closePrices" : { }
+  },
+  "auctions" : [ {
+    "phase" : "OPEN",
+    "instrument" : "SIA",
+    "decision" : {
+      "referencePrice" : null,
+      "clearingPrice" : 32.00,
+      "reason" : "ONLY_CANDIDATE",
+      "candidates" : [ {
+        "price" : 32.00,
+        "buyQuantity" : 100,
+        "sellQuantity" : 100,
+        "matchedQuantity" : 100,
+        "imbalance" : 0
+      } ]
+    }
+  } ]
+}

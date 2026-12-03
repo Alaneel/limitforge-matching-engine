@@ -172,6 +172,40 @@ In particular, a capacity or precision rejection here is a prototype
 boundary, not a Java rule. A matching curve does not prove an entire session
 will have the same fills and positions.
 
+## What stays the same when you split an order?
+
+A frozen, already-admitted limit book uses the total quantity on each side at
+each price. Reordering the inputs, or splitting an order at the same price
+and side without changing those totals, leaves the final candidate table,
+winner and deciding rule unchanged when the reference price is fixed. This
+is about the final **decision**, not the ordered receipt, intermediate
+indications or individual fills. [Try the one-buy / two-buys case](examples/order-split/):
+compare the Java reports yourself, without installing anything.
+
+The [bounded equivalence test](equivalence.test.mjs) checks this beyond the
+example. Its eight order types are buy or sell, at 99.00 or 101.00, for one
+or two shares. It enumerates every ordered nonempty book of one to three
+orders: `8 + 8² + 8³ = 584`. It runs each with no reference, the midpoint
+100.00, and its two neighbors one unit (10⁻³⁰) away: **2,336 decisions**.
+
+For each reference, those inputs form 128 groups with identical quantities
+at each side and price. In 30 groups, even the number of orders varies.
+Every member of a group must produce the same complete decision.
+Java and Wasm must also match a separate two-price calculation: for example,
+at 99.00 both buy levels qualify but only sells at 99.00 qualify. A level
+with no submitted orders is not a candidate. Failures include the reference
+and the input lines for replay in the workbench.
+
+From the repository root after building the JAR and Wasm:
+
+```sh
+node --test experiments/auction-wasm/equivalence.test.mjs experiments/auction-wasm/order-split.test.mjs
+```
+
+The 2,336 cases exhaust **this finite domain only**. They do not establish
+invariance under order admission, account constraints or changes in execution
+priority. The wider, sampled Java/Wasm comparison below is a different test.
+
 ## Reference check
 
 On 2026-12-02 the packaged Java 17 CLI and the actual compiled Wasm module
