@@ -1,29 +1,13 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { createTestHarness } from "wrangler";
 
-async function render() {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
-
-  return worker.fetch(
-    new Request("http://localhost/", {
-      headers: { accept: "text/html" },
-    }),
-    {
-      ASSETS: {
-        fetch: async () => new Response("Not found", { status: 404 }),
-      },
-    },
-    {
-      waitUntil() {},
-      passThroughOnException() {},
-    },
-  );
-}
-
-test("server-renders the LimitForge dashboard", async () => {
-  const response = await render();
+test("serves the rendered dashboard and its static share image in the local Workers runtime", async t => {
+  const server = createTestHarness({ workers: [{ configPath: "./dist/server/wrangler.json" }] });
+  t.after(() => server.close());
+  await server.listen();
+  const response = await server.fetch("/", { headers: { accept: "text/html" } });
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
@@ -38,4 +22,9 @@ test("server-renders the LimitForge dashboard", async () => {
   assert.match(html, /Schema v<!-- -->1/);
   assert.match(html, /7<!-- --> executions/);
   assert.doesNotMatch(html, /site-creator-vinext-starter|react-loading-skeleton/);
+  assert.match(html, /<meta[^>]+property="og:image"[^>]+content="[^"]*\/og\.png"/);
+  const png = await server.fetch("/og.png");
+  assert.equal(png.status, 200);
+  assert.match(png.headers.get("content-type") ?? "", /^image\/png\b/);
+  assert.deepEqual(Buffer.from(await png.arrayBuffer()), await readFile(new URL("../public/og.png", import.meta.url)));
 });

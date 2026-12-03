@@ -24,4 +24,9 @@ npm run lint
 npm test
 ```
 
+The tests serve the compiled dashboard in a local Workers runtime and check
+the homepage and its static share image. They also generate a SQLite migration
+from the optional D1 notes example in a temporary directory; no database,
+Cloudflare account or deployment is required.
+
 The production build runs on vinext and is deployable through OpenAI Sites.
