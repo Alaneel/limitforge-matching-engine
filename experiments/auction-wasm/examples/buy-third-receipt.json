@@ -1,0 +1,56 @@
+{
+  "format": "limitforge.auction-receipt/v1",
+  "book": {
+    "orders": [
+      {
+        "side": "SELL",
+        "price": "99.00",
+        "quantity": 40
+      },
+      {
+        "side": "BUY",
+        "price": "101.00",
+        "quantity": 100
+      },
+      {
+        "side": "BUY",
+        "price": "100.00",
+        "quantity": 60
+      },
+      {
+        "side": "SELL",
+        "price": "100.00",
+        "quantity": 80
+      }
+    ],
+    "referencePrice": null
+  },
+  "decision": {
+    "referencePrice": null,
+    "clearingPrice": "100.00",
+    "reason": "MAX_VOLUME",
+    "candidates": [
+      {
+        "price": "99.00",
+        "buyQuantity": 160,
+        "sellQuantity": 40,
+        "matchedQuantity": 40,
+        "imbalance": 120
+      },
+      {
+        "price": "100.00",
+        "buyQuantity": 160,
+        "sellQuantity": 120,
+        "matchedQuantity": 120,
+        "imbalance": 40
+      },
+      {
+        "price": "101.00",
+        "buyQuantity": 100,
+        "sellQuantity": 120,
+        "matchedQuantity": 100,
+        "imbalance": 20
+      }
+    ]
+  }
+}

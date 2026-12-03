@@ -5,7 +5,9 @@
   const books = {
     open: ['SELL 32.00 100\nBUY 32.20 100', ''],
     imbalance: ['SELL 31.90 100\nBUY 32.40 200\nBUY 31.90 100', ''],
-    close: ['SELL 31.90 200\nBUY 32.40 200', '32.00']
+    close: ['SELL 31.90 200\nBUY 32.40 200', '32.00'],
+    'sell-third': ['SELL 99.00 40\nBUY 101.00 100\nSELL 100.00 80\nBUY 100.00 60', ''],
+    'buy-third': ['SELL 99.00 40\nBUY 101.00 100\nBUY 100.00 60\nSELL 100.00 80', '']
   };
   const explanations = {
     MAX_VOLUME: 'This level matches more shares than its closest competitor.',
@@ -17,6 +19,7 @@
     NO_LIMIT_PRICE: 'The book has no candidate price.'
   };
   let kernel, downloadUrl;
+  let historyBook;
   // Ignore a slow file read if the visitor has since chosen a different input.
   let revision = 0;
 
@@ -68,6 +71,34 @@
     const elapsed = performance.now() - start;
     return { decision, elapsed };
   }
+  function setHistory(book) {
+    historyBook = book;
+    byId('indication-rows').replaceChildren();
+    byId('indications-status').textContent = book ? '' : 'Clear the book to see its indications.';
+    if (book && byId('indications-panel').open) showHistory();
+  }
+  function showHistory() {
+    if (!historyBook || !byId('indications-panel').open || historyBook.shown) return;
+    const {orders, ref} = historyBook;
+    const steps = globalThis.LimitForgeIndications.trace(orders, ref,
+      (prefix, fixedRef) => globalThis.LimitForgeWasm.runAuction(kernel, prefix, fixedRef));
+    const rows = steps.map(({step, clearingPrice, matchedQuantity, imbalanceSide, imbalanceQuantity, reason}) => {
+      const order = orders[step - 1];
+      const excess = imbalanceSide === null ? '—' : imbalanceSide === 'NONE' ? 'Balanced'
+        : imbalanceQuantity + ' ' + imbalanceSide.toLowerCase();
+      const row = document.createElement('tr');
+      for (const value of [step, [order.side, order.price, order.quantity].join(' '), clearingPrice ?? '—',
+        matchedQuantity, excess, reason]) {
+        const cell = document.createElement('td'); cell.textContent = String(value); row.append(cell);
+      }
+      return row;
+    });
+    byId('indication-rows').replaceChildren(...rows);
+    byId('indications-status').textContent = rows.length ? rows.length +
+      (rows.length === 1 ? ' hypothetical close.' : ' hypothetical closes.') + ' No fills are carried forward.'
+      : 'No orders, so there are no steps.';
+    historyBook.shown = true;
+  }
   function present(orders, ref, {decision, elapsed}, message) {
     const text = globalThis.LimitForgeReceipt.encode(orders, ref, decision);
     render(decision);
@@ -75,6 +106,7 @@
     byId('timing').textContent = 'Last bridge + Wasm call: ' + (elapsed < 0.1 ? '<0.1' : elapsed.toFixed(1)) +
       ' ms. Excludes book text parsing, display and module startup; limited by the browser clock.';
     byId('status').textContent = 'Calculated in this browser · ' + orders.length + ' orders · ' + decision.reason;
+    setHistory({orders, ref});
   }
   function clear(first = false) {
     const orders = parseBook(byId('orders').value);
@@ -91,6 +123,7 @@
   function recalculate() {
     try { clear(); }
     catch (error) {
+      setHistory(null);
       retireReceipt('No receipt to save. Correct the order book and clear it again.');
       byId('winner').textContent = 'No result';
       byId('why').textContent = 'Fix the input and clear the book again.';
@@ -119,15 +152,18 @@
     const {instance} = await WebAssembly.instantiate(bytes, {});
     kernel = instance.exports;
     clear(true);
+    byId('indications-panel').addEventListener('toggle', showHistory);
     for (const id of ['scenario','orders','reference','run','receipt-json','replay-receipt','receipt-file']) byId(id).disabled = false;
     byId('form').addEventListener('submit', event => { event.preventDefault(); recalculate(); });
     byId('form').addEventListener('input', event => {
       if (event.target !== byId('scenario')) byId('scenario').value = 'custom';
       byId('status').textContent = 'Inputs changed. Clear the book to update the displayed result.';
+      setHistory(null);
       retireReceipt('Book edited. Clear it before downloading a receipt.');
       byId('receipt-json').value = '';
     });
     byId('scenario').addEventListener('change', event => {
+      if (event.target.value === 'sell-third' || event.target.value === 'buy-third') byId('indications-panel').open = true;
       [byId('orders').value, byId('reference').value] = books[event.target.value];
       recalculate();
     });

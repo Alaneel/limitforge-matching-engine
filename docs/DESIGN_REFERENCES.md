@@ -48,3 +48,22 @@ integrating an exchange stack. A useful next check is to ask a new reader to
 predict the opening-boundary outcome, find the two response fields that
 distinguish it, and try a new timestamp without author help. A passing test
 suite establishes the mechanics, not that readers find the explanation useful.
+
+## Decision: show what a final price cannot reveal
+
+The [PythonMatchingEngine Gateway](https://github.com/Surbeivol/PythonMatchingEngine#gateway)
+lets a user advance historical orders and inspect the book. A useful idea for
+us is letting a reader stop partway through an experiment. Latency and
+historical replay, which matter to that project, are not needed to answer our
+question. [Coinbase's auction-mode guide](https://help.coinbase.com/en/exchange/trading-and-funding/what-is-auction-mode-)
+distinguishes indicative prices during collection from matching at the end.
+[Nasdaq's NOII field definitions](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/TVAggSpecification.pdf#page=14)
+report paired shares, unpaired shares and their side at a specified price.
+
+Our [two arrival orders](../experiments/auction-wasm/#same-close-different-path)
+let someone reproduce a narrower claim with two implementations: two books can
+have identical **final decisions**, even though the side with unpaired shares
+earlier in the collection was opposite. The UI computes hypothetical closes
+with Rust/Wasm; Java can independently reconstruct every step from a saved
+receipt. This is an explanation of **LimitForge's** selection rule, not a
+Nasdaq feed implementation or a claim about what either venue would execute.

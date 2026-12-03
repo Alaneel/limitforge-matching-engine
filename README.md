@@ -46,6 +46,9 @@ levels only; the Java engine remains the reference for the full session.
 Use **Save or replay this auction** to send someone your own book and its
 result in one JSON file. They can [check the receipt against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
 without compiling Rust or opening the workbench.
+For a two-minute experiment, try [Same close, different path](experiments/auction-wasm/#same-close-different-path):
+swap the last two orders. The final price and candidate table stay identical,
+but the excess at the third step flips from sell to buy.
 
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):

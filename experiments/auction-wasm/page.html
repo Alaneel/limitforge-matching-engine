@@ -32,7 +32,7 @@
       <section aria-labelledby="book-title">
         <h2 id="book-title">Order book</h2>
         <form id="form">
-          <label>Starting point<select id="scenario" disabled><option value="open">Opening auction</option><option value="imbalance">Uneven demand</option><option value="close">Closing reference tie</option><option value="custom" disabled>Custom book</option></select></label>
+          <label>Starting point<select id="scenario" disabled><option value="open">Opening auction</option><option value="imbalance">Uneven demand</option><option value="close">Closing reference tie</option><optgroup label="Same close, different path"><option value="sell-third">Sell arrives third</option><option value="buy-third">Buy arrives third</option></optgroup><option value="custom" disabled>Custom book</option></select></label>
           <label>Limit orders<textarea id="orders" rows="5" spellcheck="false" aria-describedby="book-help" disabled>SELL 32.00 100
 BUY 32.20 100</textarea></label>
           <p class="hint" id="book-help">One order per line: BUY or SELL, decimal price, integer shares. Up to 64 orders; prices between 0 and 1,000 (exclusive), up to 30 decimal places.</p>
@@ -46,6 +46,13 @@ BUY 32.20 100</textarea></label>
         <div class="scroll" role="region" aria-label="Candidate price table" tabindex="0"><table><thead><tr><th>Price</th><th>Buy</th><th>Sell</th><th>Can fill</th><th>Imbalance</th><th>Selected</th></tr></thead><tbody id="rows"></tbody></table></div>
       </section>
     </div>
+    <details id="indications-panel"><summary>What if the auction ended after each order?</summary>
+      <p>Each row clears the orders entered so far using the same optional reference. Nothing trades between rows. <strong>Excess</strong> counts eligible shares left unpaired on one side at the indicated price; a dash means there was no such price.</p>
+      <p class="hint">Try <strong>Sell arrives third</strong>, then <strong>Buy arrives third</strong>. Can you tell which came first from the last row alone? Compare step 3 in each run.</p>
+      <p id="indications-status" role="status" aria-live="polite"></p>
+      <div class="scroll" role="region" aria-label="Indications by order" tabindex="0"><table><thead><tr><th scope="col">Step</th><th scope="col">Added order</th><th scope="col">Indicative price</th><th scope="col">Can pair</th><th scope="col">Excess</th><th scope="col">Deciding rule</th></tr></thead><tbody id="indication-rows"></tbody></table></div>
+      <p class="hint">To reproduce these rows with Java, save the receipt and run <code>node experiments/auction-wasm/verify-receipt.mjs --indications limitforge-auction-receipt.json</code>. These are synthetic observations, not exchange quotes or fills.</p>
+    </details>
     <details id="receipt-panel"><summary>Save or replay this auction</summary>
       <p>A receipt contains the orders, reference price and every candidate row. Save it to share the experiment, or paste someone else's receipt to recompute it here. Nothing is uploaded.</p>
       <div class="actions"><a id="save-receipt" download="limitforge-auction-receipt.json" aria-disabled="true">Download verified JSON</a></div>

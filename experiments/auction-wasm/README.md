@@ -15,6 +15,38 @@ price wins. Drop the bid to 31.99 and neither candidate can trade. Add more
 lines to explore other books, or select **Closing reference tie** to repeat the
 [Java lab's reference-price experiment](../../examples/auction-lab/).
 
+## Same close, different path
+
+Four orders close at **100.00**, with **120 shares** able to pair and **40**
+eligible buy shares left over at that price. Can you tell whether a buy or a
+sell arrived third? In the workbench, choose **Sell arrives third**, then
+**Buy arrives third**. The first two orders are the same; only the last two
+swap places. Compare their third and fourth rows:
+
+| When we'd stop | [Sell arrives third](examples/sell-third-receipt.json) | [Buy arrives third](examples/buy-third-receipt.json) |
+| --- | --- | --- |
+| After order 3 | 101.00 · 100 can pair · 20 excess **sell** | 101.00 · 40 can pair · 60 excess **buy** |
+| After order 4 | 100.00 · 120 can pair · 40 excess **buy** | 100.00 · 120 can pair · 40 excess **buy** |
+
+Even the **entire final candidate table** is identical. The ordered inputs
+are not. Each row answers “what if we stopped here?” using all orders entered
+so far and the same optional reference. Earlier hypothetical fills do not
+consume shares. Excess is measured only at the selected price; without a
+winner it is **unavailable**, not a balanced zero.
+
+Try the same question on your own receipt. With the reference JAR built,
+these commands recompute every prefix in Java, verify the receipt's full
+decision, then print the steps as JSON. No Rust installation is needed:
+
+```sh
+node experiments/auction-wasm/verify-receipt.mjs --indications experiments/auction-wasm/examples/sell-third-receipt.json
+node experiments/auction-wasm/verify-receipt.mjs --indications experiments/auction-wasm/examples/buy-third-receipt.json
+```
+
+These are input positions, not timestamps or exchange messages. There are no
+cancellations, intermediate executions or historical market data.
+[Why this experiment is framed this way](../../docs/DESIGN_REFERENCES.md#decision-show-what-a-final-price-cannot-reveal).
+
 ## Share and independently verify a receipt
 
 After clearing a book, open **Save or replay this auction** and select
