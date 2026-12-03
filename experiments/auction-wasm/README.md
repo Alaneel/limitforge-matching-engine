@@ -127,6 +127,33 @@ the opening auction. For an empty book Java omits the phase, which the
 verifier distinguishes from a returned decision. Receipts check reproducibility,
 not authorship: an internally consistent receipt is not a digital signature.
 
+### Which orders explain a change in closing price?
+
+Start with the [eight-order example and its two small replay files](examples/reference-witness/),
+or try your own downloaded **closing** receipt. Give the tool a second
+reference price, written as an exact decimal:
+
+```sh
+node experiments/auction-wasm/find-reference-witness.mjs my-close.json 99.95
+```
+
+Java checks the original receipt before reducing it. At each reference,
+the smaller book must produce the same winning price **and deciding rule**
+as the full book at that reference. The two winners must differ. If they
+don't, the command explains what happened instead of printing an example.
+The output gives original order positions (starting at 1), plus two ordinary
+receipts you can paste separately into the workbench. It uses no network or
+Wasm installation, and never edits the input file.
+
+Only whole orders are deleted. The remaining orders keep their original
+sequence, quantities and limit prices. Removing any one more order loses
+at least one required outcome; the result need not be the shortest possible
+subsequence. It first tries orders at the two winning price levels: a
+crossing buy/sell pair can sometimes explain a whole book even when deleting
+any *single* order from the full book would spoil the result. It then tests
+deletions with Java. Intermediate prices, all candidate quantities and the
+individual trades are **not** what this tool tries to preserve.
+
 ## Reproduce
 
 From the repository root, using Node 22.13+ and rustup:

@@ -48,7 +48,8 @@ or download the `auction-lab-replay` artifact from a CI run containing this lab.
 For an editable offline book, use the workbench linked above. Its **Save or
 replay this auction** panel exports the inputs and resulting candidate table
 as a JSON receipt; a reviewer can [check it independently against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
-without compiling Rust.
+without compiling Rust. If changing the reference changes the close,
+[find which orders are enough to reproduce both outcomes](experiments/auction-wasm/examples/reference-witness/).
 
 **Can the candidate table tell you how many trades were recorded?** Compare
 [one buy for 100 shares with two buys for 60 and 40](experiments/auction-wasm/examples/order-split/).

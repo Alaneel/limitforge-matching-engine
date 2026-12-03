@@ -115,3 +115,19 @@ is useful, but it does not check what should stay unchanged across *different*
 inputs. Our [two-price experiment](../experiments/auction-wasm/#what-stays-the-same-when-you-split-an-order)
 groups inputs by side and price totals, checks a separate arithmetic answer,
 and pairs the invariance claim with real Java executions that do change.
+
+## Decision: reduce an explanation to orders someone can replay
+
+[exchange-core's quick start](https://github.com/exchange-core/exchange-core#quick-start)
+gives a runnable order example and a concrete expected result. For LimitForge
+we also want the reverse journey: starting from a visitor's surprising result,
+which orders are enough to reproduce it? [C-Reduce](https://github.com/csmith-project/creduce)
+uses a test to specify the property that must survive shrinking. The important
+design choice here is that property, not the text size of the saved JSON.
+
+In the [reference-price example](../experiments/auction-wasm/examples/reference-witness/),
+Java must reproduce the source receipt, then deliver the original pair of
+**prices and rule labels** on the retained orders at the same two references.
+Testing merely for “any price difference” could keep a different explanation.
+The output is two existing-format receipts, so the browser can replay the
+result without knowing anything about how the orders were chosen.
