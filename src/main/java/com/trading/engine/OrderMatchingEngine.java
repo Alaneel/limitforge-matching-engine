@@ -625,14 +625,7 @@ public class OrderMatchingEngine {
             releaseSellReservation(sellOrder, quantity);
 
             // Record transaction
-            Transaction transaction = new Transaction(
-                sellOrder.getClientId(),
-                buyOrder.getClientId(),
-                instrumentId,
-                quantity,
-                price,
-                time
-            );
+            Transaction transaction = Transaction.fromMatch(sellOrder, buyOrder, quantity, price, time);
 
             transactions.add(transaction);
             logger.info("Executed transaction: {}", transaction);

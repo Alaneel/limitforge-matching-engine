@@ -51,26 +51,34 @@ repository's three input CSVs. Opening the experiment does not submit it.
 1. Run **As recorded: 5 shares**. B2 is rejected for invalid lot size.
 2. Select **One lot: 100 shares**, predict whether more shares trade, and run
    again. Only B2's quantity changes; this is a fresh run, not a continuation.
-3. Compare **Executions**, **SIA shares traded**, the 10:50 fills, and the
-   final positions. Use **Export result JSON** after each run to keep the two
-   reports under distinct filenames.
+3. Read **Trace sell order B2**. Compare **Executions**, **SIA shares traded**,
+   the 10:50 fills, and the final positions. Use **Export result JSON** after
+   each run to keep the two reports under distinct filenames.
 
 <details>
 <summary>Check the numbers against the Java reports</summary>
+
+No local setup needed to inspect the evidence: open the [recorded session](../ui/public/session.json)
+and the [one-lot Java response](../examples/results/recorded-b2-one-lot.json).
+The first is the CSV session snapshot; the second is the HTTP simulation
+response. Compare their `executions` arrays, not their top-level metadata.
 
 | Java result | As recorded | One-lot edit |
 | --- | ---: | ---: |
 | Rejections | 3 | 2 (D1 and C2) |
 | Executions | 7 | 8 |
 | Shares traded | 6,800 | 6,800 |
-| 10:50 fills, quantity @ SGD price | 4,000 @ 32.10; 200 @ 32.20 | 4,000 @ 32.10; 100 @ 32.10; 100 @ 32.20 |
+| 10:50 sell orders filling buy order C3, shares @ SGD | B1: 4,000 @ 32.10; B3: 200 @ 32.20 | B1: 4,000 @ 32.10; **B2: 100 @ 32.10**; B3: 100 @ 32.20 |
 
 In both runs B sells 4,200 shares to C at 10:50. In the edited run, 100
 of those shares trade SGD 0.10 lower, reducing total traded value by SGD 10.
-All other fills and the final net positions match. Java reports counterparties
-but not order IDs on executions, so the report alone cannot identify a
-particular fill as B2's. The recorded **Overview** still shows the original
-export; it is never overwritten by an experiment.
+All other fills and the final net positions match. Both B2 and B3 belong to
+client B, so the counterparties alone cannot tell you which sell order filled.
+Look for `"sellOrderId": "B2"` in the edited run's exported executions: the
+engine pairs it with buy order C3. In the recorded run B2 appears only in
+rejections. The recorded **Overview** is never overwritten by an experiment.
+
+![One-lot Java run: B2 sells 100 SIA to buy order C3; the execution table distinguishes client B's orders B1, B2 and B3.](images/b2-order-lineage.png)
 
 </details>
 

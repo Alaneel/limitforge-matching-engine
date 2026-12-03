@@ -98,6 +98,27 @@ test("result codec keeps escaped quotes and numeric text in identifiers intact",
   assert.throws(() => parseSimulationResult(resultText.replace('"netPosition":9223372036854775807', '"netPosition":9223372036854775808')));
 });
 
+test("fills keep source order IDs distinct from client IDs without numeric coercion", () => {
+  const fillWith = ids => resultText.replace('"seller":"SELLER"', () =>
+    JSON.stringify({ seller: "SELLER", ...ids }).slice(1, -1));
+  const ids = { sellOrderId: '0003-"B2"', buyOrderId: "9007199254740993123456" };
+  const [fill] = parseSimulationResult(fillWith(ids)).executions;
+  assert.deepEqual([fill.seller, fill.sellOrderId, fill.buyer, fill.buyOrderId],
+    ["SELLER", ids.sellOrderId, "BUYER", ids.buyOrderId]);
+  assert.equal(fill.price, "32.1000000000000000001");
+  for (const malformed of [{ sellOrderId: 12 }, { buyOrderId: false }, { sellOrderId: " " }]) {
+    assert.throws(() => parseSimulationResult(fillWith(malformed)));
+  }
+});
+
+test("older or incomplete reports never borrow missing order IDs from a client or the other side", () => {
+  const [legacy] = parseSimulationResult(resultText).executions;
+  assert.deepEqual([legacy.sellOrderId, legacy.buyOrderId], [null, null]);
+  const partial = resultText.replace('"seller":"SELLER"', '"seller":"B2","sellOrderId":null,"buyOrderId":"C3"');
+  const [fill] = parseSimulationResult(partial).executions;
+  assert.deepEqual([fill.seller, fill.sellOrderId, fill.buyer, fill.buyOrderId], ["B2", null, "BUYER", "C3"]);
+});
+
 test("submission forwards original JSON and AbortSignal unchanged to same-origin bridge", async () => {
   const raw = scenarios[0].json.replace("32.1", "32.1000000000000000001");
   const controller = new AbortController();

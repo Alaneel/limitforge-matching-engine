@@ -66,6 +66,23 @@ class OrderMatchingEngineTest {
     }
 
     @Test
+    void preservesBothSourceOrdersAcrossSameClientPartialFills() {
+        engine.processOrders(List.of(
+            order("offer-first", "SELLER", 100, 10.0, Order.Side.SELL, "09:31:00"),
+            order("offer-next", "SELLER", 200, 10.0, Order.Side.SELL, "09:31:01"),
+            order("bid-sweep", "BUYER", 200, 10.0, Order.Side.BUY, "09:32:00"),
+            order("bid-last", "BUYER", 100, 10.0, Order.Side.BUY, "09:33:00")
+        ));
+
+        // The first two fills have the same clients, time, price and quantity.
+        assertEquals(List.of(List.of("offer-first", "bid-sweep"),
+                             List.of("offer-next", "bid-sweep"),
+                             List.of("offer-next", "bid-last")),
+            engine.getTransactions().stream()
+                .map(t -> List.of(t.getSellOrderId(), t.getBuyOrderId())).toList());
+    }
+
+    @Test
     void matchesMarketSellAtOpposingLimitPrice() {
         Order marketSell = marketOrder(
             "S1", "SELLER", 100, Order.Side.SELL, "09:31:00"
@@ -105,6 +122,9 @@ class OrderMatchingEngineTest {
 
         assertEquals(new BigDecimal("10.0"), engine.getOpenPrices().get("SIA"));
         assertEquals(2, engine.getTransactions().size());
+        assertEquals(List.of(List.of("S1", "B1"), List.of("S2", "B2")),
+            engine.getTransactions().stream()
+                .map(t -> List.of(t.getSellOrderId(), t.getBuyOrderId())).toList());
         assertTrue(engine.getTransactions().stream()
             .allMatch(transaction -> transaction.getTime().equals(LocalTime.of(9, 30))));
     }
@@ -132,6 +152,8 @@ class OrderMatchingEngineTest {
         assertEquals(new BigDecimal("10.0"), engine.getClosePrices().get("SIA"));
         assertEquals(1, engine.getTransactions().size());
         assertEquals(LocalTime.of(16, 10), engine.getTransactions().get(0).getTime());
+        assertEquals("S1", engine.getTransactions().get(0).getSellOrderId());
+        assertEquals("B1", engine.getTransactions().get(0).getBuyOrderId());
     }
 
     @Test

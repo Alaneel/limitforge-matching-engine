@@ -128,11 +128,26 @@
         "type": "object",
         "required": ["executions", "rejections", "positions", "openPrices", "closePrices"],
         "properties": {
-          "executions": { "type": "array", "items": { "type": "object" } },
+          "executions": { "type": "array", "items": { "$ref": "#/components/schemas/Execution" } },
           "rejections": { "type": "array", "items": { "type": "object" } },
           "positions": { "type": "array", "items": { "$ref": "#/components/schemas/Position" } },
           "openPrices": { "type": "object", "additionalProperties": { "type": "number" } },
           "closePrices": { "type": "object", "additionalProperties": { "type": "number" } }
+        }
+      },
+      "Execution": {
+        "type": "object",
+        "description": "One matched fill. Order IDs are the submitted IDs on the sell and buy sides of this batch, including auction fills; they are not maker/taker designations.",
+        "required": ["time", "instrument", "price", "quantity", "seller", "buyer", "sellOrderId", "buyOrderId"],
+        "properties": {
+          "time": { "type": "string", "description": "Local simulation time, for example 09:30 or 10:00:01." },
+          "instrument": { "type": "string" },
+          "price": { "type": "number" },
+          "quantity": { "type": "integer", "format": "int32", "minimum": 1 },
+          "seller": { "type": "string", "description": "Client on the sell side." },
+          "buyer": { "type": "string", "description": "Client on the buy side." },
+          "sellOrderId": { "type": "string", "description": "ID of the executed sell order." },
+          "buyOrderId": { "type": "string", "description": "ID of the executed buy order." }
         }
       },
       "Position": {

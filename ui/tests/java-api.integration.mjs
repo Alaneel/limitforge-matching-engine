@@ -70,7 +70,7 @@ test("built dashboard Worker forwards isolated batches to the real Java API", { 
     const result = await first.json();
     assert.deepEqual(result.executions, [{
       time: "10:00:01", instrument: "SIA", price: 32.1, quantity: 100,
-      seller: "SELLER", buyer: "BUYER",
+      seller: "SELLER", buyer: "BUYER", sellOrderId: "S1", buyOrderId: "B1",
     }]);
     assert.deepEqual(result.positions, [
       { clientId: "BUYER", instrument: "SIA", netPosition: 100 },
@@ -91,8 +91,8 @@ test("built dashboard Worker forwards isolated batches to the real Java API", { 
     const auctionResponse = await run(scenarios.find((scenario) => scenario.id === "auction").json);
     assert.equal(auctionResponse.status, 200);
     const auction = parseSimulationResult(await auctionResponse.text());
-    assert.deepEqual(auction.executions.map(({ time, price }) => ({ time, price })), [
-      { time: "09:30", price: "32.2" }, { time: "16:10", price: "32.1" },
+    assert.deepEqual(auction.executions.map(({ time, price, sellOrderId, buyOrderId }) => [time, price, sellOrderId, buyOrderId]), [
+      ["09:30", "32.2", "OPEN-S", "OPEN-B"], ["16:10", "32.1", "CLOSE-S", "CLOSE-B"],
     ]);
     assert.deepEqual(auction.openPrices, { SIA: "32.2" });
     assert.deepEqual(auction.closePrices, { SIA: "32.1" });
@@ -125,16 +125,21 @@ test("built dashboard Worker forwards isolated batches to the real Java API", { 
       });
       const oneLotResponse = await run(recordedB2OneLotJson);
       assert.equal(oneLotResponse.status, 200);
-      const oneLot = await oneLotResponse.json();
+      const rawOneLot = await oneLotResponse.text();
+      const oneLot = JSON.parse(rawOneLot);
+      const published = await readFile(new URL("../../examples/results/recorded-b2-one-lot.json", import.meta.url), "utf8");
+      assert.deepEqual(JSON.parse(published), oneLot, "the no-setup example must contain the complete Java response");
+      assert.deepEqual(parseSimulationResult(published), parseSimulationResult(rawOneLot), "numeric literals in the example must keep their precision");
       const morning = baseline.executions.filter(fill => fill.time === "10:50");
-      assert.deepEqual(morning.map(fill => [fill.quantity, fill.price]), [[4000, 32.1], [200, 32.2]]);
-      // Compare every row, including unchanged fills, without attributing a
-      // fill to B2: the response names the counterparties, not their order IDs.
+      assert.deepEqual(morning.map(fill => [fill.sellOrderId, fill.buyOrderId, fill.quantity, fill.price]),
+        [["B1", "C3", 4000, 32.1], ["B3", "C3", 200, 32.2]]);
+      assert.ok(baseline.executions.every(fill => fill.sellOrderId !== "B2" && fill.buyOrderId !== "B2"));
+      // Same clients, instrument and time: it is the order IDs that prove which fill changed.
       assert.deepEqual(oneLot, {
         ...baseline,
         rejections: baseline.rejections.filter(row => row.orderId !== "B2"),
         executions: baseline.executions.flatMap(fill => fill !== morning[1] ? [fill] : [
-          { ...fill, quantity: 100, price: 32.1 }, { ...fill, quantity: 100 },
+          { ...fill, sellOrderId: "B2", quantity: 100, price: 32.1 }, { ...fill, quantity: 100 },
         ]),
       });
       const totals = result => result.executions.reduce(([shares, cents], fill) =>

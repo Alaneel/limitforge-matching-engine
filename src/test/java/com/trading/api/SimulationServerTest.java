@@ -61,7 +61,15 @@ class SimulationServerTest {
 
         HttpResponse<String> openApi = get("/api/v1/openapi.json");
         assertEquals(200, openApi.statusCode());
-        assertEquals("3.1.0", JSON.readTree(openApi.body()).get("openapi").asText());
+        JsonNode spec = JSON.readTree(openApi.body());
+        assertEquals("3.1.0", spec.get("openapi").asText());
+        assertEquals("#/components/schemas/Execution", spec.at(
+            "/components/schemas/SimulationResponse/properties/executions/items/$ref").asText());
+        JsonNode execution = spec.at("/components/schemas/Execution");
+        for (String id : List.of("sellOrderId", "buyOrderId")) {
+            assertEquals("string", execution.at("/properties/" + id + "/type").asText());
+            assertTrue(execution.get("required").valueStream().anyMatch(field -> id.equals(field.asText())));
+        }
     }
 
     @Test
@@ -70,6 +78,8 @@ class SimulationServerTest {
         assertEquals(200, response.statusCode());
         JsonNode result = JSON.readTree(response.body());
         assertEquals(1, result.get("executions").size());
+        assertEquals("S1", result.at("/executions/0/sellOrderId").asText());
+        assertEquals("B1", result.at("/executions/0/buyOrderId").asText());
         assertEquals(0, result.get("executions").get(0).get("price").decimalValue()
             .compareTo(new java.math.BigDecimal("32.10")));
         assertEquals(0, result.get("rejections").size());

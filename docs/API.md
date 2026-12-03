@@ -51,6 +51,14 @@ positions are 64-bit integers so cumulative fills do not wrap at 2,147,483,647.
 Times determine whether an order enters the opening auction, continuous phase,
 or closing auction.
 
+Each execution names both **clients** (`seller`, `buyer`) and both **orders**
+(`sellOrderId`, `buyOrderId`). For the example above, client `SELLER` sold
+100 shares on order `S1` to client `BUYER` on order `B1`. A partially filled
+order can appear in several executions. The IDs refer to this simulation, not
+to globally unique trades; they do not assign maker/taker roles in auctions.
+Older JSON exports lack the order fields, and the original CSV report format
+is unchanged.
+
 ## Request boundaries
 
 - `Content-Type` must be `application/json`.

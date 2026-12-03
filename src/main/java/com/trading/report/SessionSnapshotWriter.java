@@ -1,5 +1,6 @@
 package com.trading.report;
 
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import com.trading.model.Client;
 import com.trading.model.Transaction;
 
@@ -96,6 +97,13 @@ public final class SessionSnapshotWriter {
             numberField(json, "price", transaction.getPrice(), 6, true);
             json.append("      \"quantity\": ").append(transaction.getQuantity()).append(",\n");
             field(json, "seller", transaction.getFromClientId(), 6, true);
+            // Historical transactions may have only client IDs. Do not invent order IDs.
+            if (transaction.getSellOrderId() != null) {
+                field(json, "sellOrderId", transaction.getSellOrderId(), 6, true);
+            }
+            if (transaction.getBuyOrderId() != null) {
+                field(json, "buyOrderId", transaction.getBuyOrderId(), 6, true);
+            }
             field(json, "buyer", transaction.getToClientId(), 6, false);
             json.append("    }").append(index + 1 < transactions.size() ? "," : "").append("\n");
         }
@@ -172,11 +180,7 @@ public final class SessionSnapshotWriter {
     }
 
     private static String escape(String value) {
-        return value.replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t");
+        return new String(JsonStringEncoder.getInstance().quoteAsString(value));
     }
 
     private record Position(String clientId, String instrumentId, long netPosition) {

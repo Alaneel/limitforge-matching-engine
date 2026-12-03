@@ -19,7 +19,7 @@ for attempt in {1..20}; do
       "http://$address/api/v1/simulations" \
       | jq --exit-status '
           .executions == [{time:"10:00:01", instrument:"SIA", price:32.10,
-            quantity:100, seller:"SELLER", buyer:"BUYER"}]
+            quantity:100, seller:"SELLER", buyer:"BUYER", sellOrderId:"S1", buyOrderId:"B1"}]
           and .rejections == []
           and .positions == [{clientId:"BUYER", instrument:"SIA", netPosition:100},
             {clientId:"SELLER", instrument:"SIA", netPosition:-100}]'

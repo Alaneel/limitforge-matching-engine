@@ -130,7 +130,8 @@ export function validateScenario(text: string): ScenarioValidation {
 }
 
 export type SimulationResult = {
-  executions: { time: string; instrument: string; price: string; quantity: string; seller: string; buyer: string }[];
+  executions: { time: string; instrument: string; price: string; quantity: string; seller: string; buyer: string;
+    sellOrderId: string | null; buyOrderId: string | null }[];
   rejections: { orderId: string; reason: string }[];
   positions: { clientId: string; instrument: string; netPosition: string }[];
   openPrices: Record<string, string>;
@@ -147,6 +148,7 @@ export function parseSimulationResult(text: string): SimulationResult {
   const invalid = () => { throw new Error("The engine returned an unexpected result format."); };
   const object = (value: unknown): JsonObject => isObject(value) ? value : invalid();
   const string = (value: unknown): string => typeof value === "string" ? value : invalid();
+  const orderId = (value: unknown): string | null => value == null ? null : nonblank(value) ? value : invalid();
   const numeric = (value: unknown, original: unknown): string =>
     typeof original === "number" && typeof value === "string" && numberPattern.test(value) ? value : invalid();
   const integer = (value: unknown, original: unknown, minimum: bigint, maximum: bigint): string => {
@@ -171,7 +173,8 @@ export function parseSimulationResult(text: string): SimulationResult {
       const source = object(originalExecutions[index]);
       return { time: string(source.time), instrument: string(source.instrument), price: numeric(row.price, source.price),
         quantity: integer(row.quantity, source.quantity, BigInt(1), BigInt(2_147_483_647)),
-        seller: string(source.seller), buyer: string(source.buyer) };
+        seller: string(source.seller), buyer: string(source.buyer),
+        sellOrderId: orderId(source.sellOrderId), buyOrderId: orderId(source.buyOrderId) };
     }),
     rejections: array(original.rejections).map((entry) => {
       const row = object(entry);

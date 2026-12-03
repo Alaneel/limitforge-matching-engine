@@ -1,6 +1,8 @@
 package com.trading.report;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trading.model.Client;
+import com.trading.model.Order;
 import com.trading.model.Transaction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SessionSnapshotWriterTest {
@@ -29,6 +32,23 @@ class SessionSnapshotWriterTest {
         SessionSnapshotWriter.write(output.toString(), List.of(), List.of(),
             Map.of("A", client), Map.of(), Map.of());
         assertTrue(Files.readString(output).contains("\"netPosition\": 2147483648"));
+    }
+
+    @Test
+    void attributedOrderIdsRoundTripThroughJsonWithoutGuessingLegacyIds() throws Exception {
+        String sellId = "offer" + (char) 0 + "\"\\";
+        String buyId = "bid\b\f\n\r\t/買";
+        var price = new BigDecimal("32.10");
+        var sell = Order.limit(sellId, "SELLER", "SIA", 100, price, Order.Side.SELL, LocalTime.NOON);
+        var buy = Order.limit(buyId, "BUYER", "SIA", 100, price, Order.Side.BUY, LocalTime.NOON);
+        var matched = Transaction.fromMatch(sell, buy, 100, price, LocalTime.NOON);
+        var legacy = new Transaction("SELLER", "BUYER", "SIA", 100, price, LocalTime.NOON);
+        var json = SessionSnapshotWriter.toJson(List.of(matched, legacy), List.of(), Map.of(), Map.of(), Map.of());
+        var fills = new ObjectMapper().readTree(json).get("executions");
+        assertEquals(sellId, fills.get(0).get("sellOrderId").asText());
+        assertEquals(buyId, fills.get(0).get("buyOrderId").asText());
+        assertFalse(fills.get(1).has("sellOrderId"));
+        assertFalse(fills.get(1).has("buyOrderId"));
     }
 
     @Test

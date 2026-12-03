@@ -24,7 +24,7 @@ SIA trades in lots of **100**, so B2 never reached the book. The session's
 sells 100 shares instead?** In **Risk**, choose **Try the bundled B2 case**.
 Run the recorded batch, select **One lot: 100 shares**, and run it again.
 Compare the number of executions with the volume: do both change?
-[Check your prediction and the two 10:50 trade breakdowns](docs/SIMULATION_LAB.md#change-one-order-in-the-recorded-session).
+[Check your prediction and trace the two 10:50 trade breakdowns to the exact buy and sell orders](docs/SIMULATION_LAB.md#change-one-order-in-the-recorded-session).
 You can browse the recorded dashboard without starting Java; new calculations
 need the [local Java API](docs/SIMULATION_LAB.md#run-locally).
 

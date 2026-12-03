@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, KeyboardEvent } from "react";
+import type { ChangeEvent, KeyboardEvent, ReactNode } from "react";
 import { recordedB2Json, recordedB2OneLotJson, scenarios } from "../lib/scenarios";
 import { formatInteger, MAX_SCENARIO_BYTES, SimulationError, submitSimulation, validateScenario } from "../lib/simulation";
 import type { SimulationResult } from "../lib/simulation";
@@ -215,11 +215,14 @@ function Results({ run }: { run: CompletedRun }) {
     {run.recordedVariant && <p className={styles.recordedVolume}>SIA shares traded: <strong>
       {result.executions.reduce((total, row) => total + BigInt(row.quantity), BigInt(0)).toLocaleString("en-US")}
     </strong>. Compare the fills at 10:50 in the table below.</p>}
+    {run.recordedVariant && <B2Evidence result={result} />}
     <div className={styles.metrics}><div><span>Executions</span><strong>{result.executions.length.toLocaleString("en-US")}</strong></div>
       <div><span>Rejected orders</span><strong>{result.rejections.length.toLocaleString("en-US")}</strong></div>
       <div><span>Non-zero positions</span><strong>{result.positions.length.toLocaleString("en-US")}</strong></div></div>
     <ResultTable title="Executions" headers={["Time", "Instrument", "Price", "Quantity", "Seller", "Buyer"]} count={result.executions.length}
-      rows={result.executions.slice(0, ROW_LIMIT).map((row) => [row.time, row.instrument, row.price, formatInteger(row.quantity), row.seller, row.buyer])}
+      rows={result.executions.slice(0, ROW_LIMIT).map((row) => [row.time, row.instrument, row.price, formatInteger(row.quantity),
+        <Counterparty key="seller" clientId={row.seller} orderId={row.sellOrderId} />,
+        <Counterparty key="buyer" clientId={row.buyer} orderId={row.buyOrderId} />])}
       empty="No executions. Orders did not produce a match in this batch." />
     <div className={styles.resultGrid}>
       <ResultTable title="Rejected orders" headers={["Order ID", "Reason"]} count={result.rejections.length}
@@ -236,7 +239,25 @@ function Results({ run }: { run: CompletedRun }) {
   </section>;
 }
 
-function ResultTable({ title, headers, rows, empty, count }: { title: string; headers: string[]; rows: string[][]; empty: string; count: number }) {
+function B2Evidence({ result }: { result: SimulationResult }) {
+  const rejection = result.rejections.find(row => row.orderId === "B2");
+  const sales = result.executions.filter(row => row.sellOrderId === "B2");
+  return <div className={styles.orderEvidence}>
+    <h4>Trace sell order B2</h4>
+    {rejection && <p>Rejected: {rejection.reason}.</p>}
+    {sales.map((fill, index) => <p key={index}>At {fill.time}, B2 sold {formatInteger(fill.quantity)} shares to
+      {" "}{fill.buyOrderId === null ? "an unreported buy order" : <>buy order <strong>{fill.buyOrderId}</strong></>}
+      {" "}at SGD {fill.price}.</p>)}
+    {!rejection && sales.length === 0 && <p>No rejection or fill in this response identifies B2. Client B alone does not identify the order.</p>}
+  </div>;
+}
+
+function Counterparty({ clientId, orderId }: { clientId: string; orderId: string | null }) {
+  return <div className={styles.counterparty}><span>Client {clientId}</span>
+    <span>{orderId === null ? "Order ID not reported" : <>Order <strong>{orderId}</strong></>}</span></div>;
+}
+
+function ResultTable({ title, headers, rows, empty, count }: { title: string; headers: string[]; rows: ReactNode[][]; empty: string; count: number }) {
   return <section className={styles.resultPanel}><div className={styles.tableHeading}><h4>{title}</h4><span>{count.toLocaleString("en-US")}</span></div>
     {rows.length === 0 ? <p className={styles.tableEmpty}>{empty}</p> : <>
       <div className={styles.tableScroll} role="region" aria-label={`${title} table`} tabIndex={0}><table>

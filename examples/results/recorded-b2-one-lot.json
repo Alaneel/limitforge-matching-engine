@@ -1,0 +1,24 @@
+{
+  "executions": [
+    {"time": "09:30", "instrument": "SIA", "price": 32.1, "quantity": 1000, "seller": "E", "buyer": "A", "sellOrderId": "E1", "buyOrderId": "A1"},
+    {"time": "09:30", "instrument": "SIA", "price": 32.1, "quantity": 500, "seller": "B", "buyer": "A", "sellOrderId": "B1", "buyOrderId": "A1"},
+    {"time": "10:50", "instrument": "SIA", "price": 32.1, "quantity": 4000, "seller": "B", "buyer": "C", "sellOrderId": "B1", "buyOrderId": "C3"},
+    {"time": "10:50", "instrument": "SIA", "price": 32.1, "quantity": 100, "seller": "B", "buyer": "C", "sellOrderId": "B2", "buyOrderId": "C3"},
+    {"time": "10:50", "instrument": "SIA", "price": 32.2, "quantity": 100, "seller": "B", "buyer": "C", "sellOrderId": "B3", "buyOrderId": "C3"},
+    {"time": "11:10", "instrument": "SIA", "price": 32, "quantity": 100, "seller": "B", "buyer": "C", "sellOrderId": "B4", "buyOrderId": "C1"},
+    {"time": "13:50", "instrument": "SIA", "price": 31.9, "quantity": 800, "seller": "B", "buyer": "A", "sellOrderId": "B5", "buyOrderId": "A2"},
+    {"time": "13:50", "instrument": "SIA", "price": 31.9, "quantity": 200, "seller": "B", "buyer": "E", "sellOrderId": "B5", "buyOrderId": "E2"}
+  ],
+  "rejections": [
+    {"orderId": "D1", "reason": "REJECTED-MISMATCH CURRENCY"},
+    {"orderId": "C2", "reason": "REJECTED-POSITION CHECK FAILED"}
+  ],
+  "positions": [
+    {"clientId": "A", "instrument": "SIA", "netPosition": 2300},
+    {"clientId": "B", "instrument": "SIA", "netPosition": -5800},
+    {"clientId": "C", "instrument": "SIA", "netPosition": 4300},
+    {"clientId": "E", "instrument": "SIA", "netPosition": -800}
+  ],
+  "openPrices": {"SIA": 32.1},
+  "closePrices": {}
+}

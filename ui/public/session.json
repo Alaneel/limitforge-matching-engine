@@ -19,6 +19,8 @@
       "price": 32.1,
       "quantity": 1000,
       "seller": "E",
+      "sellOrderId": "E1",
+      "buyOrderId": "A1",
       "buyer": "A"
     },
     {
@@ -28,6 +30,8 @@
       "price": 32.1,
       "quantity": 500,
       "seller": "B",
+      "sellOrderId": "B1",
+      "buyOrderId": "A1",
       "buyer": "A"
     },
     {
@@ -37,6 +41,8 @@
       "price": 32.1,
       "quantity": 4000,
       "seller": "B",
+      "sellOrderId": "B1",
+      "buyOrderId": "C3",
       "buyer": "C"
     },
     {
@@ -46,6 +52,8 @@
       "price": 32.2,
       "quantity": 200,
       "seller": "B",
+      "sellOrderId": "B3",
+      "buyOrderId": "C3",
       "buyer": "C"
     },
     {
@@ -55,6 +63,8 @@
       "price": 32,
       "quantity": 100,
       "seller": "B",
+      "sellOrderId": "B4",
+      "buyOrderId": "C1",
       "buyer": "C"
     },
     {
@@ -64,6 +74,8 @@
       "price": 31.9,
       "quantity": 800,
       "seller": "B",
+      "sellOrderId": "B5",
+      "buyOrderId": "A2",
       "buyer": "A"
     },
     {
@@ -73,6 +85,8 @@
       "price": 31.9,
       "quantity": 200,
       "seller": "B",
+      "sellOrderId": "B5",
+      "buyOrderId": "E2",
       "buyer": "E"
     }
   ],

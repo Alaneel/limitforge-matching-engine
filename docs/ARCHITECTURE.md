@@ -90,7 +90,16 @@ available opposing limit price.
 - Positions and reserved sell quantities use 64-bit integers; individual order
   quantities remain positive 32-bit integers.
 - Each execution updates both counterparties and the transaction ledger under one write lock.
+- Each engine fill records the actual sell and buy order IDs at that same point.
+  Client IDs alone cannot distinguish multiple orders from the same participant.
 - Reports and the dashboard fixture are deterministic for a fixed input set.
+
+**Why keep both orders?** [exchange-core's trade events](https://github.com/exchange-core/exchange-core/blob/b23f220fc3a9663e54bf65e39908b2c812689f52/src/main/java/exchange/core2/core/IEventsHandler.java)
+retain taker and maker order IDs; [Liquibook's fill callback](https://github.com/enewhuis/liquibook/blob/2427613b32f1667abae68a01df6af9ba8270f8e7/src/book/order_listener.h)
+receives the incoming and matched orders. LimitForge keeps sell/buy identity
+instead: the same labels remain meaningful in an auction, where both orders
+clear together. The [B2 replay](SIMULATION_LAB.md#change-one-order-in-the-recorded-session)
+uses the IDs to explain a price change between two runs.
 
 ## Concurrency model
 

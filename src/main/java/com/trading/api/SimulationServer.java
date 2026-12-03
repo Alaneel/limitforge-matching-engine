@@ -236,7 +236,9 @@ public final class SimulationServer {
             transaction.getPrice(),
             transaction.getQuantity(),
             transaction.getFromClientId(),
-            transaction.getToClientId()
+            transaction.getToClientId(),
+            transaction.getSellOrderId(),
+            transaction.getBuyOrderId()
         );
     }
 
@@ -385,7 +387,9 @@ public final class SimulationServer {
         BigDecimal price,
         int quantity,
         String seller,
-        String buyer
+        String buyer,
+        String sellOrderId,
+        String buyOrderId
     ) {
     }
 
