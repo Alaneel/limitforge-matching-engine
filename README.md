@@ -1,14 +1,35 @@
 # LimitForge
 
-**A Java exchange simulator, with an engine-backed dashboard and batch simulation API.**
+**A Java exchange simulator with a trading day you can inspect.** Read the orders and the engine’s reports here, replay the session in the dashboard, or submit your own batch to the HTTP API.
 
-Originally authored by **EricFan2002**. This repository extends that work with Alan Wang / Alaneel’s dashboard, deterministic session export, simulation API, benchmark tooling, and container delivery. The original **Copyright (c) 2024 EricFan2002** and [MIT license](LICENSE) are retained.
+Original engine by **EricFan2002**, extended here by **Alan Wang / Alaneel**. [MIT license](LICENSE) · [Attribution and extension history](#attribution)
+
+## Read one order — no installation needed
+
+At 09:29:01, client B offers to sell 5 shares of SIA at SGD 32.10. Later, B sells SIA at that price. **Was order B2 part of that trade?**
+
+1. Find `B2` in the [order input](input_orders.csv). Compare its quantity with SIA’s `LotSize` in the [instrument table](input_instruments.csv).
+2. Make your prediction, then find `B2` in the [exchange report](output_exchange_report.csv).
+
+<details>
+<summary>Why the matching price is not enough</summary>
+
+SIA trades in lots of 100. B2’s 5 shares fail the lot-size check, so the order never enters the book. The [recorded session](ui/public/session.json) does show B selling 4,000 shares to C at 32.10 at 10:50. That fill names the clients, not their orders. The rejection report is what rules out B2.
+
+</details>
+
+## Change one thing (unmerged experiments)
+
+These previews are not part of the default build. Both examples can be inspected on GitHub:
+
+- **What if B2 sells one lot?** [Compare the three 10:50 fills](https://github.com/Alaneel/limitforge-matching-engine/blob/27b2ea1ec5f31a106b8fd742fe176d0370f3ce39/examples/results/recorded-b2-one-lot.json#L5-L7). The [Simulation Lab draft (#2)](https://github.com/Alaneel/limitforge-matching-engine/pull/2) records the buy and sell order IDs, so you can distinguish B2’s 100 shares from B3’s.
+- **Can the 30th decimal place change the closing price?** Two orders stay fixed. Compare the [auction decision at a reference price of 100](https://github.com/Alaneel/limitforge-matching-engine/blob/5f310c7e388cb85ed6d37ca4bb108f6ce118698f/experiments/auction-wasm/examples/reference-witness/reduced-original.json#L19-L35) with the [decision just below 100](https://github.com/Alaneel/limitforge-matching-engine/blob/5f310c7e388cb85ed6d37ca4bb108f6ce118698f/experiments/auction-wasm/examples/reference-witness/reduced-alternate.json#L19-L35). Both price levels match 20 shares; the winner changes from 101 to 99. [Offline Rust/Wasm experiment (#12)](https://github.com/Alaneel/limitforge-matching-engine/pull/12).
+
+## Inside the simulator
 
 [Architecture](docs/ARCHITECTURE.md) · [API contract](docs/API.md) · [Benchmark method](docs/BENCHMARKS.md) · [Java implementation guide](README-JAVA.md)
 
-## Explore an exchange session
-
-The engine reads clients, instruments, and orders from CSV, processes opening auction, continuous matching, and closing auction phases, then exports executions, rejected orders, positions, and instrument statistics. The dashboard presents an exported session; its committed JSON fixture is reproducible engine output, not a live exchange feed.
+The engine reads clients, instruments, and orders from CSV, runs opening and closing auctions and continuous matching, and exports executions, rejections, positions, and instrument statistics. The dashboard presents that recorded output, not a live exchange feed.
 
 | Entry point | What to inspect |
 |---|---|
@@ -47,7 +68,7 @@ See the [request example](examples/simulation-request.json) and [API guide](docs
 
 ## Measurement and boundaries
 
-The [benchmark harness](scripts/run-benchmark.sh) measures a deterministic, single-process batch matching workload. The documented local reference is roughly 822k orders/s for 20,000 balanced crossing orders; it excludes network transport, persistence, FIX parsing, and concurrent external clients. This is batch throughput, not per-order latency or production capacity. Environment and reproduction details belong beside the result in [BENCHMARKS.md](docs/BENCHMARKS.md).
+The [benchmark harness](scripts/run-benchmark.sh) measures a deterministic, single-process batch workload. It excludes network transport, persistence, FIX parsing, and concurrent external clients. See [the measured result, environment and reproduction steps](docs/BENCHMARKS.md); batch throughput is not per-order latency or production capacity.
 
 The experimental QuickFIX/J adapter accepts a focused subset of FIX 4.4 New Order Single messages. Immediate acceptance or conversion rejection reports do not represent a complete execution-report lifecycle: engine fills are not routed back through the FIX session. Enable it with:
 
