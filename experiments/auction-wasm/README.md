@@ -1,4 +1,4 @@
-# Can an offline page compute a new auction?
+# Offline auction workbench
 
 This experiment compiles a Rust price selector to WebAssembly and embeds it
 with its interface in one HTML file. [Download the demo ZIP](auction-workbench.zip?raw=true)
@@ -7,32 +7,71 @@ source, so its download does not expire with a CI run. Open the HTML directly
 from disk. There is no installation for a reader:
 no Java service, npm modules, CDN, or hosted backend.
 
-**Try a price that is not a preset.** In the opening book, leave the 100-share
-sell at 32.00. Change the buy to `BUY 32.200000000000000000000000000001 100`.
-The result should retain that entire bid as the opening price. Both candidates
-can match all 100 shares with zero imbalance; without a reference, the higher
-price wins. Drop the bid to 31.99 and neither candidate can trade. Add more
-lines to explore other books, or select **Closing reference tie** to repeat the
-[Java lab's reference-price experiment](../../examples/auction-lab/).
-
 ## Same close, different path
 
-Four orders close at **100.00**, with **120 shares** able to pair and **40**
-eligible buy shares left over at that price. Can you tell whether a buy or a
-sell arrived third? In the workbench, choose **Sell arrives third**, then
-**Buy arrives third**. The first two orders are the same; only the last two
-swap places. Compare their third and fourth rows:
+Can the closing price tell you which order arrived third? To run it yourself,
+[download the workbench (ZIP)](auction-workbench.zip?raw=true), extract it,
+and open `index.html`. Under **Starting point**, choose **Sell arrives third**,
+then **Buy arrives third**. Note the **Indicative price**, **Can pair** and
+**Excess** at step 3 in each run. Compare just those three values at step 4;
+then read **Added order**, which records an input rather than a result.
+
+**Prefer to try it here on GitHub?** These are all the inputs. A buy is
+eligible at a candidate price if its limit is at least that price; a sell is
+eligible if its limit is at most that price. The smaller eligible side sets
+how many shares can pair. No shares trade between rows.
+
+| Order entered | Sell arrives third | Buy arrives third |
+| --- | --- | --- |
+| 1 | Sell 40 at 99.00 | Sell 40 at 99.00 |
+| 2 | Buy 100 at 101.00 | Buy 100 at 101.00 |
+| 3 | Sell 80 at 100.00 | Buy 60 at 100.00 |
+| 4 | Buy 60 at 100.00 | Sell 80 at 100.00 |
+
+At step 3, how many shares can pair at the indicated price? Which side,
+if any, has shares left over?
+
+<details>
+<summary>Hint for working it out on paper</summary>
+
+Count the eligible buys and sells at **101.00** in each book.
+
+</details>
+
+<details>
+<summary>Check your answer: compare the two paths</summary>
 
 | When we'd stop | [Sell arrives third](examples/sell-third-receipt.json) | [Buy arrives third](examples/buy-third-receipt.json) |
 | --- | --- | --- |
 | After order 3 | 101.00 · 100 can pair · 20 excess **sell** | 101.00 · 40 can pair · 60 excess **buy** |
 | After order 4 | 100.00 · 120 can pair · 40 excess **buy** | 100.00 · 120 can pair · 40 excess **buy** |
 
-Even the **entire final candidate table** is identical. The ordered inputs
-are not. Each row answers “what if we stopped here?” using all orders entered
-so far and the same optional reference. Earlier hypothetical fills do not
-consume shares. Excess is measured only at the selected price; without a
-winner it is **unavailable**, not a balanced zero.
+In the sell-third run, 100 eligible buys face 120 eligible sells at 101.00.
+In the buy-third run, the new bid at 100.00 is **not** eligible at 101.00:
+100 buys still face only 40 sells. After order 4 the same four orders are
+present in both runs, so even the final candidate tables are identical.
+The last row's **Added order** is different: a buy in the first run and a
+sell in the second. You can identify the sequence from that input record,
+but not from the price, paired quantity and excess alone.
+
+</details>
+
+**Try an order that is not a preset.** Return to **Sell arrives third**.
+In **Limit orders**, change only line 3 from `SELL 100.00 80` to
+`SELL 100.00 60`. Before selecting **Clear auction**, predict: does the
+final price stay put? Check the winning row against its closest rival in
+the candidate table.
+
+<details>
+<summary>Check the one-order edit</summary>
+
+The final price moves from **100.00 to 101.00**. Now both prices can pair
+100 shares. At 100.00 there are 160 eligible buys against 100 sells; at
+101.00 there are 100 on each side. The smaller imbalance wins
+(`MIN_IMBALANCE`). Step 3 is already balanced at 101.00. A dash instead of
+“Balanced” at step 1 means no price could trade, not a measured zero excess.
+
+</details>
 
 Try the same question on your own receipt. With the reference JAR built,
 these commands recompute every prefix in Java, verify the receipt's full
@@ -46,6 +85,10 @@ node experiments/auction-wasm/verify-receipt.mjs --indications experiments/aucti
 These are input positions, not timestamps or exchange messages. There are no
 cancellations, intermediate executions or historical market data.
 [Why this experiment is framed this way](../../docs/DESIGN_REFERENCES.md#decision-show-what-a-final-price-cannot-reveal).
+
+For a precision experiment, choose **Opening auction** and change the bid
+to `BUY 32.200000000000000000000000000001 100`. See whether the opening
+price retains its last digit, or try the [Java lab’s reference-price experiment](../../examples/auction-lab/).
 
 ## Share and independently verify a receipt
 

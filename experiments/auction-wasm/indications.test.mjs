@@ -70,6 +70,32 @@ test("different arrival paths lead to the same full decision, without consuming 
   assert.deepEqual(swapped.steps, [first, second, row(3, "101.00", 40, 60, "BUY", "MIN_IMBALANCE"), final]);
 });
 
+test("reducing only the third sell from 80 to 60 changes the final winner from volume to imbalance", async t => {
+  const { book, decision: baseline } = globalThis.LimitForgeReceipt.decode(
+    await readFile(new URL("./examples/sell-third-receipt.json", import.meta.url), "utf8"));
+  assert.equal(book.referencePrice, null);
+  assert.deepEqual(book.orders[2], order("SELL", "100.00", 80));
+  assert.deepEqual([baseline.clearingPrice, baseline.reason], ["100.00", "MAX_VOLUME"]);
+
+  const orders = structuredClone(book.orders);
+  orders[2].quantity = 60;
+  const changed = await compare(t, orders, book.referencePrice);
+  // Undo just that field in the produced receipt: every input must match the published example again.
+  const replayBook = globalThis.LimitForgeReceipt.decode(changed.receipt).book;
+  assert.equal(replayBook.orders[2].quantity, 60);
+  replayBook.orders[2].quantity = 80;
+  assert.deepEqual(replayBook, book);
+
+  assert.deepEqual(changed.steps[2], row(3, "101.00", 100, 0, "NONE", "HIGHEST_PRICE"));
+  assert.deepEqual(changed.steps[3], row(4, "101.00", 100, 0, "NONE", "MIN_IMBALANCE"));
+  assert.equal(changed.decision.referencePrice, null);
+  // The CLI verified the complete final Wasm decision against Java, including these losing and winning rows.
+  assert.deepEqual(changed.decision.candidates.filter(c => ["100.00", "101.00"].includes(c.price)), [
+    { price: "100.00", buyQuantity: 160, sellQuantity: 100, matchedQuantity: 100, imbalance: 60 },
+    { price: "101.00", buyQuantity: 100, sellQuantity: 100, matchedQuantity: 100, imbalance: 0 }
+  ]);
+});
+
 test("same price, paired shares and absolute excess do not identify the surplus side", async t => {
   const base = [order("BUY", "32.00", 100), order("SELL", "32.00", 100)];
   for (const side of ["BUY", "SELL"]) {

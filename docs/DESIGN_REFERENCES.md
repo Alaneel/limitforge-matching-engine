@@ -67,3 +67,33 @@ earlier in the collection was opposite. The UI computes hypothetical closes
 with Rust/Wasm; Java can independently reconstruct every step from a saved
 receipt. This is an explanation of **LimitForge's** selection rule, not a
 Nasdaq feed implementation or a claim about what either venue would execute.
+
+### Let readers try a fresh input before showing the answer
+
+The [DuckDB-Wasm overview](https://duckdb.org/docs/2.0/clients/wasm/overview#try-it-yourself)
+puts a working browser shell before installation instructions.
+[SQLBolt's first exercise](https://sqlbolt.com/lesson/select_queries_introduction)
+asks readers to change a working query. For the auction workbench, the equivalent
+is opening one file, comparing two orders of arrival, then changing a sell
+from 80 shares to 60 and explaining which candidate wins. There is no need to
+learn the Java API before doing any of these.
+
+On the [earlier branch README](https://github.com/Alaneel/limitforge-matching-engine/blob/d514adfe24572c11c6a13a38834280ef302ff657/README.md),
+the visual lab's Maven command came before the offline option, and the
+arrival-order link disclosed the answer. The [new entry](../README.md)
+links directly to the ZIP; the exercise keeps its numerical answers under
+disclosures and gives a no-download reader all four orders.
+
+A fresh agent using the extracted page caught an ambiguity: “the last row”
+includes **Added order**, which *does* distinguish the two paths. The exercise
+now asks about the price, paired quantity and excess first, and the recorded
+input separately. This is the distinction between explaining an auction
+result and reconstructing it from its input history.
+
+**How to check this with a new reader:** give them the branch README, not
+the ZIP or an answer key. Ask what they can infer from the last row, then
+ask them to predict the result of the one-order edit before running it.
+Note where they first need help and whether they can explain the result
+using the candidate quantities. A working download and agreement between
+Java and Wasm establish that the exercise is reproducible. Neither those
+checks nor an agent walkthrough establish how real visitors use it.

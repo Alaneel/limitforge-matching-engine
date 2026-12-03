@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'README.md'
       - 'experiments/auction-wasm/**'
       - 'src/main/java/com/trading/**'
       - '.github/workflows/auction-wasm.yml'

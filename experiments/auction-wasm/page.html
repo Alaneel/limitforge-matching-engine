@@ -48,7 +48,7 @@ BUY 32.20 100</textarea></label>
     </div>
     <details id="indications-panel"><summary>What if the auction ended after each order?</summary>
       <p>Each row clears the orders entered so far using the same optional reference. Nothing trades between rows. <strong>Excess</strong> counts eligible shares left unpaired on one side at the indicated price; a dash means there was no such price.</p>
-      <p class="hint">Try <strong>Sell arrives third</strong>, then <strong>Buy arrives third</strong>. Can you tell which came first from the last row alone? Compare step 3 in each run.</p>
+      <p class="hint">Try <strong>Sell arrives third</strong>, then <strong>Buy arrives third</strong>. Compare <strong>Indicative price</strong>, <strong>Can pair</strong> and <strong>Excess</strong> at steps 3 and 4. Can you identify the run from those three results at step 4? Now look at <strong>Added order</strong>: that column records an input.</p>
       <p id="indications-status" role="status" aria-live="polite"></p>
       <div class="scroll" role="region" aria-label="Indications by order" tabindex="0"><table><thead><tr><th scope="col">Step</th><th scope="col">Added order</th><th scope="col">Indicative price</th><th scope="col">Can pair</th><th scope="col">Excess</th><th scope="col">Deciding rule</th></tr></thead><tbody id="indication-rows"></tbody></table></div>
       <p class="hint">To reproduce these rows with Java, save the receipt and run <code>node experiments/auction-wasm/verify-receipt.mjs --indications limitforge-auction-receipt.json</code>. These are synthetic observations, not exchange quotes or fills.</p>

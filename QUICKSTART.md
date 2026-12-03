@@ -1,5 +1,8 @@
 # Quick Start Guide - LimitForge
 
+Just here to try a book? [Start with the offline exercise](README.md).
+The setup instructions below are for running the full Java simulator.
+
 ## 🚀 Run the Application
 
 ### Start with a matching rule (no server)

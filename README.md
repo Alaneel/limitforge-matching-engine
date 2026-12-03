@@ -2,7 +2,13 @@
 
 **A Java exchange simulator for answering “why did this trade happen?”** Change one order field, run the same batch again, and inspect what happened to the fills, rejections and positions.
 
-Originally authored by **EricFan2002**. This repository extends that work with Alan Wang / Alaneel’s dashboard, deterministic session export, simulation API, benchmark tooling, and container delivery. The original **Copyright (c) 2024 EricFan2002** and [MIT license](LICENSE) are retained.
+**Start here, no install:** [Download the offline auction workbench (ZIP)](experiments/auction-wasm/auction-workbench.zip?raw=true), extract it, and open `index.html` in your browser. No terminal, server or account needed.
+
+**Can the closing price tell you which order arrived third?** Under **Starting point**, choose **Sell arrives third**, then **Buy arrives third**. Compare **Indicative price**, **Can pair** and **Excess** at steps 3 and 4. Could you identify the run from just those three values at step 4? Then look at **Added order**: what does it tell you that the result doesn't?
+
+[Compare your explanation or try a one-order edit](experiments/auction-wasm/#same-close-different-path). You can also work through the four orders there without downloading anything. The browser runs a Rust/Wasm price selector; Java is the reference for the full session.
+
+Original engine by **EricFan2002**, extended here by **Alaneel**. [Attribution](#attribution) · [MIT license](LICENSE)
 
 [Architecture](docs/ARCHITECTURE.md) · [API contract](docs/API.md) · [Benchmark method](docs/BENCHMARKS.md) · [Java implementation guide](README-JAVA.md)
 
@@ -39,16 +45,10 @@ closing prices. [See the two exact inputs and why the winner changes](examples/a
 For a single HTML file you can share, run `python3 scripts/package-auction-replay.py`
 or download the `auction-lab-replay` artifact from a CI run containing this lab.
 
-**Want to change the book without running Java?** The separate
-[offline Rust/Wasm experiment](experiments/auction-wasm/) computes *new*
-auction decisions inside a single HTML file. It evaluates limit-order price
-levels only; the Java engine remains the reference for the full session.
-Use **Save or replay this auction** to send someone your own book and its
-result in one JSON file. They can [check the receipt against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
-without compiling Rust or opening the workbench.
-For a two-minute experiment, try [Same close, different path](experiments/auction-wasm/#same-close-different-path):
-swap the last two orders. The final price and candidate table stay identical,
-but the excess at the third step flips from sell to buy.
+For an editable offline book, use the workbench linked above. Its **Save or
+replay this auction** panel exports the inputs and resulting candidate table
+as a JSON receipt; a reviewer can [check it independently against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
+without compiling Rust.
 
 No installation is needed to read the cases on GitHub. To make the engine
 show **only what changed**, run this from the repository root (Java 17 + Maven):
