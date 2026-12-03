@@ -1,0 +1,31 @@
+{
+  "clients": [
+    { "clientId": "A", "currencies": ["USD", "SGD"], "positionCheck": true, "rating": 1 },
+    { "clientId": "B", "currencies": ["USD", "SGD", "JPY"], "positionCheck": false, "rating": 2 },
+    { "clientId": "C", "currencies": ["SGD"], "positionCheck": true, "rating": 3 },
+    { "clientId": "D", "currencies": ["USD"], "positionCheck": true, "rating": 4 },
+    { "clientId": "E", "currencies": ["SGD"], "positionCheck": false, "rating": 5 }
+  ],
+  "instruments": [
+    { "instrumentId": "SIA", "currency": "SGD", "lotSize": 100 }
+  ],
+  "orders": [
+    { "orderId": "A1", "time": "09:00:01", "instrumentId": "SIA", "clientId": "A", "side": "BUY",  "type": "MARKET", "quantity": 1500 },
+    { "orderId": "B1", "time": "09:02:00", "instrumentId": "SIA", "clientId": "B", "side": "SELL", "type": "LIMIT",  "quantity": 4500, "price": 32.1 },
+    { "orderId": "C1", "time": "09:05:00", "instrumentId": "SIA", "clientId": "C", "side": "BUY",  "type": "LIMIT",  "quantity": 100,  "price": 32 },
+    { "orderId": "D1", "time": "09:10:00", "instrumentId": "SIA", "clientId": "D", "side": "SELL", "type": "MARKET", "quantity": 300 },
+    { "orderId": "B2", "time": "09:29:01", "instrumentId": "SIA", "clientId": "B", "side": "SELL", "type": "LIMIT",  "quantity": 5,    "price": 32.1 },
+    { "orderId": "E1", "time": "09:29:02", "instrumentId": "SIA", "clientId": "E", "side": "SELL", "type": "LIMIT",  "quantity": 1000, "price": 32 },
+    { "orderId": "A2", "time": "09:29:03", "instrumentId": "SIA", "clientId": "A", "side": "BUY",  "type": "LIMIT",  "quantity": 800,  "price": 31.9 },
+    { "orderId": "C2", "time": "09:30:01", "instrumentId": "SIA", "clientId": "C", "side": "SELL", "type": "MARKET", "quantity": 100 },
+    { "orderId": "B3", "time": "09:40:00", "instrumentId": "SIA", "clientId": "B", "side": "SELL", "type": "LIMIT",  "quantity": 500,  "price": 32.2 },
+    { "orderId": "C3", "time": "10:50:00", "instrumentId": "SIA", "clientId": "C", "side": "BUY",  "type": "LIMIT",  "quantity": 4200, "price": 32.2 },
+    { "orderId": "B4", "time": "11:10:00", "instrumentId": "SIA", "clientId": "B", "side": "SELL", "type": "MARKET", "quantity": 100 },
+    { "orderId": "E2", "time": "12:30:00", "instrumentId": "SIA", "clientId": "E", "side": "BUY",  "type": "LIMIT",  "quantity": 600,  "price": 31.9 },
+    { "orderId": "B5", "time": "13:50:00", "instrumentId": "SIA", "clientId": "B", "side": "SELL", "type": "LIMIT",  "quantity": 1000, "price": 31 },
+    { "orderId": "C4", "time": "16:00:01", "instrumentId": "SIA", "clientId": "C", "side": "SELL", "type": "LIMIT",  "quantity": 600,  "price": 32 },
+    { "orderId": "B6", "time": "16:01:00", "instrumentId": "SIA", "clientId": "B", "side": "SELL", "type": "LIMIT",  "quantity": 100,  "price": 32.1 },
+    { "orderId": "A3", "time": "16:05:00", "instrumentId": "SIA", "clientId": "A", "side": "BUY",  "type": "LIMIT",  "quantity": 300,  "price": 31.9 },
+    { "orderId": "E3", "time": "16:09:59", "instrumentId": "SIA", "clientId": "E", "side": "BUY",  "type": "LIMIT",  "quantity": 2000, "price": 31.8 }
+  ]
+}

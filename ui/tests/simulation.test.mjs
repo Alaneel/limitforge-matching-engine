@@ -1,18 +1,33 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { validateScenario, parseSimulationResult, formatInteger, submitSimulation, SimulationError, MAX_SCENARIO_BYTES } from "../lib/simulation.ts";
-import { scenarios } from "../lib/scenarios.ts";
+import { recordedB2OneLotJson, scenarios } from "../lib/scenarios.ts";
 
 const scenario = () => JSON.parse(scenarios[0].json);
 const resultText = '{"executions":[{"time":"10:00:01","instrument":"SIA","price":32.1000000000000000001,"quantity":100,"seller":"SELLER","buyer":"BUYER"}],"rejections":[],"positions":[{"clientId":"BUYER","instrument":"SIA","netPosition":9223372036854775807},{"clientId":"SELLER","instrument":"SIA","netPosition":-9223372036854775808}],"openPrices":{"SIA":3.210E+1},"closePrices":{}}';
 
-test("all synthetic presets satisfy input shape without calculating matching results", () => {
+test("all lab presets satisfy input shape without calculating matching results", () => {
   for (const preset of scenarios) {
     const validation = validateScenario(preset.json);
     assert.equal(validation.valid, true, `${preset.id}: ${JSON.stringify(validation.issues)}`);
     assert.ok(validation.counts.orders >= 2);
   }
   assert.equal(JSON.parse(scenarios.find((entry) => entry.id === "risk").json).clients[1].positionCheck, true);
+});
+
+test("the B2 exercise edits exactly one field of the complete recorded request", async () => {
+  const fixture = JSON.parse(await readFile(new URL("../lib/recorded-session-request.json", import.meta.url), "utf8"));
+  const original = JSON.parse(scenarios.find(preset => preset.id === "recorded-b2").json);
+  assert.deepEqual(original, fixture);
+  const orders = fixture.orders.filter(order => order.orderId === "B2");
+  assert.equal(orders.length, 1);
+  assert.equal(orders[0].quantity, 5);
+  const instrument = fixture.instruments.find(item => item.instrumentId === orders[0].instrumentId);
+  assert.equal(instrument.lotSize, 100);
+  orders[0].quantity = instrument.lotSize;
+  assert.deepEqual(JSON.parse(recordedB2OneLotJson), fixture);
+  assert.equal(validateScenario(recordedB2OneLotJson).valid, true);
 });
 
 test("validation reports precise field paths for malformed shape and numeric types", () => {

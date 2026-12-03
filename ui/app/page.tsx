@@ -50,6 +50,7 @@ function formatPrice(value: number | null | undefined, digits = 2) {
 
 export default function Home() {
   const [view, setView] = useState<(typeof dashboardViews)[number]["id"]>("overview");
+  const [labStart, setLabStart] = useState<"crossing" | "recorded-b2">("crossing");
   const [replayState, setReplayState] = useState<"ready" | "running" | "complete">("ready");
   const [replayStep, setReplayStep] = useState(trades.length);
 
@@ -89,7 +90,8 @@ export default function Home() {
               type="button"
               className={view === item.id ? "nav-button active" : "nav-button"}
               key={item.id}
-              onClick={() => setView(item.id)}
+              id={`view-${item.id}`}
+              onClick={() => { if (item.id === "simulate" && view !== "simulate") setLabStart("crossing"); setView(item.id); }}
               aria-pressed={view === item.id}
               aria-controls="dashboard-content"
             >
@@ -123,7 +125,7 @@ export default function Home() {
       </section>}
 
       <div id="dashboard-content">
-      {view === "simulate" && <SimulationLab />}
+      {view === "simulate" && <SimulationLab initialPresetId={labStart} />}
 
       {view === "overview" && (
         <div className="dashboard-grid">
@@ -157,7 +159,12 @@ export default function Home() {
 
       {view === "risk" && (
         <div className="risk-layout">
-          <section className="panel risk-summary"><span className="eyebrow">Controls</span><h2>Risk checks</h2><div className="risk-score">{rejections.length} <span>rejected orders</span></div><p>Currency, lot-size and position rules were evaluated before admission to the order book.</p></section>
+          <section className="panel risk-summary"><span className="eyebrow">Controls</span><h2>Risk checks</h2><div className="risk-score">{rejections.length} <span>rejected orders</span></div><p>Currency, lot-size and position rules were evaluated before admission to the order book.</p>
+            <button type="button" className="risk-trial" onClick={() => {
+              setLabStart("recorded-b2"); setView("simulate");
+              document.getElementById("view-simulate")?.focus();
+            }}>Try the bundled B2 case</button>
+          </section>
           <section className="panel rejection-panel"><div className="panel-heading"><div><span className="eyebrow">Exchange report</span><h2>Rejected orders</h2></div></div>{rejections.map((item) => <div className="rejection-row" key={item.id}><span className="reject-icon">!</span><div><strong>{item.id}</strong><small>ENGINE</small></div><p>{item.reason}</p></div>)}</section>
           <section className="panel position-risk"><div className="panel-heading"><div><span className="eyebrow">Exposure</span><h2>Net positions</h2></div></div><div className="position-list">{positions.map((item) => <div className="position-row" key={`${item.client}-${item.instrument}`}><span className="client-avatar">{item.client}</span><span>Client {item.client} · {item.instrument}</span><strong className={item.tone}>{item.position}</strong></div>)}</div></section>
         </div>

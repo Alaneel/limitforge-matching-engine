@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { scenarios } from "../lib/scenarios.ts";
+import { recordedB2OneLotJson, scenarios } from "../lib/scenarios.ts";
 import { parseSimulationResult } from "../lib/simulation.ts";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -49,7 +49,7 @@ async function stopJavaApi(child) {
   try { await exited; } finally { clearTimeout(timer); }
 }
 
-test("built dashboard Worker forwards isolated batches to the real Java API", { timeout: 30_000 }, async () => {
+test("built dashboard Worker forwards isolated batches to the real Java API", { timeout: 30_000 }, async t => {
   const { child, baseUrl } = await startJavaApi();
   try {
     const { default: worker } = await import(new URL("../dist/server/index.js", import.meta.url));
@@ -106,6 +106,42 @@ test("built dashboard Worker forwards isolated batches to the real Java API", { 
       { orderId: "OVERSELL", reason: "REJECTED-POSITION CHECK FAILED" },
     ]);
     assert.deepEqual(risk.positions, [{ clientId: "BUYER", instrument: "SIA", netPosition: "100" }]);
+
+    await t.test("the recorded B2 exercise reproduces the CSV session and runs its one-lot edit", async () => {
+      const exported = JSON.parse(await readFile(new URL("../public/session.json", import.meta.url), "utf8"));
+      const { id, openPrice, closePrice } = exported.instrument;
+      const baselineResponse = await run(scenarios.find(preset => preset.id === "recorded-b2").json);
+      assert.equal(baselineResponse.status, 200);
+      const baseline = await baselineResponse.json();
+      assert.deepEqual(baseline, {
+        executions: exported.executions.map(({ sequence, ...fill }, i) => {
+          assert.equal(sequence, i + 1);
+          return fill;
+        }),
+        rejections: exported.rejections,
+        positions: exported.positions,
+        openPrices: openPrice === null ? {} : { [id]: openPrice },
+        closePrices: closePrice === null ? {} : { [id]: closePrice },
+      });
+      const oneLotResponse = await run(recordedB2OneLotJson);
+      assert.equal(oneLotResponse.status, 200);
+      const oneLot = await oneLotResponse.json();
+      const morning = baseline.executions.filter(fill => fill.time === "10:50");
+      assert.deepEqual(morning.map(fill => [fill.quantity, fill.price]), [[4000, 32.1], [200, 32.2]]);
+      // Compare every row, including unchanged fills, without attributing a
+      // fill to B2: the response names the counterparties, not their order IDs.
+      assert.deepEqual(oneLot, {
+        ...baseline,
+        rejections: baseline.rejections.filter(row => row.orderId !== "B2"),
+        executions: baseline.executions.flatMap(fill => fill !== morning[1] ? [fill] : [
+          { ...fill, quantity: 100, price: 32.1 }, { ...fill, quantity: 100 },
+        ]),
+      });
+      const totals = result => result.executions.reduce(([shares, cents], fill) =>
+        [shares + fill.quantity, cents + Math.round(fill.price * 100) * fill.quantity], [0, 0]);
+      assert.deepEqual(totals(baseline), [6800, 21_809_000]);
+      assert.deepEqual(totals(oneLot), [6800, 21_808_000]);
+    });
 
     const invalid = await run('{"clients":[],"clients":[]}');
     assert.equal(invalid.status, 400);

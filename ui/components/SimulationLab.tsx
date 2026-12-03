@@ -2,12 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
-import { scenarios } from "../lib/scenarios";
+import { recordedB2Json, recordedB2OneLotJson, scenarios } from "../lib/scenarios";
 import { formatInteger, MAX_SCENARIO_BYTES, SimulationError, submitSimulation, validateScenario } from "../lib/simulation";
 import type { SimulationResult } from "../lib/simulation";
 import styles from "./SimulationLab.module.css";
 
-type CompletedRun = { result: SimulationResult; rawResponse: string; completedAt: string; elapsed: number; label: string };
+type CompletedRun = { result: SimulationResult; rawResponse: string; completedAt: string; elapsed: number; label: string; recordedVariant?: "recorded" | "one-lot" };
 const ROW_LIMIT = 100;
 
 function downloadJson(text: string, filename: string) {
@@ -19,9 +19,12 @@ function downloadJson(text: string, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export default function SimulationLab() {
-  const [text, setText] = useState<string>(scenarios[0].json);
-  const [preset, setPreset] = useState<string>(scenarios[0].id);
+export default function SimulationLab({ initialPresetId = "crossing" }: { initialPresetId?: "crossing" | "recorded-b2" }) {
+  const initial = scenarios.find(scenario => scenario.id === initialPresetId) ?? scenarios[0];
+  const [text, setText] = useState<string>(initial.json);
+  const [preset, setPreset] = useState<string>(initial.id);
+  const isRecorded = preset === "recorded-b2";
+  const variant = text === recordedB2Json ? "As recorded: 5 shares" : "One lot: 100 shares";
   const [running, setRunning] = useState(false);
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState("");
@@ -93,7 +96,8 @@ export default function SimulationLab() {
       if (id !== generation.current) return;
       setCompleted({ ...response, completedAt: new Date().toLocaleTimeString(),
         elapsed: response.elapsedMs,
-        label: scenarios.find((scenario) => scenario.id === preset)?.label ?? "Custom scenario" });
+        recordedVariant: isRecorded ? (text === recordedB2Json ? "recorded" : "one-lot") : undefined,
+        label: isRecorded ? `B2 · ${variant}` : scenarios.find((scenario) => scenario.id === preset)?.label ?? "Custom scenario" });
       setNotice("Simulation complete. Results below belong to the current input.");
     } catch (failure) {
       if (id !== generation.current) return;
@@ -146,6 +150,14 @@ export default function SimulationLab() {
         ))}</div>
       </fieldset>
 
+      {isRecorded && <fieldset className={styles.b2Trial}>
+        <legend>What changes if B2 sells one full lot?</legend>
+        <p>Both runs use the same 17 orders from the shipped CSVs. Run the recorded batch first, then change only B2’s quantity and run again. Compare rejections, trades and positions.</p>
+        <div>{([["As recorded: 5 shares", recordedB2Json], ["One lot: 100 shares", recordedB2OneLotJson]] as const)
+          .map(([label, input]) => <button type="button" key={label} aria-pressed={text === input}
+            onClick={() => { if (text !== input) edit(input, "recorded-b2"); }}>{label}</button>)}</div>
+      </fieldset>}
+
       <div className={styles.workspace}>
         <section className={styles.editorPanel} aria-labelledby="scenario-editor-title">
           <div className={styles.panelHeading}><div><span className={styles.eyebrow}>01 / Input</span><h3 id="scenario-editor-title">Scenario JSON</h3></div>
@@ -158,7 +170,7 @@ export default function SimulationLab() {
           <textarea id="scenario-json" value={text} onChange={(event) => edit(event.target.value)} onKeyDown={editorKeys}
             spellCheck={false} autoCapitalize="off" autoComplete="off" aria-invalid={!validation.valid}
             aria-describedby="scenario-help scenario-validation" aria-keyshortcuts="Control+Enter Meta+Enter" />
-          <div className={styles.editorFooter}><span>{preset === "custom" ? "Custom input" : "Synthetic preset"}</span>
+          <div className={styles.editorFooter}><span>{isRecorded ? variant : preset === "custom" ? "Custom input" : "Synthetic preset"}</span>
             <span>{validation.bytes.toLocaleString("en-US")} / 1,048,576 bytes</span></div>
           <p id="scenario-help" className={styles.hint}>Times select the opening auction, continuous session, or closing auction. Java checks price validity, lot sizes, currencies, duplicate order IDs, and sell-position risk. Your original JSON is sent unchanged.</p>
         </section>
@@ -198,7 +210,11 @@ function Results({ run }: { run: CompletedRun }) {
   return <section className={styles.results} aria-labelledby="simulation-results-title">
     <div className={styles.resultHeading}><div><span className={styles.eyebrow}>03 / Observe</span><h3 id="simulation-results-title">Engine results</h3>
       <p>{run.label} · completed {run.completedAt} · {run.elapsed.toLocaleString("en-US")} ms round trip</p></div>
-      <button type="button" onClick={() => downloadJson(run.rawResponse, "limitforge-result.json")}>Export result JSON</button></div>
+      <button type="button" onClick={() => downloadJson(run.rawResponse,
+        run.recordedVariant ? `limitforge-b2-${run.recordedVariant}-result.json` : "limitforge-result.json")}>Export result JSON</button></div>
+    {run.recordedVariant && <p className={styles.recordedVolume}>SIA shares traded: <strong>
+      {result.executions.reduce((total, row) => total + BigInt(row.quantity), BigInt(0)).toLocaleString("en-US")}
+    </strong>. Compare the fills at 10:50 in the table below.</p>}
     <div className={styles.metrics}><div><span>Executions</span><strong>{result.executions.length.toLocaleString("en-US")}</strong></div>
       <div><span>Rejected orders</span><strong>{result.rejections.length.toLocaleString("en-US")}</strong></div>
       <div><span>Non-zero positions</span><strong>{result.positions.length.toLocaleString("en-US")}</strong></div></div>

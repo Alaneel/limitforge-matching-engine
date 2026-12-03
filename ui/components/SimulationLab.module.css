@@ -6,7 +6,16 @@
 .batchBadge { flex-shrink: 0; border: 1px solid #2c3e35; color: #9ec4b0; border-radius: 4px; padding: 9px 11px; margin-top: 6px; font: 10px var(--font-geist-mono), monospace; }
 .presetGroup { border: 0; padding: 0; margin: 0 0 20px; min-width: 0; }
 .presetGroup legend { color: #b7c4cc; font-size: 11px; padding: 0; margin-bottom: 10px; }
-.presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.b2Trial { min-width:0; margin:0 0 18px; padding:16px; border:1px solid var(--line); border-radius:6px; }
+.b2Trial legend { padding:0 6px; font-size:1rem; font-weight:600; }
+.b2Trial p { margin:0 0 12px; color:#bbc6ce; font-size:0.9375rem; line-height:1.5; }
+.b2Trial div { display:flex; flex-wrap:wrap; gap:8px; }
+.b2Trial button { padding:8px 12px; border:1px solid #53616c; border-radius:4px; color:var(--text); background:var(--panel); font-size:0.875rem; cursor:pointer; }
+.b2Trial button[aria-pressed="true"] { border-color:var(--green); color:var(--green); }
+.b2Trial button:focus-visible { outline:2px solid var(--green); outline-offset:3px; }
+.recordedVolume { margin:12px 0; color:#bbc6ce; font-size:0.9375rem; }
+.recordedVolume strong { color:var(--text); }
 .preset { border: 1px solid var(--line); background: #0c1217; padding: 15px; text-align: left; color: var(--text); border-radius: 5px; cursor: pointer; transition: border-color .15s, background .15s; }
 .preset:hover { border-color: #537566; background: #101a18; }
 .selected { border-color: #46e6a0; background: linear-gradient(145deg, #12221c, #0c1512); box-shadow: inset 0 2px 0 #46e6a0; }

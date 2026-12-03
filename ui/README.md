@@ -5,6 +5,10 @@ Choose **Overview** to browse the committed Java session export, or
 The overview works without a backend. Its fills and positions come from the
 fixture; its depth illustration is not a live order book.
 
+To go from a recorded rejection to an experiment, open **Risk** and select
+**Try the bundled B2 case**. Run it as recorded, then change only the sell
+quantity from 5 to 100 shares. [Walkthrough and expected results](../docs/SIMULATION_LAB.md#change-one-order-in-the-recorded-session).
+
 ## Prerequisites
 
 - Node.js `>=22.13.0` for the dashboard

@@ -41,6 +41,43 @@ does not need cross-origin browser access.
 
 ## Understand the results
 
+### Change one order in the recorded session
+
+From **Risk**, choose **Try the bundled B2 case**, or select **Recorded
+session: B2** in the lab. Its [editable request](../ui/lib/recorded-session-request.json)
+is the API form of the five clients, one instrument and 17 orders in the
+repository's three input CSVs. Opening the experiment does not submit it.
+
+1. Run **As recorded: 5 shares**. B2 is rejected for invalid lot size.
+2. Select **One lot: 100 shares**, predict whether more shares trade, and run
+   again. Only B2's quantity changes; this is a fresh run, not a continuation.
+3. Compare **Executions**, **SIA shares traded**, the 10:50 fills, and the
+   final positions. Use **Export result JSON** after each run to keep the two
+   reports under distinct filenames.
+
+<details>
+<summary>Check the numbers against the Java reports</summary>
+
+| Java result | As recorded | One-lot edit |
+| --- | ---: | ---: |
+| Rejections | 3 | 2 (D1 and C2) |
+| Executions | 7 | 8 |
+| Shares traded | 6,800 | 6,800 |
+| 10:50 fills, quantity @ SGD price | 4,000 @ 32.10; 200 @ 32.20 | 4,000 @ 32.10; 100 @ 32.10; 100 @ 32.20 |
+
+In both runs B sells 4,200 shares to C at 10:50. In the edited run, 100
+of those shares trade SGD 0.10 lower, reducing total traded value by SGD 10.
+All other fills and the final net positions match. Java reports counterparties
+but not order IDs on executions, so the report alone cannot identify a
+particular fill as B2's. The recorded **Overview** still shows the original
+export; it is never overwritten by an experiment.
+
+</details>
+
+### Reading other scenarios
+
+![Simulation Lab results for the separate synthetic risk-controls preset: one execution and two rejected orders](images/simulation-lab-results.png)
+
 - Each request creates a fresh engine; earlier runs do not change holdings or
   order IDs in later runs.
 - Executions and rejections are different from HTTP validation errors. A

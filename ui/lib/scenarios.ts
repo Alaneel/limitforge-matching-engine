@@ -1,3 +1,13 @@
+import recordedRequest from "./recorded-session-request.json" with { type: "json" };
+
+// These two inputs come from the known, finite-precision CSV fixture. Never
+// parse and reserialize a visitor's JSON to make this edit: that could round prices.
+export const recordedB2Json = JSON.stringify(recordedRequest, null, 2);
+export const recordedB2OneLotJson = JSON.stringify({
+  ...recordedRequest,
+  orders: recordedRequest.orders.map(order => order.orderId === "B2" ? { ...order, quantity: 100 } : order),
+}, null, 2);
+
 const clients = [
   { clientId: "BUYER", currencies: ["SGD"], positionCheck: false, rating: 1 },
   { clientId: "SELLER", currencies: ["SGD"], positionCheck: false, rating: 1 },
@@ -37,5 +47,10 @@ export const scenarios = [
     id: "no-fill", label: "No crossing price", phase: "Empty result",
     description: "A bid below the ask leaves both orders unmatched.",
     json: json([order("S1", "SELL", 32.2, "10:00:00"), order("B1", "BUY", 32, "10:00:01")]),
+  },
+  {
+    id: "recorded-b2", label: "Recorded session: B2", phase: "CSV sample",
+    description: "Replay all 17 orders and change the size of one rejected sell.",
+    json: recordedB2Json,
   },
 ] as const;

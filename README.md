@@ -8,18 +8,25 @@ Originally authored by **EricFan2002**. This repository extends that work with A
 
 [Contributing](CONTRIBUTING.md) · [Roadmap](docs/ROADMAP.md) · [Release guide](docs/RELEASING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-Use the [Simulation Lab](docs/SIMULATION_LAB.md) to edit synthetic scenarios,
-run isolated batches through the Java API, and inspect executions and rejections.
-The original exported sample remains available without a backend.
-
-![Simulation Lab showing a real Java batch with one execution and two rejected orders](docs/images/simulation-lab-results.png)
-
-*Local Simulation Lab, using the synthetic risk-control preset. Results come
-from the Java API; a hosted dashboard needs its own configured Java backend.*
-
 ## Explore an exchange session
 
 The engine reads clients, instruments, and orders from CSV, processes opening auction, continuous matching, and closing auction phases, then exports executions, rejected orders, positions, and instrument statistics. The dashboard presents an exported session; its committed JSON fixture is reproducible engine output, not a live exchange feed.
+
+**Why was order B2 rejected?** Find B2 in the [order input](input_orders.csv):
+client B offered to sell **5** shares of SIA. Compare that quantity with the
+[instrument's lot size](input_instruments.csv), then look for B2 under
+`rejections` in the [engine's exported session](ui/public/session.json).
+
+![Risk view of the recorded SIA session: three rejections, including B2 for invalid lot size, beside four clients' final net positions.](docs/images/recorded-session-risk.png)
+
+SIA trades in lots of **100**, so B2 never reached the book. The session's
+7 executions and 6,800 traded shares come from other orders. **What if B2
+sells 100 shares instead?** In **Risk**, choose **Try the bundled B2 case**.
+Run the recorded batch, select **One lot: 100 shares**, and run it again.
+Compare the number of executions with the volume: do both change?
+[Check your prediction and the two 10:50 trade breakdowns](docs/SIMULATION_LAB.md#change-one-order-in-the-recorded-session).
+You can browse the recorded dashboard without starting Java; new calculations
+need the [local Java API](docs/SIMULATION_LAB.md#run-locally).
 
 | Entry point | What to inspect |
 |---|---|

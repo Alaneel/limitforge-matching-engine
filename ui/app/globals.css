@@ -1,6 +1,15 @@
 @import "tailwindcss";
 
 :root { --bg:#070a0d; --panel:#0d1217; --panel-2:#111820; --line:#202932; --muted:#77838f; --text:#edf2f5; --green:#46e6a0; --red:#ff6b73; --amber:#f3b94f; }
+
+/* Keep the audit evidence readable in the dashboard and at README preview widths. */
+.risk-layout .panel h2 { font-size:1.125rem; }
+.risk-layout .rejection-row p, .risk-layout .rejection-row strong,
+.risk-layout .position-row span:not(.client-avatar), .risk-layout .position-row strong,
+.risk-layout .risk-summary p { font-size:0.9375rem; }
+.risk-layout .rejection-row small, .risk-layout .eyebrow, .risk-layout .risk-score span { font-size:0.75rem; }
+.risk-trial { margin-top:16px; padding:8px 12px; border:1px solid var(--green); border-radius:4px; background:transparent; color:var(--green); font-size:0.9375rem; cursor:pointer; }
+.risk-trial:focus-visible { outline:2px solid var(--green); outline-offset:3px; }
 * { box-sizing:border-box; }
 html { background:var(--bg); }
 body { margin:0; background:radial-gradient(circle at 72% -10%,rgba(70,230,160,.08),transparent 28%),var(--bg); color:var(--text); font-family:Arial,Helvetica,sans-serif; }
