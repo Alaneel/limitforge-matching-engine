@@ -113,6 +113,7 @@ final class HttpApi {
                 if (body.has("dropNext")) live.fix().dropNext(by, body.get("dropNext").asInt());
                 if (body.has("duplicateNext")) live.fix().duplicateNext(by, body.get("duplicateNext").asInt());
                 if (body.has("gapNext")) live.fix().gapNext(by, body.get("gapNext").asInt());
+                if (body.has("pendingStates")) live.fix().pendingStates(by, body.get("pendingStates").asBoolean());
                 if (disconnect) live.fix().disconnect(by);
                 if (body.has("rejectNext")) {
                     ObjectNode fail = Json.object();
@@ -185,7 +186,7 @@ final class HttpApi {
         for (String route : List.of(
             "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, bust, nextDay, failNext, cancelAll, expect, at)",
             "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
-            "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, gapNext?, disconnect?} — delay FIX"
+            "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, gapNext?, pendingStates?, disconnect?} — delay FIX"
                 + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",

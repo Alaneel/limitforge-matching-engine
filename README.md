@@ -165,6 +165,10 @@ curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by"
 ```
 
 ```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "pendingStates": true}' # Pending New/Cancel/Replace before each answer
+```
+
+```bash
 curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "disconnect": true}'  # drop the connection
 ```
 

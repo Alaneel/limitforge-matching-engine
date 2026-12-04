@@ -1164,6 +1164,65 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void pendingStatesComeBeforeEachAnswerOverFix44And42() throws Exception {
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            String who = "PEND-" + version;
+            FixClient client = new FixClient(who, live.fixPort(), version);
+            clients.add(client);
+            post("/faults", "{\"by\": \"" + who + "\", \"pendingStates\": true}");
+
+            client.send(handled(newOrder("P1", '1', 10, "99.00")));
+            Message pendingNew = client.next(MsgType.EXECUTION_REPORT);      // arrives only if valid for the version
+            assertEquals('A', pendingNew.getChar(150), version);
+            assertEquals('A', pendingNew.getChar(39));
+            assertEquals("10", pendingNew.getString(151));
+            Message ack = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('0', ack.getChar(150));
+            assertEquals(ack.getString(37), pendingNew.getString(37), "the same OrderID");
+
+            // A rejected order: Pending New without an OrderID, then the reject.
+            client.send(handled(newOrder("P1", '1', 10, "99.00")));
+            Message pendingReject = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('A', pendingReject.getChar(150));
+            assertEquals("NONE", pendingReject.getString(37));
+            assertEquals('8', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+            // Replace: Pending Replace shows the order as it stands, with the new ClOrdID.
+            client.send(handled(replace("P1", "P2", "20", "99.00")));
+            Message pendingReplace = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('E', pendingReplace.getChar(150));
+            assertEquals('E', pendingReplace.getChar(39));
+            assertEquals("P2", pendingReplace.getString(11));
+            assertEquals("P1", pendingReplace.getString(41));
+            assertEquals("10", pendingReplace.getString(38), "the quantity before the replace");
+            Message replaced = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('5', replaced.getChar(150));
+            assertEquals("20", replaced.getString(38));
+
+            // A replace the venue refuses: Pending Replace, then OrderCancelReject with the order's status.
+            client.send(handled(replace("P2", "P3", "20", "99.005")));
+            assertEquals('E', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            Message refused = client.next(MsgType.ORDER_CANCEL_REJECT);
+            assertEquals('0', refused.getChar(39), "back to New");
+
+            client.send(cancel("P2", "P4"));
+            Message pendingCancel = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('6', pendingCancel.getChar(150));
+            assertEquals('6', pendingCancel.getChar(39));
+            assertEquals("20", pendingCancel.getString(151));
+            assertEquals('4', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+            // Nothing is pending for an order that is already done.
+            client.send(cancel("P2", "P5"));
+            assertEquals("P5", client.next(MsgType.ORDER_CANCEL_REJECT).getString(11));
+
+            post("/faults", "{\"by\": \"" + who + "\", \"pendingStates\": false}");
+            client.send(handled(newOrder("P6", '1', 10, "99.00")));
+            assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150), "off again");
+        }
+    }
+
+    @Test
     void aSequenceGapIsFilledAndTheReportArrivesAgainAsAPossibleDuplicate() throws Exception {
         FixClient client = connect("GAPPY");
         assertEquals(400, status("POST", "/faults", "{\"by\": \"GAPPY\", \"gapNext\": 2147483647}"),
@@ -1585,6 +1644,12 @@ public class GatewayEndToEndTest {
         cancel.setChar(54, '2');
         cancel.setUtcTimeStamp(60, java.time.LocalDateTime.now(), true);
         return cancel;
+    }
+
+    /** HandlInst (21), required in FIX 4.2 orders and replaces. */
+    private static Message handled(Message order) {
+        order.setChar(21, '1');
+        return order;
     }
 
     private FixClient connect(String participant) throws Exception {
