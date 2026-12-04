@@ -98,7 +98,8 @@ public final class Explainer {
                 case NO_LIQUIDITY -> "market order ran out of liquidity";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
-                case EXPIRED -> "day order expired at the close";
+                case EXPIRED -> order.timeInForce() == limitforge.core.TimeInForce.GTD
+                    ? "reached its expire time" : "day order expired at the close";
                 case ADMIN -> "cancelled by the venue operator";
                 case CANCEL_ON_DISCONNECT -> "owner's session disconnected";
                 case MASS_CANCEL -> "owner's mass cancel request";

@@ -219,7 +219,7 @@ public final class ScenarioParser {
                                    Map<String, Integer> amendments) {
         switch (action) {
             case "buy", "sell" -> {
-                checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display"));
+                checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
                 String typeText = node.path("type").asText(null);
                 OrderType type = typeText == null ? (price == null ? OrderType.MARKET : OrderType.LIMIT)
@@ -236,7 +236,8 @@ public final class ScenarioParser {
                     quantity(required(node, "qty", path), path + ".qty"),
                     price,
                     stp(node.path("stp"), path + ".stp", null),
-                    node.has("display") ? quantity(node.get("display"), path + ".display") : 0));
+                    node.has("display") ? quantity(node.get("display"), path + ".display") : 0,
+                    node.hasNonNull("expire") ? time(node.get("expire"), path + ".expire", null) : null));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));

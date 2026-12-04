@@ -81,7 +81,7 @@ steps:
 
 | Action | Fields | Notes |
 | --- | --- | --- |
-| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display` | No `price` → market order. `display` makes it an iceberg showing that much at a time. `tif`: `DAY` (default), `GTC`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire` | No `price` → market order. `display` makes it an iceberg showing that much at a time. `tif: GTD` needs `expire` (a time). `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
 | `amend` | `id`, `by`, `qty`, `price`, `as` | Cancel/replace. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |

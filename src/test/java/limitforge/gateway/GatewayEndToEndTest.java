@@ -515,6 +515,29 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void goodTillDateOrdersExpireOverFix44And42() throws Exception {
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("GTD-" + version, live.fixPort(), version);
+            clients.add(client);
+            Message order = newOrder("G1", '1', 10, "99.00");
+            order.setChar(21, '1');
+            order.setChar(59, '6');
+            order.setUtcTimeStamp(126, java.time.LocalDateTime.of(java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+                java.time.LocalTime.of(9, 45)), true);
+            client.send(order);
+            Message ack = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('6', ack.getChar(59), version);
+            assertEquals(java.time.LocalTime.of(9, 45), ack.getUtcTimeStamp(126).toLocalTime(), version);
+        }
+        post("/clock", "{\"to\": \"09:45:00\"}");
+        for (FixClient client : clients) {
+            Message expired = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('C', expired.getChar(150));
+            assertEquals('C', expired.getChar(39));
+        }
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");

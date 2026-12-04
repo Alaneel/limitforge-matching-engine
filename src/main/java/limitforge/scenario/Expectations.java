@@ -31,7 +31,8 @@ final class Expectations {
         Map.entry("avgPx", "avgPrice"), Map.entry("tif", "timeInForce"), Map.entry("type", "type"),
         Map.entry("ahead", "queueAhead"), Map.entry("paired", "pairedQty"), Map.entry("surplus", "surplusQty"),
         Map.entry("side", "side"), Map.entry("id", "clOrdId"), Map.entry("by", "participant"),
-        Map.entry("open", "openPrice"), Map.entry("close", "closePrice"), Map.entry("display", "displayQty"));
+        Map.entry("open", "openPrice"), Map.entry("close", "closePrice"), Map.entry("display", "displayQty"),
+        Map.entry("expire", "expireTime"));
 
     /** Fields holding enum constants, where case, spaces and hyphens are not significant. */
     private static final Set<String> ENUM_FIELDS = Set.of(

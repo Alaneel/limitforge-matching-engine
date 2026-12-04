@@ -259,6 +259,7 @@ final class FixGateway implements Application {
         Character ordType = message.isSetField(40) ? message.getChar(40) : null;
         Character tif = message.isSetField(59) ? message.getChar(59) : null;
         String maxFloor = message.isSetField(111) ? message.getString(111) : null;
+        java.time.LocalTime expireTime = message.isSetField(126) ? message.getUtcTimeStamp(126).toLocalTime() : null;
         OrderView current = live.query(venue -> venue.order(participant, orig));
         if (current != null) {
             boolean currentOnClose = current.timeInForce() == TimeInForce.AT_THE_CLOSE;
@@ -270,6 +271,7 @@ final class FixGateway implements Application {
                 : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
+                : expireTime != null && !expireTime.equals(current.expireTime()) ? "ExpireTime(126) cannot be changed by a replace"
                 : null;
             if (problem != null) {
                 sendReplaceReject(sessionId, participant, orig, clOrdId, problem);
@@ -399,7 +401,7 @@ final class FixGateway implements Application {
         if (side == null || type == null || tif == null || quantity == null) {
             String problem = side == null ? "Side(54) must be 1 or 2"
                 : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 5 (market on close) or B (limit on close)"
-                : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4 or 7"
+                : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4, 6 or 7"
                 : "OrderQty(38) must be a whole number";
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
             return;
@@ -410,8 +412,11 @@ final class FixGateway implements Application {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MaxFloor(111) must be a whole number");
             return;
         }
+        // ExpireTime (126) is a UTC timestamp; the venue runs one session day, so its time of day is what counts.
+        java.time.LocalTime expireTime = message.isSetField(126)
+            ? message.getUtcTimeStamp(126).toLocalTime() : null;
         live.applyFromFix(new Command.Submit(new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
-            maxFloor)));
+            maxFloor, expireTime)));
     }
 
     private static Long wholeQuantity(String text) {
@@ -430,6 +435,7 @@ final class FixGateway implements Application {
             case '2' -> TimeInForce.AT_THE_OPEN;
             case '3' -> TimeInForce.IOC;
             case '4' -> TimeInForce.FOK;
+            case '6' -> TimeInForce.GTD;
             case '7' -> TimeInForce.AT_THE_CLOSE;
             default -> null;
         };
@@ -588,7 +594,9 @@ final class FixGateway implements Application {
             case IOC -> '3';
             case FOK -> '4';
             case AT_THE_CLOSE -> '7';
+            case GTD -> '6';
         });
+        if (order.expireTime() != null) er.setUtcTimeStamp(126, LocalDateTime.of(sessionDate, order.expireTime()), true);
         return er;
     }
 

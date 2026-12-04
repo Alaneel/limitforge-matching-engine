@@ -32,10 +32,12 @@ final class Order {
     final long displayQty;
     /** What is left of the current iceberg peak. */
     long peak;
+    /** When a GTD order expires; null otherwise. */
+    final LocalTime expireAt;
 
     Order(long orderId, String participant, String clOrdId, String symbol, Side side, OrderType type,
           TimeInForce tif, BigDecimal price, long quantity, String stpGroup, StpMode stpMode,
-          LocalTime acceptedAt, long prioritySeq, long displayQty) {
+          LocalTime acceptedAt, long prioritySeq, long displayQty, LocalTime expireAt) {
         this.orderId = orderId;
         this.participant = participant;
         this.clOrdId = clOrdId;
@@ -52,6 +54,7 @@ final class Order {
         this.acceptedAt = acceptedAt;
         this.prioritySeq = prioritySeq;
         this.displayQty = displayQty;
+        this.expireAt = expireAt;
         showPeak();
     }
 
@@ -93,6 +96,6 @@ final class Order {
     OrderView view(int priceScale, long queueAhead) {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
-            isIceberg() ? displayQty : null);
+            isIceberg() ? displayQty : null, expireAt);
     }
 }

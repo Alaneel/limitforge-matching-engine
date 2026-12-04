@@ -28,7 +28,7 @@ $ limitforge test examples/
   PASS  examples/amend-and-priority.yaml  Cancel/replace and time priority  (5 expectations, 9.8 ms)
   PASS  examples/closing-auction-imbalance.yaml  Closing auction with market-on-close imbalance  (4 expectations, 7.2 ms)
   ...
-8 passed, 0 failed
+9 passed, 0 failed
 ```
 
 When an expectation fails, the report names the step, the field, and the order's whole story:
@@ -199,6 +199,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [background-flow](examples/background-flow.yaml) | a passive order filled over time by a seeded, moving market |
 | [closing-auction-imbalance](examples/closing-auction-imbalance.yaml) | hidden MOC orders, imbalance indications, closing price selection |
 | [iceberg-orders](examples/iceberg-orders.yaml) | peaks, refills to the back of the queue, hidden quantity in auctions |
+| [good-till-date](examples/good-till-date.yaml) | expiry to the second on the virtual clock, before a same-instant auction, after the close |
 | [halt-and-reopen](examples/halt-and-reopen.yaml) | trading halt, indicative price during the halt, re-opening auction |
 | [self-trade-prevention](examples/self-trade-prevention.yaml) | cancel-taker, cancel-maker, cancel-both within an STP group |
 | [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
@@ -209,8 +210,8 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 
 The rules are written down with their sources in [docs/RULES.md](docs/RULES.md). In short:
 
-- Price-time priority; limit, market and iceberg orders; DAY, GTC, IOC, FOK, at-the-open and
-  at-the-close.
+- Price-time priority; limit, market and iceberg orders; DAY, GTC, GTD, IOC, FOK, at-the-open
+  and at-the-close.
 - Opening call → opening auction → continuous trading → closing call → closing auction. Auction
   price: maximum executable volume, then minimum surplus, then the surplus side, then the reference
   price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in
