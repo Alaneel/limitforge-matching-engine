@@ -59,6 +59,8 @@ public class GatewayEndToEndTest {
             .build();
         options.fixPort = 0;
         options.httpPort = 0;
+        options.addDropCopy("RISK");
+        options.addDropCopy("DESK=TRADER1");
         live = LiveVenue.start(options);
         JsonNode opened = post("/clock", "{\"to\": \"09:31:00\"}");
         assertTrue(opened.get("ok").asBoolean(), opened.toString());
@@ -502,6 +504,45 @@ public class GatewayEndToEndTest {
         Message oldCall = old.next(MsgType.SECURITY_STATUS);           // arrives only if valid FIX 4.2
         assertFalse(oldCall.isSetField(326), "FIX 4.2 has no pre-open status");
         assertEquals(18, old.next(MsgType.SECURITY_STATUS).getInt(326));
+    }
+
+    @Test
+    void dropCopySessionsGetCopiesOfTheReportsTheyCover() throws Exception {
+        FixClient risk = connect("RISK");
+        FixClient desk = new FixClient("DESK", live.fixPort(), "FIX.4.2");
+        clients.add(desk);
+        FixClient trader = connect("TRADER1");
+        trader.send(newOrder("T1", '1', 10, "100.00"));
+        Message ack = trader.next(MsgType.EXECUTION_REPORT);
+        Message riskAck = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals("TRADER1", riskAck.getHeader().getString(115), "OnBehalfOfCompID names the owner");
+        assertTrue(riskAck.getBoolean(797), "CopyMsgIndicator");
+        assertEquals(ack.getString(17), riskAck.getString(17), "same ExecID as the original");
+        assertEquals("T1", riskAck.getString(11));
+        Message deskAck = desk.next(MsgType.EXECUTION_REPORT);       // arrives only if valid FIX 4.2
+        assertEquals("TRADER1", deskAck.getHeader().getString(115));
+        assertFalse(deskAck.isSetField(797), "not in FIX 4.2");
+
+        // MM has no FIX session; RISK still gets its reports. DESK only covers TRADER1.
+        post("/steps", "{\"sell\": {\"id\": \"M1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.00\"}}");
+        assertEquals('F', trader.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message mmAck = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals("MM", mmAck.getHeader().getString(115));
+        assertEquals('0', mmAck.getChar(150));
+        Message mmFill = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals("MM", mmFill.getHeader().getString(115));
+        assertEquals('F', mmFill.getChar(150));
+        assertEquals("TRADER1", risk.next(MsgType.EXECUTION_REPORT).getHeader().getString(115));
+        Message deskFill = desk.next(MsgType.EXECUTION_REPORT);
+        assertEquals("TRADER1", deskFill.getHeader().getString(115));
+        assertEquals('2', deskFill.getChar(150), "FIX 4.2 fill");
+        assertNull(desk.inbox.poll(300, TimeUnit.MILLISECONDS), "nothing about MM");
+
+        // A drop copy session's own orders are not copied to itself.
+        risk.send(newOrder("R1", '1', 10, "99.00"));
+        Message own = risk.next(MsgType.EXECUTION_REPORT);
+        assertFalse(own.getHeader().isSetField(115));
+        assertNull(risk.inbox.poll(300, TimeUnit.MILLISECONDS));
     }
 
     @Test

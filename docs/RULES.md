@@ -311,6 +311,17 @@ mass cancel in 4.2):
 Fields are dropped by checking QuickFIX/J's FIX42 dictionary, and a test client validating
 against it receives every message type the venue sends.
 
+### Drop copy
+
+`serve --drop-copy RISK` makes `RISK` a drop copy session for every participant;
+`--drop-copy DESK=ALGO1,ALGO2` limits it to those participants (repeat the option for several
+sessions). A drop copy session gets a copy of each execution report the venue produces for the
+participants it covers, whether or not they are connected, in the order the venue produced them.
+The copy has the same body and ExecID, OnBehalfOfCompID (115) = the owner, and CopyMsgIndicator
+(797)=Y (FIX 4.4 only; 4.2 has no such field). Order status answers, cancel rejects and market data
+are not copied. The session is also an ordinary participant: its own orders' reports come to it
+once, without 115.
+
 ### Security status
 
 SecurityStatusRequest (e) with SubscriptionRequestType 0 (now), 1 (now and on every phase change)

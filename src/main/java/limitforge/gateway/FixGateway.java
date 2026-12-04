@@ -482,9 +482,32 @@ final class FixGateway implements Application {
         Message message = toFix(event, venue);
         if (message == null) return;
         String participant = participantOf(event);
+        // Copies are made before the original is queued: sending converts a message in place for FIX 4.2.
+        if (!options.dropCopies.isEmpty()) dropCopies(participant, message);
         SessionID sessionId = sessions.get(participant);
         if (sessionId == null) return;
         deliver(participant, sessionId, message);
+    }
+
+    /**
+     * Copies an execution report to the drop copy sessions that cover its owner, whether or not the
+     * owner is connected: CopyMsgIndicator (797)=Y and the owner in OnBehalfOfCompID (115).
+     */
+    private void dropCopies(String participant, Message message) {
+        try {
+            if (!MsgType.EXECUTION_REPORT.equals(message.getHeader().getString(MsgType.FIELD))) return;
+        } catch (FieldNotFound e) {
+            return;
+        }
+        options.dropCopies.forEach((session, covered) -> {
+            if (session.equals(participant) || !(covered.isEmpty() || covered.contains(participant))) return;
+            SessionID sessionId = sessions.get(session);
+            if (sessionId == null) return;
+            Message copy = (Message) message.clone();
+            copy.getHeader().setString(115, participant);
+            copy.setBoolean(797, true);
+            deliver(session, sessionId, copy);
+        });
     }
 
     /** Event-loop thread: publishes market data for whatever the last command changed. */
