@@ -344,6 +344,40 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aLostAckIsRecoveredWithAnOrderStatusRequest() throws Exception {
+        FixClient client = connect("LOSSY");
+        assertTrue(post("/faults", "{\"by\": \"LOSSY\", \"dropNext\": 1}").get("ok").asBoolean());
+        client.send(newOrder("L1", '1', 10, "99.00"));
+        awaitOrder("LOSSY", "L1", "NEW");
+        assertNull(client.inbox.poll(300, TimeUnit.MILLISECONDS), "the ack was lost");
+
+        client.send(statusRequest("L1", null, "where-is-L1"));
+        Message status = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('I', status.getChar(150));
+        assertEquals('0', status.getChar(39), "the venue has the order even though the client never heard");
+
+        client.send(newOrder("L2", '1', 10, "99.00"));
+        assertEquals("L2", client.next(MsgType.EXECUTION_REPORT).getString(11), "only one message was dropped");
+    }
+
+    @Test
+    void aDroppedConnectionCancelsOrdersAndTheClientCanReconnect() throws Exception {
+        assertEquals(409, status("POST", "/faults", "{\"by\": \"NOBODY\", \"disconnect\": true}"));
+        FixClient client = connect("FLAKY");
+        client.send(newOrder("K1", '1', 10, "99.00"));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+        assertTrue(post("/faults", "{\"by\": \"FLAKY\", \"disconnect\": true}").get("ok").asBoolean());
+        assertTrue(client.logouts.tryAcquire(5, TimeUnit.SECONDS), "client saw the connection drop");
+        awaitOrder("FLAKY", "K1", "CANCELLED");
+        assertTrue(client.logons.tryAcquire(10, TimeUnit.SECONDS), "client reconnected");
+
+        client.send(statusRequest("K1", null, null));
+        assertEquals('4', client.next(MsgType.EXECUTION_REPORT).getChar(39), "status after reconnect: cancelled");
+        assertTrue(text("/journal").contains("CANCEL_ON_DISCONNECT"));
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");
@@ -632,6 +666,9 @@ public class GatewayEndToEndTest {
     public static final class FixClient implements Application {
         final BlockingQueue<Message> inbox = new LinkedBlockingQueue<>();
         private final CountDownLatch loggedOn = new CountDownLatch(1);
+        /** One permit per logon after the first, and per logout. */
+        public final java.util.concurrent.Semaphore logons = new java.util.concurrent.Semaphore(0);
+        public final java.util.concurrent.Semaphore logouts = new java.util.concurrent.Semaphore(0);
         private final SocketInitiator initiator;
         private volatile SessionID session;
 
@@ -652,6 +689,7 @@ public class GatewayEndToEndTest {
                 new DefaultMessageFactory());
             initiator.start();
             if (!loggedOn.await(10, TimeUnit.SECONDS)) throw new AssertionError(participant + " did not log on");
+            logons.drainPermits();
         }
 
         public void send(Message message) throws Exception {
@@ -677,10 +715,12 @@ public class GatewayEndToEndTest {
         public void onLogon(SessionID sessionId) {
             session = sessionId;
             loggedOn.countDown();
+            logons.release();
         }
 
         @Override
         public void onLogout(SessionID sessionId) {
+            logouts.release();
         }
 
         @Override

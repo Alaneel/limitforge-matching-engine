@@ -62,7 +62,7 @@ LimitForge is built for the test, not the exchange:
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
 | Self-trade prevention, cancel/replace priority rules, risk rejects | ✅ | partial | ✅ |
-| Fault injection: rejects on demand, delayed acks, cancel-on-disconnect | ✅ | ✗ | ✅ |
+| Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
 | Live session → replayable scenario file | ✅ | ✗ | separate product |
 | Open source, runs offline in one JAR | ✅ (MIT) | ✅ | ✗ |
@@ -136,6 +136,14 @@ curl localhost:8080/orders/MY-ALGO/ORD-17      # state + explanation
 
 ```bash
 curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "rejectNext": 2}'
+```
+
+```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "dropNext": 1}'      # lose the next ack
+```
+
+```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "disconnect": true}'  # drop the connection
 ```
 
 ```bash
