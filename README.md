@@ -234,6 +234,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [message-throttle](examples/message-throttle.yaml) | per-participant message rate on the virtual clock, recovery after backing off |
 | [multi-day](examples/multi-day.yaml) | GTC orders and stops carried into a second day, DAY expiry, GTD expiry today and on a later day, the next opening priced from the previous close |
 | [trade-bust](examples/trade-bust.yaml) | an erroneous trade busted after the fact: cum quantity drops, nothing reinstated, positions and stats corrected |
+| [trade-correction](examples/trade-correction.yaml) | a trade corrected to another price: average prices and stats re-priced, quantities kept; an IOC with a minimum quantity |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
 ## Market model

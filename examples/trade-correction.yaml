@@ -1,0 +1,41 @@
+name: Trade corrections and minimum quantity
+description: >
+  The venue can let an erroneous trade stand at another price instead of busting it. Quantity and
+  positions stay; each side's average price and the day's VWAP, high, low and last count the trade
+  at its new price, and each order gets a trade correction (FIX ExecType G, ExecRefID = the
+  corrected fill's ExecID). The second part shows an immediate-or-cancel order with a minimum
+  quantity (FIX MinQty): it trades only if that much is there on arrival.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - sell: {id: ASK1, by: MM, qty: 100, price: "50.00"}
+  - sell: {id: ASK2, by: MM, qty: 100, price: "50.40"}
+  - buy: {id: B, by: FUND, qty: 200, price: "50.40"}
+  - expect:
+      orders: {B: {status: FILLED, cum: 200, avgPx: "50.2"}}
+      stats: {XYZ: {high: "50.40", low: "50.00", last: "50.40", vwap: "50.2"}}
+
+  # The venue rules that trade 2 should have been at 50.10.
+  - correct: {trade: 2, price: "50.10"}
+  - expect:
+      events:
+        - {type: TradeCorrected, trade: 2, qty: 100}
+        - {type: FillCorrected, id: B, cum: 200, status: FILLED}
+        - {type: FillCorrected, id: ASK2, cum: 100, status: FILLED}
+      orders:
+        B: {status: FILLED, cum: 200, avgPx: "50.05"}
+        ASK2: {avgPx: "50.1"}
+      positions: {FUND: {XYZ: 200}, MM: {XYZ: -200}}
+      stats: {XYZ: {volume: 200, high: "50.10", low: "50.00", last: "50.10", vwap: "50.05"}}
+
+  # Minimum quantity: 60 at 50.20 or better is all there is, so an IOC needing 80 does not trade.
+  - sell: {id: ASK3, by: MM, qty: 60, price: "50.20"}
+  - buy: {id: BLOCK, by: FUND, qty: 150, price: "50.20", tif: IOC, minQty: 80}
+  - expect:
+      orders: {BLOCK: {status: CANCELLED, cum: 0}, ASK3: NEW}
+      events: [{type: OrderCancelled, id: BLOCK, reason: MIN_QTY_UNFILLED}]
+  # Needing 50, it trades the 60 and the rest is cancelled.
+  - buy: {id: SMALLER, by: FUND, qty: 150, price: "50.20", tif: IOC, minQty: 50}
+  - expect:
+      orders: {SMALLER: {status: CANCELLED, cum: 60}, ASK3: FILLED}
