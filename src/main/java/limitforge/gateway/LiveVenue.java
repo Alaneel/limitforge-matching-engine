@@ -152,6 +152,10 @@ public final class LiveVenue implements AutoCloseable {
         return call(() -> {
             Venue venue = session.venue();
             if (venue.participantIds().contains(participant)) return true;
+            if (options.dropCopies.containsKey(participant)) {
+                venue.register(Participant.of(participant));
+                return true;
+            }
             if (!venue.config().autoRegister()) return false;
             venue.register(Participant.of(participant));
             return true;

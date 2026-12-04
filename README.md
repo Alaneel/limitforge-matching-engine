@@ -118,7 +118,11 @@ or with Docker: `docker compose up`.
   OrderMassCancelReport (r) out. Both sides of a trade carry the same SecondaryExecID (527).
   MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
-  during auctions.
+  during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,
+  interruptions and phase changes.
+- **Drop copy**: `--drop-copy RISK` lets session `RISK` receive a copy of every participant's
+  execution reports (`--drop-copy DESK=ALGO1,ALGO2` for some of them), with CopyMsgIndicator
+  (797)=Y and the owner in OnBehalfOfCompID (115), for testing risk and post-trade systems.
 - **HTTP control API** on port 8080. `POST /steps` takes the same steps as a scenario file — your
   test can place the other side of the book, move the clock, halt the symbol, and `expect` the
   outcome. `GET /` lists every route.

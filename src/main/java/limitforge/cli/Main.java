@@ -45,7 +45,10 @@ public final class Main {
               Tell the story of one order: fills, amendments, auctions, and why it is (not) filled.
           limitforge serve [--venue venue.yaml] [--fix-port 9876] [--http-port 8080]
                            [--clock manual|realtime] [--start HH:MM:SS] [--speed N]
+                           [--drop-copy SESSION[=PARTICIPANT,...]]...
               Run a live venue: FIX 4.4/4.2 order entry plus an HTTP control API.
+              A drop copy session receives copies of the execution reports of the listed
+              participants (all if none are listed).
 
         Scenario format and examples: https://github.com/Alaneel/limitforge-matching-engine
         """;
@@ -262,6 +265,7 @@ public final class Main {
                 case "--start" -> { options.start = LocalTime.parse(need(arg, value)); i++; }
                 case "--speed" -> { options.speed = Double.parseDouble(need(arg, value)); i++; }
                 case "--bind" -> { options.bind = need(arg, value); i++; }
+                case "--drop-copy" -> { options.addDropCopy(need(arg, value)); i++; }
                 default -> throw new UsageException("unknown option " + arg);
             }
         }
