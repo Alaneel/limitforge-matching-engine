@@ -1,0 +1,164 @@
+"""A minimal FIX 4.4 client and HTTP helper for LimitForge, using only the Python standard library.
+
+It is deliberately small: enough to log on, send orders, cancels and replaces, and read execution
+reports, so a Python trading system's tests can drive LimitForge without a FIX engine dependency.
+"""
+import json
+import socket
+import time
+import urllib.request
+from datetime import datetime, timezone
+
+SOH = "\x01"
+
+
+def _checksum(data: bytes) -> str:
+    return f"{sum(data) % 256:03d}"
+
+
+def encode(msg_type: str, sender: str, target: str, seq: int, fields: list) -> bytes:
+    """Builds a FIX 4.4 message; fields is a list of (tag, value) pairs in order."""
+    now = datetime.now(timezone.utc).strftime("%Y%m%d-%H:%M:%S.%f")[:-3]
+    body = [(35, msg_type), (49, sender), (56, target), (34, seq), (52, now)] + list(fields)
+    body_text = "".join(f"{tag}={value}{SOH}" for tag, value in body)
+    head = f"8=FIX.4.4{SOH}9={len(body_text.encode())}{SOH}"
+    message = (head + body_text).encode()
+    return message + f"10={_checksum(message)}{SOH}".encode()
+
+
+def decode(raw: bytes) -> dict:
+    """Parses one FIX message into {tag: value}; repeated tags keep their last value."""
+    fields = {}
+    for part in raw.decode().split(SOH):
+        if "=" in part:
+            tag, value = part.split("=", 1)
+            fields[int(tag)] = value
+    return fields
+
+
+class FixSession:
+    """One FIX 4.4 initiator session. The SenderCompID is the LimitForge participant id."""
+
+    def __init__(self, participant: str, host: str = "127.0.0.1", port: int = 9876, target: str = "LIMITFORGE"):
+        self.participant, self.target = participant, target
+        self.seq = 1
+        self.buffer = b""
+        self.sock = socket.create_connection((host, port), timeout=5)
+        self.send("A", [(98, 0), (108, 30), (141, "Y")])
+        logon = self.receive()
+        if logon.get(35) != "A":
+            raise RuntimeError(f"logon refused: {logon}")
+
+    def send(self, msg_type: str, fields: list) -> None:
+        self.sock.sendall(encode(msg_type, self.participant, self.target, self.seq, fields))
+        self.seq += 1
+
+    def receive(self, timeout: float = 5.0) -> dict:
+        """The next application or session message, skipping heartbeats."""
+        deadline = time.monotonic() + timeout
+        while True:
+            end = self.buffer.find(SOH.encode() + b"10=")
+            if end >= 0:
+                stop = self.buffer.find(SOH.encode(), end + 1)
+                if stop >= 0:
+                    raw, self.buffer = self.buffer[:stop + 1], self.buffer[stop + 1:]
+                    message = decode(raw)
+                    if message.get(35) == "0":
+                        continue
+                    if message.get(35) == "1":  # test request: answer it
+                        self.send("0", [(112, message.get(112, ""))])
+                        continue
+                    return message
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("no FIX message")
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("venue closed the connection")
+            self.buffer += chunk
+
+    def buy(self, cl_ord_id, symbol, qty, price=None, tif="0"):
+        self._order(cl_ord_id, symbol, "1", qty, price, tif)
+
+    def sell(self, cl_ord_id, symbol, qty, price=None, tif="0"):
+        self._order(cl_ord_id, symbol, "2", qty, price, tif)
+
+    def _order(self, cl_ord_id, symbol, side, qty, price, tif):
+        fields = [(11, cl_ord_id), (55, symbol), (54, side), (60, _now()), (38, qty), (40, "2" if price else "1")]
+        if price:
+            fields.append((44, price))
+        fields.append((59, tif))
+        self.send("D", fields)
+
+    def cancel(self, orig_cl_ord_id, cl_ord_id, symbol, side="1"):
+        self.send("F", [(41, orig_cl_ord_id), (11, cl_ord_id), (55, symbol), (54, side), (60, _now())])
+
+    def replace(self, orig_cl_ord_id, cl_ord_id, symbol, qty, price, side="1"):
+        self.send("G", [(41, orig_cl_ord_id), (11, cl_ord_id), (55, symbol), (54, side), (60, _now()),
+                        (38, qty), (40, "2"), (44, price)])
+
+    def close(self):
+        try:
+            self.send("5", [])
+            self.receive(timeout=2)
+        except (OSError, TimeoutError, ConnectionError):
+            pass
+        self.sock.close()
+
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H:%M:%S.%f")[:-3]
+
+
+class Control:
+    """The HTTP control API: steps in scenario syntax, the clock, state, and the journal."""
+
+    def __init__(self, base: str = "http://127.0.0.1:8080"):
+        self.base = base
+
+    def _call(self, method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.base + path, data=data, method=method,
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                text = response.read().decode()
+        except urllib.error.HTTPError as error:
+            text = error.read().decode()
+        return text if path == "/journal" else json.loads(text)
+
+    def steps(self, *steps):
+        """Runs steps; raises AssertionError listing failed expectations."""
+        result = self._call("POST", "/steps", list(steps))
+        if not result.get("ok"):
+            problems = [result.get("error")] if result.get("error") else []
+            for failure in result.get("failures", []):
+                problems.append(f"{failure['path']}: {failure['message']}\n    " + "\n    ".join(failure["explanation"]))
+            raise AssertionError("\n".join(problems))
+        return result["events"]
+
+    def expect(self, **expectation):
+        return self.steps({"expect": expectation})
+
+    def clock(self, to):
+        return self.steps({"at": to})
+
+    def order(self, participant, cl_ord_id):
+        return self._call("GET", f"/orders/{participant}/{cl_ord_id}")
+
+    def reset(self):
+        return self._call("POST", "/reset", {})
+
+    def journal(self):
+        return self._call("GET", "/journal")
+
+    def wait_until_up(self, seconds=30):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                if self._call("GET", "/health").get("status") == "ok":
+                    return
+            except OSError:
+                time.sleep(0.2)
+        raise TimeoutError("LimitForge did not start")

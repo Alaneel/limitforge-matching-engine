@@ -151,11 +151,12 @@ public final class Explainer {
                 : "best " + (order.side() == Side.BUY ? "offer" : "bid") + " " + contra.get(0).price().toPlainString();
             lines.add("  why: resting at " + order.price().toPlainString() + " with " + order.queueAhead()
                 + " ahead at the same price and " + betterPriced + " at better prices; " + opposite + " (" + phase + ")");
-            if (phase == Phase.CONTINUOUS && !contra.isEmpty()) {
-                BigDecimal best = contra.get(0).price();
+            if (phase == Phase.CONTINUOUS) {
+                String gap = contra.isEmpty() ? "the other side is empty"
+                    : "the book is " + contra.get(0).price().subtract(order.price()).abs().toPlainString() + " away";
                 lines.add("  needs: a " + (order.side() == Side.BUY ? "seller at " : "buyer at ")
                     + order.price().toPlainString() + (order.side() == Side.BUY ? " or lower" : " or higher")
-                    + " (the book is " + best.subtract(order.price()).abs().toPlainString() + " away)");
+                    + " (" + gap + ")");
             }
         }
         return lines;

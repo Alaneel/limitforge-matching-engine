@@ -1,0 +1,70 @@
+"""Example tests for a Python trading system, run against `limitforge serve`.
+
+    java -jar target/limitforge.jar serve &
+    python3 -m unittest examples/python/test_order_flow.py
+"""
+import os
+import unittest
+
+from limitforge_client import Control, FixSession
+
+FIX_PORT = int(os.environ.get("LIMITFORGE_FIX_PORT", "9876"))
+HTTP = os.environ.get("LIMITFORGE_HTTP", "http://127.0.0.1:8080")
+
+
+class OrderFlowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.venue = Control(HTTP)
+        cls.venue.wait_until_up()
+
+    def setUp(self):
+        self.venue.reset()
+        self.venue.clock("09:31:00")
+        self.fix = FixSession("PY-ALGO", port=FIX_PORT)
+
+    def tearDown(self):
+        self.fix.close()
+
+    def test_partial_fill_then_cancel(self):
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 60, "price": "100.10"}})
+
+        self.fix.buy("B1", "DEMO", 100, "100.10")
+        ack = self.fix.receive()
+        self.assertEqual((ack[35], ack[150], ack[39]), ("8", "0", "0"))
+        fill = self.fix.receive()
+        self.assertEqual((fill[150], fill[39], fill[32], fill[31], fill[151]), ("F", "1", "60", "100.10", "40"))
+
+        self.fix.cancel("B1", "B1-c", "DEMO")
+        cancelled = self.fix.receive()
+        self.assertEqual((cancelled[150], cancelled[39], cancelled[41]), ("4", "4", "B1"))
+
+        self.venue.expect(orders={"PY-ALGO/B1": {"status": "CANCELLED", "cum": 60}},
+                          positions={"PY-ALGO": {"DEMO": 60}})
+
+    def test_replace_and_reject_paths(self):
+        self.fix.buy("B1", "DEMO", 100, "99.00")
+        self.assertEqual(self.fix.receive()[150], "0")
+        self.fix.replace("B1", "B2", "DEMO", 50, "99.00")
+        replaced = self.fix.receive()
+        self.assertEqual((replaced[150], replaced[11], replaced[41], replaced[38]), ("5", "B2", "B1", "50"))
+
+        self.fix.buy("B3", "DEMO", 10, "150.00")  # outside the ±10% collar
+        rejected = self.fix.receive()
+        self.assertEqual(rejected[150], "8")
+        self.assertIn("PRICE_OUTSIDE_COLLAR", rejected[58])
+
+        self.fix.cancel("NOPE", "X1", "DEMO")
+        self.assertEqual(self.fix.receive()[35], "9")
+
+    def test_a_failed_expectation_explains_the_order(self):
+        self.fix.buy("B1", "DEMO", 10, "99.00")
+        self.fix.receive()
+        with self.assertRaises(AssertionError) as failure:
+            self.venue.expect(orders={"PY-ALGO/B1": "FILLED"})
+        self.assertIn("expected FILLED, got NEW", str(failure.exception))
+        self.assertIn("needs: a seller at 99.00 or lower", str(failure.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

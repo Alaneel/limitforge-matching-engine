@@ -159,6 +159,20 @@ try (TestVenue venue = TestVenue.start(Path.of("src/test/resources/venue.yaml"))
 }
 ```
 
+## From Python or any other language
+
+[examples/python](examples/python/) has a standard-library-only FIX 4.4 session and HTTP helper
+(~150 lines) and example `unittest` tests. CI runs them against a live venue on every push; they
+share no code with the server's FIX engine.
+
+```python
+venue = Control("http://127.0.0.1:8080")
+fix = FixSession("PY-ALGO", port=9876)
+venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 60, "price": "100.10"}})
+fix.buy("B1", "DEMO", 100, "100.10")
+venue.expect(orders={"PY-ALGO/B1": {"status": "PARTIALLY_FILLED", "cum": 60}})
+```
+
 ## Scenario files
 
 A scenario is a venue (schedule, instruments, participants) and a list of steps. Steps are

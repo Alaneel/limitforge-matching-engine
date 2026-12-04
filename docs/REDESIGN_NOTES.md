@@ -141,7 +141,7 @@
 
 - 没有真实用户试用过；"用户愿意用场景文件写交易所侧测试"仍是假设。
 - 只对照了 Xetra 的竞价规则；改单优先级只有 Binance 的依据；没有对照 CME、Nasdaq 的完整规则。
-- 只用 QuickFIX/J 做过 FIX 客户端，没有用其他 FIX 引擎（如 OnixS、Fix8）互通测试。
+- FIX 互通：除 QuickFIX/J 外，加了一个只用 Python 标准库手写报文的客户端（`examples/python`），CI 每次都跑；仍没有用 OnixS、Fix8 等商业/其他引擎测过。
 - 没有做性能压测；目标是正确和可复现，不是吞吐。
 
 ## 来源
