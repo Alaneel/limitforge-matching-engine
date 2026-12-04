@@ -257,16 +257,20 @@ public final class Main {
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
             String value = i + 1 < args.size() ? args.get(i + 1) : null;
-            switch (arg) {
-                case "--venue" -> { options.venue = ScenarioParser.parseVenue(Path.of(need(arg, value))); i++; }
-                case "--fix-port" -> { options.fixPort = Integer.parseInt(need(arg, value)); i++; }
-                case "--http-port" -> { options.httpPort = Integer.parseInt(need(arg, value)); i++; }
-                case "--clock" -> { options.realtime = need(arg, value).equals("realtime"); i++; }
-                case "--start" -> { options.start = LocalTime.parse(need(arg, value)); i++; }
-                case "--speed" -> { options.speed = Double.parseDouble(need(arg, value)); i++; }
-                case "--bind" -> { options.bind = need(arg, value); i++; }
-                case "--drop-copy" -> { options.addDropCopy(need(arg, value)); i++; }
-                default -> throw new UsageException("unknown option " + arg);
+            try {
+                switch (arg) {
+                    case "--venue" -> { options.venue = ScenarioParser.parseVenue(Path.of(need(arg, value))); i++; }
+                    case "--fix-port" -> { options.fixPort = Integer.parseInt(need(arg, value)); i++; }
+                    case "--http-port" -> { options.httpPort = Integer.parseInt(need(arg, value)); i++; }
+                    case "--clock" -> { options.realtime = need(arg, value).equals("realtime"); i++; }
+                    case "--start" -> { options.start = LocalTime.parse(need(arg, value)); i++; }
+                    case "--speed" -> { options.speed = Double.parseDouble(need(arg, value)); i++; }
+                    case "--bind" -> { options.bind = need(arg, value); i++; }
+                    case "--drop-copy" -> { options.addDropCopy(need(arg, value)); i++; }
+                    default -> throw new UsageException("unknown option " + arg);
+                }
+            } catch (IllegalArgumentException | java.time.format.DateTimeParseException e) {
+                throw new UsageException(arg + ": " + e.getMessage());
             }
         }
         if (options.venue == null) options.venue = ServerOptions.demoVenue();

@@ -19,7 +19,7 @@ import quickfix.SessionID;
  * one message per phase change, in the same per-participant stream as its execution reports.
  *
  * <p>SecurityTradingStatus (326) says what the client may expect: 21 pre-open (orders collect for an
- * auction), 17 ready to trade, 3 resume (continuous trading again after a halt or interruption),
+ * auction), 17 ready to trade, 3 resume (continuous trading again after a halt or interruption of it),
  * 2 trading halt (halt or volatility interruption), 18 end of session, 20 unknown symbol.
  * TradingSessionSubID (625) gives the exact phase, as in market data. Only touched on the venue's
  * event-loop thread.
@@ -29,6 +29,8 @@ final class SecurityStatusFeed {
     /** key participant + '\0' + SecurityStatusReqID */
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
     private final Map<String, Phase> lastPhase = new HashMap<>();
+    /** Instruments that have been in continuous trading today: only those can "resume". */
+    private final java.util.Set<String> continuousToday = new java.util.HashSet<>();
 
     private record Subscription(String participant, SessionID sessionId, String reqId, String symbol) {
     }
@@ -58,12 +60,24 @@ final class SecurityStatusFeed {
     }
 
     void onEvent(Event event, Venue venue) {
+        if (event instanceof Event.DayStarted) continuousToday.clear();
+        // An interruption extended until resumed changes no phase, but its end time is gone.
+        if (event instanceof Event.VolatilityInterruption vi && vi.endsAt() == null
+            && venue.phase(vi.symbol()) == Phase.VOLATILITY_INTERRUPTION) {
+            publish(vi.symbol(), venue, false);
+            return;
+        }
         if (!(event instanceof Event.PhaseChanged change)) return;
         Phase previous = lastPhase.put(change.symbol(), change.phase());
-        boolean resumed = change.phase() == Phase.CONTINUOUS
+        boolean resumed = change.phase() == Phase.CONTINUOUS && continuousToday.contains(change.symbol())
             && (previous == Phase.HALTED || previous == Phase.VOLATILITY_INTERRUPTION);
+        if (change.phase() == Phase.CONTINUOUS) continuousToday.add(change.symbol());
+        publish(change.symbol(), venue, resumed);
+    }
+
+    private void publish(String symbol, Venue venue, boolean resumed) {
         for (Subscription sub : subscriptions.values()) {
-            if (sub.symbol().equals(change.symbol())) {
+            if (sub.symbol().equals(symbol)) {
                 gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), sub.symbol(), venue, resumed));
             }
         }
@@ -76,7 +90,11 @@ final class SecurityStatusFeed {
     /** The venue was reset: subscribers get the current status again. */
     void reset(Venue venue) {
         lastPhase.clear();
-        for (String symbol : venue.symbols()) lastPhase.put(symbol, venue.phase(symbol));
+        continuousToday.clear();
+        for (String symbol : venue.symbols()) {
+            lastPhase.put(symbol, venue.phase(symbol));
+            if (venue.phase(symbol) == Phase.CONTINUOUS) continuousToday.add(symbol);
+        }
         for (Subscription sub : subscriptions.values()) {
             gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), sub.symbol(), venue, false));
         }

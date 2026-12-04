@@ -8,6 +8,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -55,6 +56,16 @@ class MainTest {
         Output result = cli("explain", "examples/code-to-connect-sample.yaml", "C2");
         assertEquals(0, result.code(), result.err());
         assertTrue(result.out().contains("INSUFFICIENT_POSITION"), result.out());
+    }
+
+    @Test
+    void badServeOptionsAreUsageErrorsNotCrashes() {
+        for (String[] args : List.of(new String[] {"serve", "--drop-copy", "=A"}, new String[] {"serve", "--drop-copy", "RISK="},
+            new String[] {"serve", "--fix-port", "abc"}, new String[] {"serve", "--start", "25:00"})) {
+            Output result = cli(args);
+            assertEquals(2, result.code(), String.join(" ", args) + ": " + result.out() + result.err());
+            assertTrue(result.err().contains(args[1]), result.err());
+        }
     }
 
     @Test
