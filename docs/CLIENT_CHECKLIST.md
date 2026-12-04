@@ -1,0 +1,76 @@
+# What your trading system must handle
+
+A checklist of situations real venues produce and trading systems often get wrong, with what
+LimitForge sends and how to make it happen in a test. Commands assume `limitforge serve` on the
+default ports, your system logged on as `MY-ALGO`, and the demo instrument `DEMO`. Every one of
+these can also be written as steps in a scenario file (see [SCENARIOS.md](SCENARIOS.md)).
+
+`POST /steps` takes scenario steps as JSON, for example:
+
+```bash
+curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
+  -d '{"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 60, "price": "100.10"}}'
+```
+
+## Orders and fills
+
+| Situation | What the venue sends | What your system must do | How to make it happen |
+| --- | --- | --- | --- |
+| Partial fill | ExecutionReport 150=F, 39=1, LastQty/LastPx, CumQty, LeavesQty, AvgPx | Book each fill once; take CumQty/LeavesQty from the report | Rest a buy for 100, then `POST /steps` a sell for 60 at its price |
+| Several fills from one order | One report per contra order, in price-time order | Apply them in sequence; AvgPx is the venue's | Sweep two or more resting orders at different prices |
+| Reject | 150=8, OrdRejReason (103), Text `CODE: explanation` | Mark the order rejected; do not retry blindly | Price off tick, outside the collar, or `POST /faults {"by": "MY-ALGO", "rejectNext": 1}` |
+| Malformed order | 150=8, 103=11, OrderID `NONE` | Same as a reject: the order never existed | Send OrderQty 10.5, or MaxFloor 2.5 |
+| Self-trade prevention | 150=4, Text `SELF_TRADE` | Expect your own crossing order (or the resting one) to be cancelled | Two participants in one STP group crossing ([example](../examples/self-trade-prevention.yaml)) |
+| Iceberg | Only MaxFloor is visible in market data; fills arrive as the peak refreshes | Don't infer total size from the book | Send MaxFloor (111) |
+
+## Cancel and replace
+
+| Situation | What the venue sends | What your system must do | How to make it happen |
+| --- | --- | --- | --- |
+| Cancel after the order filled | OrderCancelReject, CxlRejReason 0 (too late) | Keep the fill; the order is done | Cancel an order the venue has just filled |
+| Replace below the filled quantity | 150=5, 39=2 (Filled), OrderQty = CumQty | Treat the order as finished | Amend a partly filled order to less than its CumQty |
+| Priority after an amend | Quantity down keeps priority; price change or quantity up loses it | Don't assume an amend keeps your place | [amend-and-priority](../examples/amend-and-priority.yaml) |
+| Unknown order | OrderCancelReject, CxlRejReason 1 | Reconcile with an OrderStatusRequest | Cancel a ClOrdID that was never sent |
+
+## Lost, late and repeated messages
+
+| Situation | What the venue sends | What your system must do | How to make it happen |
+| --- | --- | --- | --- |
+| Lost ack | Nothing; the venue has the order | Time out, then send an OrderStatusRequest (H) by ClOrdID; the answer is 150=I | `POST /faults {"by": "MY-ALGO", "dropNext": 1}` |
+| Late acks | Everything to you is delayed, never reordered | Don't treat a slow ack as a reject; don't resend | `POST /faults {"by": "MY-ALGO", "ackDelayMs": 500}` |
+| Repeated report | The same report again with PossResend (97)=Y and the same ExecID | Count each ExecID once | `POST /faults {"by": "MY-ALGO", "duplicateNext": 2}` |
+| Dropped connection | The connection closes without a Logout. Your working orders are cancelled (cancel-on-disconnect), but no report reaches you, since you were not connected | Reconnect, then ask with OrderStatusRequest: 39=4 for each cancelled order | `POST /faults {"by": "MY-ALGO", "disconnect": true}` |
+| Too many messages | 150=8 or OrderCancelReject with Text `THROTTLED: …` | Back off; the window is one second of venue time | Configure `maxMessagesPerSecond` for the participant ([example](../examples/message-throttle.yaml)) |
+
+## Market phases
+
+| Situation | What the venue sends | What your system must do | How to make it happen |
+| --- | --- | --- | --- |
+| Halt | SecurityStatus 326=2 (subscribe with SecurityStatusRequest); market data 625=7; orders are accepted but nothing trades | Stop expecting fills; decide whether to keep orders in a re-opening auction | `POST /steps {"halt": "DEMO"}`, then `{"resume": "DEMO"}` |
+| Volatility interruption | 326=2, 625=9; IOC/FOK orders that would trade outside the range are cancelled with Text `OUTSIDE_PRICE_RANGE` | Expect IOCs to come back unfilled while the market looks liquid | An instrument with price ranges ([example](../examples/volatility-interruption.yaml)) |
+| Auctions | No fills during the call; indicative price and imbalance in market data; one uncrossing | Don't treat a resting crossed order as an error in a call phase | [closing-auction-imbalance](../examples/closing-auction-imbalance.yaml) |
+| Auction-only orders left over | 150=4, Text `AUCTION_REMAINDER` | At-the-open / at-the-close orders end after their auction | MOO/MOC orders that don't fill |
+| Stop triggered | 150=D, 378=8, Text `TRIGGERED at <price>`, then fills | Show the order as working at the book, not waiting | [stop-orders](../examples/stop-orders.yaml) |
+| End of day | DAY orders: 150=C (expired) at the close | Don't carry DAY orders into tomorrow | `POST /clock {"to": "16:05:00"}` |
+| Next day | GTC orders still working; GTD orders expired; TransactTime on the next date | Reload or keep GTC state; reset daily limits | `POST /steps {"nextDay": true}` ([example](../examples/multi-day.yaml)) |
+
+## After the trade
+
+| Situation | What the venue sends | What your system must do | How to make it happen |
+| --- | --- | --- | --- |
+| Trade bust | 150=H, ExecRefID (19) = the busted fill's ExecID, CumQty lower, LeavesQty unchanged | Reverse the fill in positions and P&L; don't put the quantity back on the order | `POST /steps {"bust": <trade id>}`; the trade id is SecondaryExecID (527) or the fill's ExecID ([example](../examples/trade-bust.yaml)) |
+| Reconciliation | Copies of every participant's reports on a drop copy session (797=Y, owner in 115) | Your risk or post-trade system should agree with the order session | `serve --drop-copy RISK` |
+| Kill switch | 150=4 for each working order, Text `ADMIN` or `MASS_CANCEL` | Show everything as cancelled | `POST /steps {"cancelAll": "MY-ALGO"}`, or send OrderMassCancelRequest (q) |
+
+## Checking the result
+
+Ask the venue what it thinks in the same request as your next step:
+
+```bash
+curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
+  -d '{"expect": {"orders": {"MY-ALGO/B1": {"status": "PARTIALLY_FILLED", "cum": 60}}, "positions": {"MY-ALGO": {"DEMO": 60}}}}'
+```
+
+A failed expectation answers with the order's whole story. `GET /journal` gives the session as a
+scenario file that replays to the same events, so a failure in a live test becomes a regression
+test.
