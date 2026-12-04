@@ -1,6 +1,7 @@
 package limitforge.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -151,6 +152,9 @@ class VenueFuzzTest {
         // Random expire times across the day: some already past (rejected), some after the close.
         java.time.LocalTime expire = tif == TimeInForce.GTD
             ? java.time.LocalTime.of(8, 0).plusSeconds(random.nextInt(10 * 3600)) : null;
+        // Some expire on a given day (1 to 3; the run has two), some at the end of that day's session.
+        Integer expireDay = tif == TimeInForce.GTD && random.nextInt(3) == 0 ? 1 + random.nextInt(3) : null;
+        if (expireDay != null && random.nextBoolean()) expire = null;
         boolean market = random.nextInt(10) == 0;
         long lot = symbol.equals("AAA") ? 10 : 1;
         // Some resting limit orders are icebergs with a random peak smaller than the order.
@@ -160,7 +164,7 @@ class VenueFuzzTest {
         boolean stop = random.nextInt(10) == 0;
         OrderType type = stop ? (market ? OrderType.STOP : OrderType.STOP_LIMIT) : market ? OrderType.MARKET : OrderType.LIMIT;
         return new NewOrder(who, id, symbol, side, type, tif, qty,
-            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null);
+            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay);
     }
 
     private static BigDecimal price(Random random, String symbol) {
@@ -194,6 +198,12 @@ class VenueFuzzTest {
                 assertEquals(order.quantity(), order.cumQty() + order.leavesQty() + order.bustedQty(), where + ": " + order);
             }
             assertTrue(order.cumQty() >= 0 && order.cumQty() <= order.quantity(), where + ": overfilled " + order);
+            if (order.expireDay() != null && !order.status().isDone()) {
+                boolean due = order.expireDay() < venue.day() || order.expireDay() == venue.day()
+                    && (order.expireTime() == null ? venue.phase(order.symbol()) == Phase.CLOSED
+                        : !venue.now().isBefore(order.expireTime()));
+                assertFalse(due, where + ": GTD order working past its expiry on day " + venue.day() + " " + order);
+            }
         }
         // Position checks keep p4 from going short, except by the buys the venue busted afterwards.
         venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= -tally[symbol.equals("AAA") ? 3 : 4],

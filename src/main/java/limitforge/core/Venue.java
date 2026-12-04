@@ -35,9 +35,13 @@ public final class Venue {
     private final List<Event> events = new ArrayList<>();
     private final List<Consumer<Event>> listeners = new ArrayList<>();
     private final List<FlowState> flows = new ArrayList<>();
-    /** Working GTD orders by expire time, then order id (entries of finished orders are skipped lazily). */
+    /**
+     * Working GTD orders with an expire time, by expire day, time, then order id (entries of finished
+     * orders are skipped lazily). Orders that expire at the end of a day are not here.
+     */
     private final java.util.TreeSet<Order> expiries = new java.util.TreeSet<>(
-        java.util.Comparator.comparing((Order o) -> o.expireAt).thenComparingLong(o -> o.orderId));
+        java.util.Comparator.comparingInt((Order o) -> o.expireDay).thenComparing(o -> o.expireAt)
+            .thenComparingLong(o -> o.orderId));
     /**
      * Largest accepted order quantity. Book and auction totals are sums of quantities in a long;
      * this cap keeps millions of maximum-size orders far from overflow.
@@ -124,7 +128,7 @@ public final class Venue {
             boolean interruptionDue = ending != null && !ending.interruptionEnds.isAfter(time);
             while (!expiries.isEmpty() && !expiries.first().isWorking()) expiries.pollFirst();
             Order expiring = expiries.isEmpty() ? null : expiries.first();
-            boolean expiryDue = expiring != null && !expiring.expireAt.isAfter(time);
+            boolean expiryDue = expiring != null && expiring.expireDay == day && !expiring.expireAt.isAfter(time);
             // At one instant: expiries, then the schedule, then the end of a volatility interruption, then flow.
             if (expiryDue && (!scheduleDue || !expiring.expireAt.isAfter(scheduled))
                 && (!interruptionDue || !expiring.expireAt.isAfter(ending.interruptionEnds))
@@ -243,16 +247,21 @@ public final class Venue {
                     ? "Immediate-or-cancel and fill-or-kill orders cannot be icebergs" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
         }
+        int expireDay = 0;
         if (request.timeInForce() == TimeInForce.GTD) {
-            if (request.expireTime() == null) {
-                return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Good-till-date orders need an expire time");
+            if (request.expireTime() == null && request.expireDay() == null) {
+                return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Good-till-date orders need an expire time or date");
             }
-            if (!request.expireTime().isAfter(now)) {
+            expireDay = request.expireDay() == null ? day : request.expireDay();
+            if (expireDay < day) {
+                return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Expire day " + expireDay + " is before today, day " + day);
+            }
+            if (expireDay == day && request.expireTime() != null && !request.expireTime().isAfter(now)) {
                 return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Expire time " + request.expireTime()
                     + " is not after the current time " + now);
             }
-        } else if (request.expireTime() != null) {
-            return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Only good-till-date orders take an expire time");
+        } else if (request.expireTime() != null || request.expireDay() != null) {
+            return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Only good-till-date orders take an expire time or date");
         }
         String tifProblem = tifProblem(state, request);
         if (tifProblem != null) {
@@ -271,7 +280,7 @@ public final class Venue {
             : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
             request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
-            now, nextPriority++, request.displayQty(), request.expireTime(), stopPrice);
+            now, nextPriority++, request.displayQty(), expireDay, request.expireTime(), stopPrice);
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
@@ -587,8 +596,8 @@ public final class Venue {
     /**
      * Ends the trading day and starts the next one at the venue's start time. The clock first moves
      * through today's close (running the closing auction), so DAY orders have expired. GTD orders
-     * still working expire now: their expire time was a time of this day. GTC orders and stops carry
-     * over with their priority. Each instrument's reference price (for auctions and the static
+     * due today that are still working (an expire time after the close) expire now. GTC orders,
+     * stops and GTD orders for a later day carry over with their priority. Each instrument's reference price (for auctions and the static
      * price range) is its last price of the day, normally the closing auction price; statistics
      * and message rate windows start afresh, and trades of earlier days can no longer be busted.
      * Positions carry over.
@@ -602,7 +611,9 @@ public final class Venue {
             }
         }
         for (Order order : new ArrayList<>(ordersById.values())) {
-            if (order.isWorking() && order.tif == TimeInForce.GTD) terminate(order, CancelReason.EXPIRED, null);
+            if (order.isWorking() && order.tif == TimeInForce.GTD && order.expireDay <= day) {
+                terminate(order, CancelReason.EXPIRED, null);
+            }
         }
         day++;
         now = config.startTime();
@@ -903,8 +914,10 @@ public final class Venue {
             if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
             if ((order.isMarket() && !order.waiting) || order.tif == TimeInForce.AT_THE_CLOSE) {
                 terminate(order, CancelReason.AUCTION_REMAINDER, null);
-            } else if (order.tif != TimeInForce.GTC && order.tif != TimeInForce.GTD) {
-                terminate(order, CancelReason.EXPIRED, null); // GTD orders expire at their own time, even after the close
+            } else if (order.tif == TimeInForce.GTD ? order.expireDay == day && order.expireAt == null
+                : order.tif != TimeInForce.GTC) {
+                // GTD orders with an expire time expire at that time, even after the close.
+                terminate(order, CancelReason.EXPIRED, null);
             }
         }
         changePhase(state, Phase.CLOSED);

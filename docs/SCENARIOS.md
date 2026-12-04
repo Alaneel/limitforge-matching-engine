@@ -85,12 +85,12 @@ steps:
 
 | Action | Fields | Notes |
 | --- | --- | --- |
-| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `stop` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `tif: GTD` needs `expire` (a time). `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `expireDay`, `stop` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `tif: GTD` needs `expire` (a time today), `expireDay` (a trading day, 1 the first: good until that day's close) or both. `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
 | `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
 | `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
-| `nextDay` | `true` | Ends the day (running the close if it has not happened) and starts the next at the venue's start time; `at` times start again from there. GTC orders carry over, GTD orders expire. See [RULES.md](RULES.md#trading-day). |
+| `nextDay` | `true` | Ends the day (running the close if it has not happened) and starts the next at the venue's start time; `at` times start again from there. GTC orders and GTD orders for a later day carry over; GTD orders due today expire. See [RULES.md](RULES.md#trading-day). |
 | `bust` | trade id, or `{trade: id}` | The venue cancels the trade (an erroneous trade). Trade ids are shown on each `TRADE` line. Positions and statistics drop it; the orders' cum quantity drops, but nothing goes back on the book. See [RULES.md](RULES.md#trade-busts). |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
