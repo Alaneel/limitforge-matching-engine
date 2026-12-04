@@ -100,7 +100,13 @@ final class HttpApi {
             case "POST faults" -> {
                 JsonNode body = body(exchange);
                 if (!body.hasNonNull("by")) throw new IllegalArgumentException("body must name a participant: {\"by\": …}");
-                if (body.has("ackDelayMs")) live.fix().setAckDelay(body.get("by").asText(), body.get("ackDelayMs").asLong());
+                String by = body.get("by").asText();
+                if (body.has("ackDelayMs")) live.fix().setAckDelay(by, body.get("ackDelayMs").asLong());
+                if (body.has("dropNext")) live.fix().dropNext(by, body.get("dropNext").asInt());
+                if (body.path("disconnect").asBoolean(false) && !live.fix().disconnect(by)) {
+                    json(exchange, 409, error(by + " has no FIX session to disconnect"));
+                    return;
+                }
                 if (body.has("rejectNext")) {
                     ObjectNode fail = Json.object();
                     fail.putObject("failNext").put("by", body.get("by").asText()).put("count", body.get("rejectNext").asInt())
@@ -172,7 +178,8 @@ final class HttpApi {
         for (String route : List.of(
             "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, failNext, cancelAll, expect, at)",
             "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
-            "POST /faults    {by, ackDelayMs?, rejectNext?, text?} — delay FIX messages to a participant, or reject its next orders",
+            "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, disconnect?} — delay FIX messages, reject"
+                + " the next orders, lose the next order responses, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
             "GET  /state     time, phases, reference prices",
             "GET  /book/{symbol}",

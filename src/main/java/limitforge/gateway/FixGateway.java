@@ -55,6 +55,7 @@ final class FixGateway implements Application {
     private final ServerOptions options;
     private final Map<String, SessionID> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> ackDelays = new ConcurrentHashMap<>();
+    private final Map<String, Integer> drops = new ConcurrentHashMap<>();
     private final Map<String, java.util.ArrayDeque<Pending>> pending = new java.util.HashMap<>();
     private final ScheduledExecutorService outbound = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "limitforge-fix-out");
@@ -116,6 +117,48 @@ final class FixGateway implements Application {
     void setAckDelay(String participant, long millis) {
         if (millis <= 0) ackDelays.remove(participant);
         else ackDelays.put(participant, millis);
+    }
+
+    /**
+     * Fault injection: silently lose the participant's next {@code count} order-entry responses
+     * (ExecutionReport, OrderCancelReject, OrderMassCancelReport). The venue state changes as usual;
+     * only the message never arrives. Status request answers and market data are never dropped.
+     */
+    void dropNext(String participant, int count) {
+        if (count <= 0) drops.remove(participant);
+        else drops.put(participant, count);
+    }
+
+    /** Fault injection: drops the participant's FIX connection without a Logout, as a network failure would. */
+    boolean disconnect(String participant) {
+        SessionID sessionId = sessions.get(participant);
+        Session session = sessionId == null ? null : Session.lookupSession(sessionId);
+        if (session == null) return false;
+        try {
+            session.disconnect("Disconnected by fault injection", false);
+        } catch (java.io.IOException e) {
+            log.warn("disconnecting {}: {}", participant, e.getMessage());
+        }
+        return true;
+    }
+
+    private boolean dropped(String participant, Message message) {
+        if (drops.isEmpty()) return false;
+        try {
+            String type = message.getHeader().getString(MsgType.FIELD);
+            boolean orderEntry = (MsgType.EXECUTION_REPORT.equals(type) && message.getChar(150) != 'I')
+                || MsgType.ORDER_CANCEL_REJECT.equals(type) || MsgType.ORDER_MASS_CANCEL_REPORT.equals(type);
+            if (!orderEntry) return false;
+        } catch (FieldNotFound e) {
+            return false;
+        }
+        boolean[] drop = {false};
+        drops.computeIfPresent(participant, (p, left) -> {
+            drop[0] = true;
+            return left > 1 ? left - 1 : null;
+        });
+        if (drop[0]) log.info("fault injection: dropped {} to {}", message, participant);
+        return drop[0];
     }
 
     // ------------------------------------------------------------------ session callbacks
@@ -390,6 +433,7 @@ final class FixGateway implements Application {
      * per participant and are only ever sent from its head.
      */
     void deliver(String participant, SessionID sessionId, Message message) {
+        if (dropped(participant, message)) return;
         long delay = TimeUnit.MILLISECONDS.toNanos(ackDelays.getOrDefault(participant, 0L));
         synchronized (pending) {
             java.util.ArrayDeque<Pending> queue = pending.computeIfAbsent(participant, p -> new java.util.ArrayDeque<>());
