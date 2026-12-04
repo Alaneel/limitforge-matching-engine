@@ -164,6 +164,7 @@ final class FixGateway implements Application {
      * also gets the stored report again with PossDupFlag (43)=Y and must count it once.
      */
     void gapNext(String participant, int skip) {
+        if (skip > MAX_GAP) throw new IllegalArgumentException("gapNext must be at most " + MAX_GAP);
         if (skip <= 0) gaps.remove(participant);
         else gaps.put(participant, skip);
     }
@@ -553,19 +554,18 @@ final class FixGateway implements Application {
 
     /**
      * The expiry the message asks for, or null if it names none. ExpireTime is a UTC timestamp whose
-     * date picks the trading day; ExpireDate means the end of that day's session. Trading days are
-     * consecutive dates from the first one, which is day 1. Returns a problem text in place of an
-     * expiry when the fields cannot be used.
+     * date picks the trading day; ExpireDate means the end of that day's session. Both dates must be
+     * trading dates of the venue's calendar. Returns a problem text in place of an expiry when the
+     * fields cannot be used.
      */
     private Object expiry(Message message) throws FieldNotFound {
         limitforge.core.TradingCalendar calendar = options.venue.calendar();
         Expiry fromTime = null;
         if (message.isSetField(126)) {
             LocalDateTime time = message.getUtcTimeStamp(126);
-            int day = calendar.day(time.toLocalDate());
-            if (day < 1) return "ExpireTime(126) is before the first trading day, " + calendar.firstDate();
-            // On a day without trading the order is valid until after the previous day's session.
-            fromTime = new Expiry(day, calendar.isDateOfItsDay(time.toLocalDate()) ? time.toLocalTime() : null);
+            String problem = notATradingDate("ExpireTime(126)", time.toLocalDate(), calendar);
+            if (problem != null) return problem;
+            fromTime = new Expiry(calendar.day(time.toLocalDate()), time.toLocalTime());
         }
         if (!message.isSetField(432)) return fromTime;
         LocalDate date;
@@ -574,10 +574,20 @@ final class FixGateway implements Application {
         } catch (java.time.format.DateTimeParseException e) {
             return "ExpireDate(432) must be a date written YYYYMMDD";
         }
+        String problem = notATradingDate("ExpireDate(432)", date, calendar);
+        if (problem != null) return problem;
         int day = calendar.day(date);
-        if (day < 1) return "ExpireDate(432) is before the first trading day, " + calendar.firstDate();
         if (fromTime != null && fromTime.day() != day) return "ExpireDate(432) and ExpireTime(126) name different days";
         return fromTime != null ? fromTime : new Expiry(day, null);
+    }
+
+    private static String notATradingDate(String field, LocalDate date, limitforge.core.TradingCalendar calendar) {
+        if (date.isBefore(calendar.firstDate())) return field + " is before the first trading day, " + calendar.firstDate();
+        if (!calendar.isTradingDate(date)) {
+            return field + " " + date + " is a " + (calendar.holidays().contains(date) ? "holiday"
+                : date.getDayOfWeek().toString().toLowerCase()) + ", not a trading day";
+        }
+        return null;
     }
 
     private static Long wholeQuantity(String text) {
@@ -719,18 +729,36 @@ final class FixGateway implements Application {
         }
     }
 
+    /** The largest sequence gap a fault may open: enough for any test, far from overflowing. */
+    static final int MAX_GAP = 1_000_000;
+
     private record Pending(long due, SessionID sessionId, Message message, int gap) {
     }
 
     private static void skipSequenceNumbers(SessionID sessionId, int skip) {
         Session session = Session.lookupSession(sessionId);
         if (session == null) return;
+        // QuickFIX/J numbers and sends a message under the session state's sender lock (heartbeats
+        // come from its timer thread), so the skip takes the same lock to stay a whole gap.
+        quickfix.SessionState state = senderState(session);
+        if (state != null) state.lockSenderMsgSeqNum();
         try {
-            synchronized (session) {
-                session.setNextSenderMsgSeqNum(session.getStore().getNextSenderMsgSeqNum() + skip);
-            }
+            int next = session.getStore().getNextSenderMsgSeqNum();
+            session.setNextSenderMsgSeqNum((int) Math.min(Integer.MAX_VALUE, (long) next + skip));
         } catch (java.io.IOException e) {
             log.warn("cannot skip sequence numbers on {}: {}", sessionId, e.getMessage());
+        } finally {
+            if (state != null) state.unlockSenderMsgSeqNum();
+        }
+    }
+
+    private static quickfix.SessionState senderState(Session session) {
+        try {
+            java.lang.reflect.Field field = Session.class.getDeclaredField("state");
+            field.setAccessible(true);
+            return (quickfix.SessionState) field.get(session);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
         }
     }
 

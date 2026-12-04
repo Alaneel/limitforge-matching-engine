@@ -21,7 +21,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Reject | 150=8, OrdRejReason (103), Text `CODE: explanation` | Mark the order rejected; do not retry blindly | Price off tick, outside the collar, or `POST /faults {"by": "MY-ALGO", "rejectNext": 1}` |
 | Malformed order | 150=8, 103=11, OrderID `NONE` | Same as a reject: the order never existed | Send OrderQty 10.5, or MaxFloor 2.5 |
 | Self-trade prevention | 150=4, Text `SELF_TRADE` | Expect your own crossing order (or the resting one) to be cancelled | Two participants in one STP group crossing ([example](../examples/self-trade-prevention.yaml)) |
-| Good till a later date | ExpireTime (126) or ExpireDate (432) echoed; 150=C on that date | Send the date, not only the time; expect the order tomorrow | TimeInForce 6 with ExpireDate tomorrow, then `POST /steps {"nextDay": true}` |
+| Good till a later date | ExpireTime (126) or ExpireDate (432) echoed; 150=C on that date | Send the date, not only the time, and a trading date (a weekend or holiday is rejected); expect the order on the next trading day | TimeInForce 6 with ExpireDate tomorrow, then `POST /steps {"nextDay": true}` |
 | Iceberg | Only MaxFloor is visible in market data; fills arrive as the peak refreshes | Don't infer total size from the book | Send MaxFloor (111) |
 
 ## Cancel and replace

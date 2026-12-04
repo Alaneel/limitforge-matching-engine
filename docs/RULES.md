@@ -31,8 +31,9 @@ moves through it, running the closing call and auction.
 - Event times restart from the start time, and a `DayStarted` event marks the boundary. FIX
   dates (TransactTime, ExpireTime, market data MDEntryDate) move to the next trading date.
   SendingTime (52) is the FIX engine's wall-clock time.
-- **Trading calendar**: day 1 is the venue's `date` (by default the date the server starts, UTC);
-  later days skip Saturdays, Sundays and the venue's `holidays`. A Friday's next day is Monday, or
+- **Trading calendar**: day 1 is the venue's `date`, which must be a trading date (by default the
+  first trading date on or after the day the server starts, UTC: started on a Saturday, it trades
+  for Monday); later days skip Saturdays, Sundays and the venue's `holidays`. A Friday's next day is Monday, or
   Tuesday if Monday is a holiday. The venue itself only counts days; the calendar decides the
   dates FIX messages carry and which day a FIX expiry date names.
 - A closing auction in a volatility interruption closes when the interruption ends, so `nextDay`
@@ -306,7 +307,7 @@ follows those venues; J.1 is followed for the message itself.
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
-| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. A weekend or holiday date means the end of the last session before it (the order is valid through that date). Both may be sent if they name the same day; a date before the first trading day is refused by the gateway. Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
+| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
@@ -418,9 +419,13 @@ Fault injection over `POST /faults {by, …}`:
 | `ackDelayMs` | delays every message to the participant; changing the delay never reorders messages already queued |
 | `rejectNext` | the next orders are rejected with code `INJECTED` (journaled as `failNext`) |
 | `dropNext` | the next order-entry responses (any ExecutionReport except a status answer, including unsolicited ones such as fills and trade cancels; OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
-| `gapNext` | the next order-entry response goes out with a MsgSeqNum that many higher than expected, as if messages were lost. The client's FIX engine must send a ResendRequest; the venue answers with a SequenceReset-GapFill (123=Y) for the numbers never sent, then the session carries on. An engine that asks for more than the gap also gets the stored report again with PossDupFlag (43)=Y |
+| `gapNext` | the next order-entry response goes out with a MsgSeqNum that many higher than expected, as if messages were lost. The client's FIX engine must send a ResendRequest; the venue answers with a SequenceReset-GapFill (123=Y) for the numbers never sent, then the session carries on. An engine that asks for more than the gap also gets the stored report again with PossDupFlag (43)=Y. At most 1,000,000 |
 | `duplicateNext` | the next order-entry responses are each sent twice: the copy follows the original with the same body (same ExecID) and PossResend (97)=Y, as after a gateway failover. A client must recognise it by ExecID and not count a fill twice |
 | `disconnect: true` | closes the participant's FIX connection without a Logout, as a network failure would; cancel-on-disconnect applies, and the client may log on again |
+
+`dropNext`, `duplicateNext` and `gapNext` count the participant's own order-entry responses, not
+drop copies, and are used up when the response is queued: a response still delayed by
+`ackDelayMs` when the connection drops is gone with its fault.
 
 ## Determinism
 

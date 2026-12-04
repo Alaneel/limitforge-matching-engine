@@ -649,24 +649,44 @@ public class GatewayEndToEndTest {
 
         client.send(newOrder("D1", '1', 10, "99.00"));
         assertEquals(java.time.LocalDateTime.of(2027, 1, 8, 9, 31), client.next(MsgType.EXECUTION_REPORT).getUtcTimeStamp(60));
-        // Good till Saturday: valid until after Friday's session, so it ends with Friday's.
-        Message weekend = newOrder("G1", '1', 10, "98.00");
+        // An expiry on a weekend or holiday is refused, not moved to another date.
+        Message weekend = newOrder("W1", '1', 10, "98.00");
         weekend.setChar(59, '6');
         weekend.setString(432, "20270109");
         client.send(weekend);
-        assertEquals("20270108", client.next(MsgType.EXECUTION_REPORT).getString(432));
+        Message refused = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', refused.getChar(150));
+        assertEquals("ExpireDate(432) 2027-01-09 is a saturday, not a trading day", refused.getString(58));
+        Message holiday = newOrder("W2", '1', 10, "98.00");
+        holiday.setChar(59, '6');
+        holiday.setUtcTimeStamp(126, java.time.LocalDateTime.of(2027, 1, 11, 10, 0), true);
+        client.send(holiday);
+        refused = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', refused.getChar(150));
+        assertEquals("ExpireTime(126) 2027-01-11 is a holiday, not a trading day", refused.getString(58));
+        // Good till Friday 12:00; a replace may not move it to Saturday.
+        Message friday = newOrder("G1", '1', 10, "98.00");
+        friday.setChar(59, '6');
+        friday.setUtcTimeStamp(126, java.time.LocalDateTime.of(2027, 1, 8, 12, 0), true);
+        client.send(friday);
+        client.next(MsgType.EXECUTION_REPORT);
+        Message move = replace("G1", "G1R", "10", "98.00");
+        move.setChar(59, '6');
+        move.setUtcTimeStamp(126, java.time.LocalDateTime.of(2027, 1, 9, 9, 0), true);
+        client.send(move);
+        assertEquals("G1R", client.next(MsgType.ORDER_CANCEL_REJECT).getString(11));
         // Good till Tuesday 10:00, the second trading day.
         Message tuesday = newOrder("G2", '1', 10, "97.00");
         tuesday.setChar(59, '6');
         tuesday.setUtcTimeStamp(126, java.time.LocalDateTime.of(2027, 1, 12, 10, 0), true);
         client.send(tuesday);
-        client.next(MsgType.EXECUTION_REPORT);
+        assertEquals(java.time.LocalDateTime.of(2027, 1, 12, 10, 0), client.next(MsgType.EXECUTION_REPORT).getUtcTimeStamp(126));
 
         post("/steps", "{\"nextDay\": true}");
         List<String> ended = new ArrayList<>();
         ended.add(client.next(MsgType.EXECUTION_REPORT).getString(11));
         ended.add(client.next(MsgType.EXECUTION_REPORT).getString(11));
-        assertEquals(List.of("D1", "G1"), ended, "the day order and the order good till Saturday ended on Friday");
+        assertEquals(List.of("G1", "D1"), ended, "the order good till Friday noon, then the day order at the close");
         post("/clock", "{\"to\": \"10:00:00\"}");
         Message expired = client.next(MsgType.EXECUTION_REPORT);
         assertEquals("G2", expired.getString(11));
@@ -1146,6 +1166,8 @@ public class GatewayEndToEndTest {
     @Test
     void aSequenceGapIsFilledAndTheReportArrivesAgainAsAPossibleDuplicate() throws Exception {
         FixClient client = connect("GAPPY");
+        assertEquals(400, status("POST", "/faults", "{\"by\": \"GAPPY\", \"gapNext\": 2147483647}"),
+            "a gap that would overflow the sequence number is refused");
         post("/faults", "{\"by\": \"GAPPY\", \"gapNext\": 3}");
         client.send(newOrder("G1", '1', 10, "99.00"));
         List<Message> reports = new ArrayList<>();
