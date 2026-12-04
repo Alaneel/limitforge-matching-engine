@@ -26,6 +26,8 @@ venue:
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)
+    # ticks: {"0": "0.0001", "1.00": "0.01"}  # or a tick per price band, instead of tick:
+    #                        band start price → tick; the first band starts at 0, each band on its own and the lower band's tick
     lot: 1                 # quantity increment (default 1)
     currency: USD          # checked against participants' currencies, if they list any
     reference: "50.00"     # reference price for collars and auctions until the first trade

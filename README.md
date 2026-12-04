@@ -239,6 +239,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [midpoint-peg](examples/midpoint-peg.yaml) | hidden midpoint pegs: pegged between ticks, crossing at the midpoint, following the quotes, off the book with no midpoint, cancelled at a halt |
 | [short-sale-price-test](examples/short-sale-price-test.yaml) | short sale marking (Side 5/6) and the Regulation SHO price test: re-pricing above the bid, following it down, IOC and market short sales |
 | [trade-correction](examples/trade-correction.yaml) | a trade corrected to another price: average prices and stats re-priced, quantities kept; an IOC with a minimum quantity |
+| [tick-table](examples/tick-table.yaml) | tick sizes by price band (0.0001 below 1.00, 0.01 from 1.00): refused off-band prices, the short sale floor and a midpoint across the band edge |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
 ## Market model
@@ -252,6 +253,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
   price: maximum executable volume, then minimum surplus, then the surplus side, then the reference
   price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in
   that document.
+- One tick per instrument, or a tick table by price band (as in US Rule 612: 0.0001 below 1.00,
+  0.01 from 1.00); auctions, flows and the short sale price test step along the same grid.
 - Indicative price, paired quantity and imbalance published during every call phase.
 - Optional volatility interruptions (T7 Xetra §9): an execution outside the dynamic or static price
   range starts a call phase and an auction instead; auctions priced out of range are extended.

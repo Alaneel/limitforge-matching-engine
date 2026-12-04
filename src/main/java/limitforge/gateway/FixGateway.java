@@ -406,7 +406,7 @@ final class FixGateway implements Application {
             if (instrument.currency() != null) entry.setString(15, instrument.currency());
             entry.setString(561, Long.toString(instrument.lotSize()));
             entry.setString(562, Long.toString(instrument.lotSize()));
-            entry.setString(58, "tick " + instrument.tickSize().toPlainString());
+            entry.setString(58, "tick " + instrument.tickText());
             list.addGroup(entry);
         }
         deliver(participant, sessionId, list);

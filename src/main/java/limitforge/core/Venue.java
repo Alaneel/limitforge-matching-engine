@@ -466,7 +466,7 @@ public final class Venue {
         if (stop == null || stop.signum() <= 0) return "Stop orders need a positive stop price";
         if (!state.instrument.isOnTick(stop)) {
             return "Stop price " + stop.toPlainString() + " is not a multiple of the tick size "
-                + state.instrument.tickSize().toPlainString();
+                + state.instrument.tickTextAt(stop);
         }
         return null;
     }
@@ -971,7 +971,8 @@ public final class Venue {
         InstrumentState state = states.get(trade.symbol);
         if (price == null || price.signum() <= 0 || !state.instrument.isOnTick(price)) {
             throw new IllegalArgumentException("Corrected price " + (price == null ? null : price.toPlainString())
-                + " must be positive and a multiple of the tick " + state.instrument.tickSize().toPlainString());
+                + " must be positive and a multiple of the tick "
+                + (price == null ? state.instrument.tickText() : state.instrument.tickTextAt(price)));
         }
         price = state.instrument.normalise(price);
         if (price.compareTo(trade.price) == 0) throw new IllegalArgumentException("Trade " + tradeId + " is already at " + price.toPlainString());
@@ -1248,7 +1249,7 @@ public final class Venue {
     private boolean auction(InstrumentState state, AuctionType type) {
         if (state.instrument.hasPriceRanges()) {
             AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
-                state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.tickSize());
+                state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.grid());
             BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
             Breach breach = breach(state, price, state.referencePrice);
             if (breach != null) {
@@ -1277,7 +1278,7 @@ public final class Venue {
      */
     private void endInterruption(InstrumentState state) {
         AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
-            state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.tickSize());
+            state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.grid());
         BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
         Breach breach = breach(state, price, null);
         if (breach != null) {
@@ -1308,7 +1309,7 @@ public final class Venue {
         List<Order> buys = state.book.allOrders(Side.BUY);
         List<Order> sells = state.book.allOrders(Side.SELL);
         AuctionClearing.Result result = AuctionClearing.determine(interests(buys), interests(sells),
-            state.referencePrice, state.instrument.tickSize());
+            state.referencePrice, state.instrument.grid());
         BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
         Event.AuctionCompleted completed = new Event.AuctionCompleted(seq(), now, state.instrument.symbol(), type, price,
             result.volume(), result.surplus(), result.surplusSide(), state.referencePrice, result.rule(),
@@ -1449,9 +1450,7 @@ public final class Venue {
         BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.bestPrice(Side.BUY)
             : state.phase.isCall() ? state.lastContinuousBid : null;
         if (bid == null) return null;
-        BigDecimal tick = state.instrument.tickSize();
-        BigDecimal ticks = bid.divide(tick, 0, RoundingMode.FLOOR).add(BigDecimal.ONE);
-        return state.instrument.normalise(ticks.multiply(tick));
+        return state.instrument.tickAbove(bid);
     }
 
     /** The operator starts the short sale price test, as the listing market would: today and the next trading day. */
@@ -1519,8 +1518,13 @@ public final class Venue {
         if (bid == null || ask == null || bid.compareTo(ask) >= 0) return null;
         BigDecimal mid = bid.add(ask).divide(BigDecimal.valueOf(2));
         Instrument instrument = state.instrument;
-        mid = instrument.isOnTick(mid) ? instrument.normalise(mid)
-            : mid.setScale(instrument.priceScale() + 1, RoundingMode.UNNECESSARY);
+        if (instrument.isOnTick(mid)) {
+            mid = instrument.normalise(mid);
+        } else {
+            // One decimal more than the tick at the midpoint, the same as for a single tick.
+            int scale = Math.max(instrument.floorToTick(mid).scale() + 1, mid.stripTrailingZeros().scale());
+            mid = mid.setScale(scale, RoundingMode.UNNECESSARY);
+        }
         if (limit == null) return mid;
         return side == Side.BUY ? limit.min(mid) : limit.max(mid);
     }
@@ -1804,7 +1808,7 @@ public final class Venue {
 
     private void publishIndication(InstrumentState state) {
         AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
-            state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.tickSize());
+            state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.grid());
         AuctionType type = switch (state.phase) {
             case OPENING_CALL -> AuctionType.OPENING;
             case CLOSING_CALL -> AuctionType.CLOSING;
@@ -1853,7 +1857,6 @@ public final class Venue {
         Flow spec = flow.spec;
         InstrumentState state = states.get(spec.symbol());
         Instrument instrument = state.instrument;
-        BigDecimal tick = instrument.tickSize();
         java.util.Random random = flow.random;
         // Draw every random number on every tick, whatever the phase, so one tick's outcome never
         // shifts the sequence for the next.
@@ -1866,26 +1869,25 @@ public final class Venue {
         // Flows stop at the scheduled close, even while an interruption extends an instrument's closing auction.
         if (schedulePhase == Phase.CLOSED || state.phase == Phase.CLOSED) return;
 
-        BigDecimal moved = flow.mid.add(tick.multiply(BigDecimal.valueOf(step)));
-        BigDecimal floor = tick.multiply(BigDecimal.valueOf(spec.spreadTicks() + spec.levels()));
+        BigDecimal moved = instrument.step(flow.mid, step);
+        BigDecimal floor = instrument.step(BigDecimal.ZERO, spec.spreadTicks() + spec.levels());
         boolean up = moved.compareTo(flow.mid) > 0;
         flow.mid = moved.compareTo(floor) < 0 ? floor : moved;
 
-        BigDecimal bidTop = flow.mid.subtract(tick.multiply(BigDecimal.valueOf(spec.spreadTicks() / 2)));
-        BigDecimal askTop = bidTop.add(tick.multiply(BigDecimal.valueOf(spec.spreadTicks())));
+        BigDecimal bidTop = instrument.step(flow.mid, -(spec.spreadTicks() / 2));
+        BigDecimal askTop = instrument.step(bidTop, spec.spreadTicks());
         // Re-quote the side the mid moves towards last: asks first when it rises, bids first when it
         // falls. The new quotes on the other side are then out of the way, so the maker never trades
         // with itself however far the mid jumps.
         for (Side side : up ? List.of(Side.SELL, Side.BUY) : List.of(Side.BUY, Side.SELL)) {
             for (int i = 0; i < spec.levels(); i++) {
-                BigDecimal offset = tick.multiply(BigDecimal.valueOf(i));
-                if (side == Side.BUY) quote(flow, state, 2 * i, Side.BUY, lots[2 * i], bidTop.subtract(offset));
-                else quote(flow, state, 2 * i + 1, Side.SELL, lots[2 * i + 1], askTop.add(offset));
+                if (side == Side.BUY) quote(flow, state, 2 * i, Side.BUY, lots[2 * i], instrument.step(bidTop, -i));
+                else quote(flow, state, 2 * i + 1, Side.SELL, lots[2 * i + 1], instrument.step(askTop, i));
             }
         }
         if (takes && state.phase == Phase.CONTINUOUS) {
-            BigDecimal reach = tick.multiply(BigDecimal.valueOf(spec.levels() - 1));
-            BigDecimal price = takerSide == Side.BUY ? askTop.add(reach) : bidTop.subtract(reach);
+            int reach = spec.levels() - 1;
+            BigDecimal price = takerSide == Side.BUY ? instrument.step(askTop, reach) : instrument.step(bidTop, -reach);
             flowOrder(flow, state, spec.taker(), takerSide, TimeInForce.IOC, takerLots, price);
         }
     }
@@ -1952,7 +1954,7 @@ public final class Venue {
         return switch (code) {
             case INVALID_PRICE -> "Limit orders need a positive price";
             case INVALID_TICK -> "Price " + price.toPlainString() + " is not a multiple of the tick size "
-                + state.instrument.tickSize().toPlainString();
+                + state.instrument.tickTextAt(price);
             case PRICE_OUTSIDE_COLLAR -> "Price " + price.toPlainString() + " is more than "
                 + state.instrument.collarPercent().toPlainString() + "% from the reference price "
                 + state.referencePrice.toPlainString();

@@ -153,6 +153,20 @@ class AuctionClearingTest {
         return List.of(orders);
     }
 
+    @Test
+    void withATickTableTheCandidatesFollowEachBandsTick() {
+        Instrument table = Instrument.of("XYZ", "0.01", 1)
+            .withTickTable(java.util.Map.of(new BigDecimal("0"), new BigDecimal("0.0001"), new BigDecimal("1"), new BigDecimal("0.01")));
+        List<String> orders = book("B 100@1.01", "S 100@0.9998");
+        var result = AuctionClearing.determine(interests(List.of("B 100@1.01")), interests(List.of("S 100@0.9998")),
+            new BigDecimal("1.004"), table.grid());
+        // The gap between the limits runs from one 0.0001 tick above 0.9998 to one 0.01 tick below 1.01.
+        List<String> labels = result.candidates().stream().map(AuctionCandidate::label).toList();
+        assertEquals(List.of("…–0.9997", "0.9998", "0.9999–1.00", "1.01", "1.02–…"), labels, orders.toString());
+        // No surplus anywhere: the reference decides, rounded to the 0.01 tick at its price.
+        assertPrice("1.00", AuctionRule.REFERENCE_PRICE, result);
+    }
+
     /** "B 200@202" or "S 500@MKT". */
     private static List<AuctionClearing.Interest> interests(List<String> orders) {
         List<AuctionClearing.Interest> out = new ArrayList<>();

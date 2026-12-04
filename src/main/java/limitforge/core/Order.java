@@ -146,7 +146,7 @@ final class Order {
     OrderView view(int priceScale, long queueAhead) {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
-            isIceberg() ? displayQty : null, expireAt, stopPrice == null ? null : stopPrice.setScale(Math.max(priceScale, 0)),
+            isIceberg() ? displayQty : null, expireAt, stopPrice,
             type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay,
             minQty == 0 ? null : minQty, postOnly, shortSale, pegLimit);
     }

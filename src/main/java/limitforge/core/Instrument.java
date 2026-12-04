@@ -1,8 +1,12 @@
 package limitforge.core;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
+import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * A tradable instrument.
@@ -19,6 +23,11 @@ import java.util.Objects;
  *                       the corridor an interruption's own price must lie in, or the interruption
  *                       is extended until resumed by hand. {@code null} disables it.
  * @param interruption   length of a volatility interruption's call phase; defaults to two minutes.
+ * @param tickTable      price-dependent tick sizes, or null for one tick at every price: each entry
+ *                       is the lowest price of a band (the first is 0) and its tick, as in US Rule
+ *                       612 (0.0001 below 1.00, 0.01 from 1.00) or the EU tick size regime. Each
+ *                       band starts on its own tick and on the band below's, so the grid has no
+ *                       gaps; {@code tickSize} is then the first band's tick.
  */
 public record Instrument(
     String symbol,
@@ -29,11 +38,20 @@ public record Instrument(
     BigDecimal collarPercent,
     BigDecimal dynamicRangePercent,
     BigDecimal staticRangePercent,
-    Duration interruption
+    Duration interruption,
+    NavigableMap<BigDecimal, BigDecimal> tickTable
 ) {
     public Instrument {
         Objects.requireNonNull(symbol, "symbol");
         if (symbol.isBlank()) throw new IllegalArgumentException("symbol must not be blank");
+        if (tickTable != null) {
+            tickTable = checkedTable(symbol, tickTable);
+            BigDecimal first = tickTable.firstEntry().getValue();
+            if (tickSize != null && tickSize.compareTo(first) != 0) {
+                throw new IllegalArgumentException(symbol + ": give either a tick or a tick table, not both");
+            }
+            tickSize = first;
+        }
         tickSize = tickSize == null ? new BigDecimal("0.01") : tickSize;
         if (tickSize.signum() <= 0) throw new IllegalArgumentException(symbol + ": tickSize must be positive");
         if (lotSize <= 0) throw new IllegalArgumentException(symbol + ": lotSize must be positive");
@@ -45,11 +63,12 @@ public record Instrument(
             if (referencePrice.signum() <= 0) {
                 throw new IllegalArgumentException(symbol + ": referencePrice must be positive");
             }
-            if (!isOnTick(referencePrice, tickSize)) {
+            BigDecimal tick = tickAt(tickTable, tickSize, referencePrice);
+            if (!isOnTick(referencePrice, tick)) {
                 throw new IllegalArgumentException(symbol + ": referencePrice " + referencePrice.toPlainString()
-                    + " is not a multiple of tickSize " + tickSize.toPlainString());
+                    + " is not a multiple of the tick " + tick.toPlainString() + " at that price");
             }
-            referencePrice = referencePrice.setScale(scaleOf(tickSize));
+            referencePrice = referencePrice.setScale(scaleOf(tick));
         }
         if (collarPercent != null && collarPercent.signum() <= 0) {
             throw new IllegalArgumentException(symbol + ": collarPercent must be positive");
@@ -68,7 +87,42 @@ public record Instrument(
 
     public Instrument(String symbol, BigDecimal tickSize, long lotSize, String currency, BigDecimal referencePrice,
                       BigDecimal collarPercent) {
-        this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, null, null, null);
+        this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, null, null, null, null);
+    }
+
+    public Instrument(String symbol, BigDecimal tickSize, long lotSize, String currency, BigDecimal referencePrice,
+                      BigDecimal collarPercent, BigDecimal dynamicRangePercent, BigDecimal staticRangePercent,
+                      Duration interruption) {
+        this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, dynamicRangePercent, staticRangePercent,
+            interruption, null);
+    }
+
+    private static NavigableMap<BigDecimal, BigDecimal> checkedTable(String symbol, Map<BigDecimal, BigDecimal> table) {
+        TreeMap<BigDecimal, BigDecimal> sorted = new TreeMap<>();
+        for (Map.Entry<BigDecimal, BigDecimal> band : table.entrySet()) {
+            BigDecimal from = band.getKey();
+            BigDecimal tick = band.getValue();
+            if (from == null || tick == null || from.signum() < 0 || tick.signum() <= 0) {
+                throw new IllegalArgumentException(symbol + ": each tick band needs a price from 0 up and a positive tick");
+            }
+            if (sorted.put(from.stripTrailingZeros(), tick) != null) {
+                throw new IllegalArgumentException(symbol + ": two tick bands start at " + from.toPlainString());
+            }
+        }
+        if (sorted.isEmpty() || sorted.firstKey().signum() != 0) {
+            throw new IllegalArgumentException(symbol + ": the first tick band must start at 0");
+        }
+        BigDecimal below = null;
+        for (Map.Entry<BigDecimal, BigDecimal> band : sorted.entrySet()) {
+            BigDecimal from = band.getKey();
+            if (from.signum() > 0 && (!isOnTick(from, band.getValue()) || !isOnTick(from, below))) {
+                throw new IllegalArgumentException(symbol + ": the tick band from " + from.toPlainString()
+                    + " must start on its own tick " + band.getValue().toPlainString() + " and on the band below's "
+                    + below.toPlainString());
+            }
+            below = band.getValue();
+        }
+        return java.util.Collections.unmodifiableNavigableMap(sorted);
     }
 
     public static final Duration DEFAULT_INTERRUPTION = Duration.ofMinutes(2);
@@ -87,38 +141,135 @@ public record Instrument(
     }
 
     public Instrument withReferencePrice(String price) {
-        return new Instrument(symbol, tickSize, lotSize, currency, new BigDecimal(price), collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption);
+        return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, new BigDecimal(price), collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption, tickTable);
     }
 
     public Instrument withCollarPercent(String percent) {
-        return new Instrument(symbol, tickSize, lotSize, currency, referencePrice, new BigDecimal(percent),
-            dynamicRangePercent, staticRangePercent, interruption);
+        return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, new BigDecimal(percent),
+            dynamicRangePercent, staticRangePercent, interruption, tickTable);
     }
 
     public Instrument withCurrency(String newCurrency) {
-        return new Instrument(symbol, tickSize, lotSize, newCurrency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption);
+        return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, newCurrency, referencePrice, collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption, tickTable);
     }
 
     /** Volatility interruptions: dynamic and static price ranges in percent (either may be null) and call length. */
     public Instrument withPriceRanges(String dynamicPercent, String staticPercent, Duration length) {
-        return new Instrument(symbol, tickSize, lotSize, currency, referencePrice, collarPercent,
+        return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
             dynamicPercent == null ? null : new BigDecimal(dynamicPercent),
-            staticPercent == null ? null : new BigDecimal(staticPercent), length);
+            staticPercent == null ? null : new BigDecimal(staticPercent), length, tickTable);
     }
 
+    /** Price-dependent ticks: band start price → tick, the first band starting at 0. */
+    public Instrument withTickTable(Map<BigDecimal, BigDecimal> table) {
+        return new Instrument(symbol, null, lotSize, currency, referencePrice, collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption, new TreeMap<>(table));
+    }
+
+    /** The most decimals any tick of the instrument has. */
     public int priceScale() {
-        return scaleOf(tickSize);
+        if (tickTable == null) return scaleOf(tickSize);
+        int scale = 0;
+        for (BigDecimal tick : tickTable.values()) scale = Math.max(scale, scaleOf(tick));
+        return scale;
+    }
+
+    /** The tick at a price: the one of the band the price is in. */
+    public BigDecimal tickAt(BigDecimal price) {
+        return tickAt(tickTable, tickSize, price);
+    }
+
+    private static BigDecimal tickAt(NavigableMap<BigDecimal, BigDecimal> table, BigDecimal tick, BigDecimal price) {
+        if (table == null || price.signum() < 0) return tick;
+        return table.floorEntry(price).getValue();
     }
 
     public boolean isOnTick(BigDecimal price) {
-        return isOnTick(price, tickSize);
+        return isOnTick(price, tickAt(price));
     }
 
-    /** Normalises a price that is already known to be on the tick grid. */
+    /** Normalises a price that is already known to be on the tick grid, to its band's decimals. */
     public BigDecimal normalise(BigDecimal price) {
-        return price.setScale(priceScale());
+        return price.setScale(scaleOf(tickAt(price)));
+    }
+
+    /** The highest price on the tick grid at or below {@code price}. */
+    public BigDecimal floorToTick(BigDecimal price) {
+        BigDecimal tick = tickAt(price);
+        return normalise(price.divide(tick, 0, RoundingMode.FLOOR).multiply(tick));
+    }
+
+    /** The lowest price on the tick grid at or above {@code price}. */
+    public BigDecimal ceilToTick(BigDecimal price) {
+        BigDecimal tick = tickAt(price);
+        // Bands start on the tick of the band below, so this never passes the next band's start.
+        return normalise(price.divide(tick, 0, RoundingMode.CEILING).multiply(tick));
+    }
+
+    /** The nearest price on the tick grid, halfway rounding up. */
+    public BigDecimal roundToTick(BigDecimal price) {
+        BigDecimal floor = floorToTick(price);
+        BigDecimal ceil = ceilToTick(price);
+        return price.subtract(floor).compareTo(ceil.subtract(price)) < 0 ? floor : ceil;
+    }
+
+    /** The next price on the tick grid above {@code price}. */
+    public BigDecimal tickAbove(BigDecimal price) {
+        BigDecimal ceil = ceilToTick(price);
+        return ceil.compareTo(price) > 0 ? ceil : normalise(price.add(tickAt(price)));
+    }
+
+    /** The next price on the tick grid below {@code price} (zero or less below the first tick). */
+    public BigDecimal tickBelow(BigDecimal price) {
+        BigDecimal floor = floorToTick(price);
+        if (floor.compareTo(price) < 0) return floor;
+        // On a band's first price the step down is the band below's tick.
+        Map.Entry<BigDecimal, BigDecimal> lower = tickTable == null ? null : tickTable.lowerEntry(price);
+        BigDecimal tick = lower != null && tickTable.floorKey(price).compareTo(price) == 0 ? lower.getValue() : tickAt(price);
+        BigDecimal below = price.subtract(tick);
+        return below.signum() > 0 ? normalise(below) : below;
+    }
+
+    /** {@code ticks} steps along the tick grid from {@code price}: up if positive, down if negative. */
+    public BigDecimal step(BigDecimal price, long ticks) {
+        BigDecimal at = price;
+        for (long i = 0; i < Math.abs(ticks); i++) at = ticks > 0 ? tickAbove(at) : tickBelow(at);
+        return at;
+    }
+
+    /** The instrument's tick grid, for auction price determination. */
+    public AuctionClearing.Grid grid() {
+        return new AuctionClearing.Grid() {
+            public BigDecimal above(BigDecimal price) {
+                return tickAbove(price);
+            }
+
+            public BigDecimal below(BigDecimal price) {
+                return tickBelow(price);
+            }
+
+            public BigDecimal nearest(BigDecimal price) {
+                return roundToTick(price);
+            }
+        };
+    }
+
+    /** "0.01", or for a tick table "0.0001 from 0, 0.01 from 1" (band start and tick). */
+    public String tickText() {
+        if (tickTable == null) return tickSize.toPlainString();
+        StringBuilder text = new StringBuilder();
+        for (Map.Entry<BigDecimal, BigDecimal> band : tickTable.entrySet()) {
+            if (text.length() > 0) text.append(", ");
+            text.append(band.getValue().toPlainString()).append(" from ").append(band.getKey().toPlainString());
+        }
+        return text.toString();
+    }
+
+    /** The tick at a price, for messages: "0.01", or "0.01 at 1.50" when ticks depend on the price. */
+    public String tickTextAt(BigDecimal price) {
+        return tickTable == null ? tickSize.toPlainString() : tickAt(price).toPlainString() + " at " + price.toPlainString();
     }
 
     private static boolean isOnTick(BigDecimal price, BigDecimal tick) {
