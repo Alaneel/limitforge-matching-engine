@@ -993,6 +993,57 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aBustedTradeIsWithdrawnFromIncrementalMarketData() throws Exception {
+        FixClient snapshots = connect("SNAP");
+        snapshots.send(marketDataRequest("F", '1', 0, "2B"));
+        snapshots.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        List<FixClient> incremental = new ArrayList<>();
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("INC-" + version, live.fixPort(), version);
+            clients.add(client);
+            // TradeVolume (B) is FIX 4.3+.
+            Message request = marketDataRequest("I", '1', 0, version.equals("FIX.4.4") ? "2B" : "2");
+            request.setInt(265, 1);
+            client.send(request);
+            client.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+            incremental.add(client);
+        }
+
+        post("/steps", """
+            [{"sell": {"id": "S", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.00"}},
+             {"buy": {"id": "B", "by": "FUND", "symbol": "DEMO", "qty": 10, "price": "100.00"}}]""");
+        snapshots.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        List<String> tradeIds = new ArrayList<>();
+        for (FixClient client : incremental) {
+            Message traded = client.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+            Group trade = null;
+            for (int i = 1; i <= traded.getGroupCount(268); i++) {
+                if (traded.getGroup(i, 268).getChar(269) == '2') trade = traded.getGroup(i, 268);
+            }
+            assertNotNull(trade, traded.toString());
+            assertEquals('0', trade.getChar(279));
+            tradeIds.add(trade.getString(278));
+        }
+        assertEquals(List.of("T1", "T1"), tradeIds, "the trade's id is its MDEntryID");
+
+        post("/steps", "{\"bust\": 1}");
+        // Full refresh: the corrected volume only (no volume entry once nothing has traded).
+        Message corrected = snapshots.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        assertEquals(0, corrected.getInt(268), corrected.toString());
+        for (FixClient client : incremental) {
+            Message busted = client.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+            Map<Character, Group> byType = new java.util.HashMap<>();
+            for (int i = 1; i <= busted.getGroupCount(268); i++) byType.put(busted.getGroup(i, 268).getChar(269), busted.getGroup(i, 268));
+            Group withdrawn = byType.get('2');
+            assertNotNull(withdrawn, busted.toString());
+            assertEquals('2', withdrawn.getChar(279), "deleted");
+            assertEquals("T1", withdrawn.getString(278));
+            assertEquals('0', withdrawn.getChar(285), "DeleteReason: cancellation / trade bust");
+            if (client == incremental.get(0)) assertEquals('2', byType.get('B').getChar(279), "the volume entry goes too");
+        }
+    }
+
+    @Test
     void aMassStatusRequestReportsEveryWorkingOrder() throws Exception {
         FixClient client = connect("RECON");
         client.send(newOrder("A", '1', 10, "99.00"));

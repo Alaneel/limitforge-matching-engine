@@ -278,8 +278,10 @@ or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line, in Seconda
   rewind anything else: auction and opening prices, price range references and stops that the
   trade triggered all stay.
 - Events: `TradeBusted` (public) and `FillBusted` (one per side, for the order's owner).
-- Market data: the statistics entries (high, low, VWAP, volume) change; the trade entry that was
-  already published is not withdrawn.
+- Market data: the statistics entries (high, low, VWAP, volume) change. Incremental subscribers
+  also get the trade entry deleted (MDUpdateAction 2) by its MDEntryID, with DeleteReason (285) 0;
+  a full refresh has no way to withdraw a trade, so full-refresh subscribers see only the
+  corrected statistics.
 
 FIX 4.4 Vol. 4 App. D J.1 (trade cancels) restores LeavesQty in its examples, which puts the
 quantity back on the book. Real venues do not do that. Xetra mistrades, CME trade busts and
@@ -390,7 +392,7 @@ refresh (W). Updates are full refreshes too, or incremental refreshes (X) with M
 one per command that changed the instrument, and only if what the subscriber asked for changed.
 Incremental entries carry MDUpdateAction (279: 0 new, 1 change, 2 delete) and Symbol; book levels
 are identified by side and price (no MDEntryPositionNo), every other entry by its type, and trades
-are always new entries. A level that moves out of the requested depth is deleted, one that moves
+are new entries whose MDEntryID (278) is the trade id (`T<n>`, as in SecondaryExecID). A level that moves out of the requested depth is deleted, one that moves
 in is new. After a venue reset, subscribers get a full refresh again.
 Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
 snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)
