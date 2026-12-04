@@ -37,4 +37,28 @@ class TestVenueTest {
             assertTrue(venue.journal().contains("id: \"ORD-1\""));
         }
     }
+
+    @Test
+    void aLiveSessionWithBackgroundFlowReplaysExactly() {
+        limitforge.core.VenueConfig config = limitforge.core.VenueConfig.builder()
+            .startTime(java.time.LocalTime.of(9, 29))
+            .instrument(new limitforge.core.Instrument("XYZ", new java.math.BigDecimal("0.01"), 10, "USD",
+                new java.math.BigDecimal("50.00"), new java.math.BigDecimal("5")))
+            .flow(limitforge.core.Flow.of("XYZ", 11))
+            .build();
+        try (TestVenue venue = TestVenue.start(config)) {
+            venue.advanceTo("09:31:02.250");
+            venue.step("buy: {id: B1, by: ME, symbol: XYZ, qty: 50, price: '50.02'}");
+            venue.advanceTo("09:33:00");
+            venue.step("cancel: {id: B1, by: ME}");
+            venue.advanceTo("09:36:41");
+            java.util.List<String> live = venue.query(v -> v.events().stream()
+                .map(e -> limitforge.scenario.Json.write(limitforge.scenario.Json.event(e))).toList());
+            var replay = limitforge.scenario.ScenarioRunner.run(limitforge.scenario.ScenarioParser.parse(venue.journal(), null));
+            java.util.List<String> replayed = replay.venue().events().stream()
+                .map(e -> limitforge.scenario.Json.write(limitforge.scenario.Json.event(e))).toList();
+            assertEquals(live, replayed);
+            assertTrue(live.size() > 200, "the flow produced a moving market: " + live.size() + " events");
+        }
+    }
 }

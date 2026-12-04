@@ -17,8 +17,7 @@ class RealtimeClockTest {
     void virtualTimeFollowsTheWallClockAtTheConfiguredSpeed() throws Exception {
         VenueConfig demo = ServerOptions.demoVenue();
         ServerOptions options = new ServerOptions();
-        options.venue = new VenueConfig(demo.schedule(), LocalTime.of(9, 29, 55), demo.defaultStpMode(), demo.autoRegister(),
-            demo.instruments(), demo.participants());
+        options.venue = demo.withStartTime(LocalTime.of(9, 29, 55));
         options.fixPort = 0;
         options.httpPort = 0;
         options.realtime = true;

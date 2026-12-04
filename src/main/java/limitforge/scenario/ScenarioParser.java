@@ -51,7 +51,7 @@ public final class ScenarioParser {
             throw new ScenarioException(where(source) + "cannot read: " + e.getMessage(), e);
         }
         if (root == null || !root.isObject()) throw new ScenarioException(where(source) + "expected a mapping at the top level");
-        checkKeys(root, "scenario", Set.of("name", "description", "venue", "instruments", "participants", "steps"));
+        checkKeys(root, "scenario", Set.of("name", "description", "venue", "instruments", "participants", "flows", "steps"));
         try {
             String name = root.path("name").asText(source == null ? "scenario" : source.getFileName().toString());
             String description = root.path("description").asText(null);
@@ -142,6 +142,36 @@ public final class ScenarioParser {
                 currencies,
                 node.path("maxOrderQty").asLong(0),
                 positions));
+        }
+        JsonNode flows = root.path("flows");
+        if (!flows.isMissingNode() && !flows.isNull() && !flows.isArray()) {
+            throw new ScenarioException("flows: expected a list, e.g. - {symbol: XYZ, seed: 1}");
+        }
+        for (int i = 0; i < flows.size(); i++) {
+            JsonNode node = flows.get(i);
+            String path = "flows[" + i + "]";
+            checkKeys(node, path, Set.of("symbol", "every", "seed", "mid", "levels", "spread", "volatility", "lots",
+                "takers", "maker", "taker"));
+            JsonNode lots = node.path("lots");
+            long minLots = lots.isArray() ? lots.path(0).asLong(1) : lots.asLong(1);
+            long maxLots = lots.isArray() ? lots.path(1).asLong(minLots) : lots.isMissingNode() ? 10 : minLots;
+            try {
+                builder.flow(new limitforge.core.Flow(
+                    required(node, "symbol", path).asText(),
+                    duration(node.path("every"), path + ".every"),
+                    node.path("seed").asLong(1),
+                    decimal(node.path("mid"), path + ".mid"),
+                    node.path("levels").asInt(3),
+                    node.path("spread").asInt(2),
+                    node.path("volatility").asInt(1),
+                    (int) minLots,
+                    (int) maxLots,
+                    node.path("takers").asDouble(0.3),
+                    node.path("maker").asText(null),
+                    node.path("taker").asText(null)));
+            } catch (IllegalArgumentException e) {
+                throw new ScenarioException(path + ": " + e.getMessage(), e);
+            }
         }
         try {
             return builder.build();
@@ -296,6 +326,22 @@ public final class ScenarioParser {
         } catch (DateTimeParseException e) {
             throw new ScenarioException(path + ": '" + node.asText() + "' is not a time like \"09:30:00\"", e);
         }
+    }
+
+    /** "00:00:05", "5s", "500ms", "2m" or a number of seconds. */
+    static java.time.Duration duration(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (node.isNumber()) return java.time.Duration.ofMillis(Math.round(node.asDouble() * 1000));
+        String text = node.asText().trim();
+        try {
+            if (text.contains(":")) return java.time.Duration.ofNanos(LocalTime.parse(text).toNanoOfDay());
+            if (text.endsWith("ms")) return java.time.Duration.ofMillis(Long.parseLong(text.substring(0, text.length() - 2)));
+            if (text.endsWith("s")) return java.time.Duration.ofMillis(Math.round(Double.parseDouble(text.substring(0, text.length() - 1)) * 1000));
+            if (text.endsWith("m")) return java.time.Duration.ofMinutes(Long.parseLong(text.substring(0, text.length() - 1)));
+        } catch (NumberFormatException | DateTimeParseException e) {
+            // fall through
+        }
+        throw new ScenarioException(path + ": '" + text + "' is not a duration like \"5s\", \"500ms\" or \"00:00:05\"");
     }
 
     static BigDecimal decimal(JsonNode node, String path) {

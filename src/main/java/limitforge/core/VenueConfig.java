@@ -20,14 +20,21 @@ public record VenueConfig(
     StpMode defaultStpMode,
     boolean autoRegister,
     List<Instrument> instruments,
-    List<Participant> participants
+    List<Participant> participants,
+    List<Flow> flows
 ) {
+    public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
+                       List<Instrument> instruments, List<Participant> participants) {
+        this(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, List.of());
+    }
+
     public VenueConfig {
         schedule = schedule == null ? Schedule.DEFAULT : schedule;
         startTime = startTime == null ? LocalTime.of(8, 0) : startTime;
         defaultStpMode = defaultStpMode == null ? StpMode.NONE : defaultStpMode;
         instruments = List.copyOf(Objects.requireNonNull(instruments, "instruments"));
         participants = participants == null ? List.of() : List.copyOf(participants);
+        flows = flows == null ? List.of() : List.copyOf(flows);
         if (instruments.isEmpty()) throw new IllegalArgumentException("at least one instrument is required");
         Map<String, Instrument> seen = new LinkedHashMap<>();
         for (Instrument instrument : instruments) {
@@ -35,12 +42,19 @@ public record VenueConfig(
                 throw new IllegalArgumentException("duplicate instrument " + instrument.symbol());
             }
         }
+        for (Flow flow : flows) {
+            if (!seen.containsKey(flow.symbol())) throw new IllegalArgumentException("flow for unknown instrument " + flow.symbol());
+        }
         Map<String, Participant> people = new LinkedHashMap<>();
         for (Participant participant : participants) {
             if (people.put(participant.id(), participant) != null) {
                 throw new IllegalArgumentException("duplicate participant " + participant.id());
             }
         }
+    }
+
+    public VenueConfig withStartTime(LocalTime time) {
+        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows);
     }
 
     public static Builder builder() {
@@ -54,6 +68,7 @@ public record VenueConfig(
         private boolean autoRegister = true;
         private final List<Instrument> instruments = new ArrayList<>();
         private final List<Participant> participants = new ArrayList<>();
+        private final List<Flow> flows = new ArrayList<>();
 
         public Builder schedule(Schedule value) { this.schedule = value; return this; }
         public Builder startTime(LocalTime value) { this.startTime = value; return this; }
@@ -61,9 +76,10 @@ public record VenueConfig(
         public Builder autoRegister(boolean value) { this.autoRegister = value; return this; }
         public Builder instrument(Instrument value) { this.instruments.add(value); return this; }
         public Builder participant(Participant value) { this.participants.add(value); return this; }
+        public Builder flow(Flow value) { this.flows.add(value); return this; }
 
         public VenueConfig build() {
-            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants);
+            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows);
         }
     }
 }

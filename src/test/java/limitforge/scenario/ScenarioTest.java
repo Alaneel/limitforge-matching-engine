@@ -200,6 +200,71 @@ class ScenarioTest {
         assertTrue(ScenarioRunner.run(ScenarioParser.parse(venue.formatted("CANCEL_TAKER", "[]"), null)).passed());
     }
 
+    private static final String FLOW = """
+        name: flow
+        venue: {start: "09:29:00", open: "09:30:00", closingCall: "09:40:00", close: "09:42:00"}
+        instruments: [{symbol: XYZ, tick: "0.01", lot: 10, reference: "50.00", collarPercent: 5}]
+        flows: [{symbol: XYZ, seed: %d, every: 10s}]
+        steps:
+        %s
+        """;
+
+    private static List<String> flowEvents(long seed, String steps) {
+        Scenario scenario = ScenarioParser.parse(FLOW.formatted(seed, steps), null);
+        return ScenarioRunner.run(scenario).venue().events().stream().map(ScenarioTest::text).toList();
+    }
+
+    @Test
+    void backgroundFlowIsReproducibleAndSeeded() {
+        String steps = """
+              - at: "09:31:00"
+              - buy: {id: B1, by: ME, qty: 100, price: "50.05"}
+              - at: "09:45:00"
+            """;
+        List<String> first = flowEvents(7, steps);
+        assertEquals(first, flowEvents(7, steps), "same seed, same events");
+        assertFalse(first.equals(flowEvents(8, steps)), "another seed, another market");
+        assertTrue(first.stream().anyMatch(e -> e.contains("\"type\":\"Trade\"") && e.contains("FLOW-TK-XYZ")));
+        assertTrue(first.stream().anyMatch(e -> e.contains("\"type\":\"Trade\"") && e.contains("\"buyer\":\"ME\"")),
+            "the test's own order trades with the flow");
+        String last = first.get(first.size() - 1);
+        assertTrue(last.contains("\"time\":\"09:42:00\""), "no flow after the close: " + last);
+    }
+
+    @Test
+    void howTheClockIsAdvancedDoesNotChangeTheFlow() {
+        List<String> oneJump = flowEvents(3, """
+              - at: "09:38:00"
+            """);
+        List<String> manySteps = flowEvents(3, """
+              - at: "09:29:59"
+              - at: "09:30:00"
+              - at: "09:33:07"
+              - at: "09:33:10"
+              - at: "09:38:00"
+            """);
+        assertEquals(oneJump, manySteps);
+    }
+
+    @Test
+    void flowsSurviveWritingAndReading() {
+        Scenario original = ScenarioParser.parse(FLOW.formatted(5, "  - at: \"09:35:00\""), null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("flows:"), written);
+        Scenario reread = ScenarioParser.parse(written, null);
+        assertEquals(ScenarioRunner.run(original).venue().events(), ScenarioRunner.run(reread).venue().events());
+    }
+
+    @Test
+    void flowSettingsAreValidated() {
+        ScenarioException bad = assertThrows(ScenarioException.class,
+            () -> ScenarioParser.parse(FLOW.formatted(1, "").replace("every: 10s", "every: 10s, takers: 2"), null));
+        assertTrue(bad.getMessage().contains("takers"), bad.getMessage());
+        ScenarioException unknown = assertThrows(ScenarioException.class,
+            () -> ScenarioParser.parse(FLOW.formatted(1, "").replace("every: 10s", "every: 10s, sped: 2"), null));
+        assertTrue(unknown.getMessage().contains("sped"), unknown.getMessage());
+    }
+
     private static String text(Event event) {
         return Json.write(Json.event(event));
     }

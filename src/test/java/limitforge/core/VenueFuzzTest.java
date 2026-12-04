@@ -59,6 +59,8 @@ class VenueFuzzTest {
         builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
         builder.participant(Participant.of("p4").withPositionCheck(true).withPosition("AAA", 500).withPosition("BBB", 50));
         builder.participant(Participant.of("p5"));
+        // Background flow trades with the random orders, so its ticks are covered by the same invariants.
+        builder.flow(new Flow("AAA", java.time.Duration.ofSeconds(30), 42, null, 3, 2, 2, 1, 5, 0.5, null, null));
         return builder.build();
     }
 

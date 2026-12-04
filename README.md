@@ -28,7 +28,7 @@ $ limitforge test examples/
   PASS  examples/amend-and-priority.yaml  Cancel/replace and time priority  (5 expectations, 9.8 ms)
   PASS  examples/closing-auction-imbalance.yaml  Closing auction with market-on-close imbalance  (4 expectations, 7.2 ms)
   ...
-6 passed, 0 failed
+7 passed, 0 failed
 ```
 
 When an expectation fails, the report names the step, the field, and the order's whole story:
@@ -59,6 +59,7 @@ LimitForge is built for the test, not the exchange:
 | Market data over FIX: depth, trades, auction imbalance | ✅ | rarely | ✅ |
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
+| Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
 | Self-trade prevention, cancel/replace priority rules, risk rejects | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed acks, cancel-on-disconnect | ✅ | ✗ | ✅ |
@@ -182,6 +183,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 
 | Example | Shows |
 | --- | --- |
+| [background-flow](examples/background-flow.yaml) | a passive order filled over time by a seeded, moving market |
 | [closing-auction-imbalance](examples/closing-auction-imbalance.yaml) | hidden MOC orders, imbalance indications, closing price selection |
 | [halt-and-reopen](examples/halt-and-reopen.yaml) | trading halt, indicative price during the halt, re-opening auction |
 | [self-trade-prevention](examples/self-trade-prevention.yaml) | cancel-taker, cancel-maker, cancel-both within an STP group |
@@ -202,8 +204,10 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
 - Self-trade prevention decided by the incoming order's mode (as on Binance and Coinbase).
 - Amend: reducing quantity keeps priority; anything else loses it. Replacing below the filled
   quantity completes the order (FIX 4.4 order state matrices).
-- Deterministic: one event loop, a virtual clock, no randomness. A seeded fuzz test checks book
-  invariants and identical replays across thousands of random orders.
+- Optional seeded background flow: a market maker re-quoting around a random-walking mid and
+  takers crossing the spread, on the virtual clock, identical on every run.
+- Deterministic: one event loop, a virtual clock, randomness only from seeds. A seeded fuzz test
+  checks book invariants and identical replays across thousands of random orders.
 
 ## Project layout
 

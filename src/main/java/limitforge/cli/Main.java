@@ -164,7 +164,7 @@ public final class Main {
         }
     }
 
-    private static final Set<String> SCENARIO_KEYS = Set.of("name", "description", "venue", "instruments", "participants", "steps");
+    private static final Set<String> SCENARIO_KEYS = Set.of("name", "description", "venue", "instruments", "participants", "flows", "steps");
 
     /**
      * Why a YAML file found in a directory is not a scenario to run, or null if it should be run.
@@ -268,8 +268,7 @@ public final class Main {
         if (options.venue == null) options.venue = ServerOptions.demoVenue();
         if (options.start != null) {
             VenueConfig v = options.venue;
-            options.venue = new VenueConfig(v.schedule(), options.start, v.defaultStpMode(), v.autoRegister(),
-                v.instruments(), v.participants());
+            options.venue = v.withStartTime(options.start);
         }
         LiveVenue live = LiveVenue.start(options);
         out.println("LimitForge " + VERSION + " serving " + String.join(", ", live.symbols()));
