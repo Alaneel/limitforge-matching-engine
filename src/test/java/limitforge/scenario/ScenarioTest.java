@@ -265,6 +265,33 @@ class ScenarioTest {
         assertTrue(unknown.getMessage().contains("sped"), unknown.getMessage());
     }
 
+    @Test
+    void cancelAllCanBeLimitedToOneInstrumentAndSide() {
+        String yaml = """
+            venue: {start: "09:31:00"}
+            instruments:
+              - {symbol: AAA, reference: "10.00"}
+              - {symbol: BBB, reference: "20.00"}
+            steps:
+              - buy:  {id: A1, by: MM, symbol: AAA, qty: 10, price: "9.99"}
+              - sell: {id: A2, by: MM, symbol: AAA, qty: 10, price: "10.01"}
+              - buy:  {id: B1, by: MM, symbol: BBB, qty: 10, price: "19.99"}
+              - cancelAll: {by: MM, symbol: AAA, side: buy, reason: MASS_CANCEL}
+              - expect:
+                  orders: {A1: CANCELLED, A2: NEW, B1: NEW}
+              - cancelAll: {by: MM, symbol: BBB}
+              - expect:
+                  orders: {A2: NEW, B1: CANCELLED}
+            """;
+        Scenario original = ScenarioParser.parse(yaml, null);
+        assertTrue(ScenarioRunner.run(original).passed());
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("side: \"BUY\""), written);
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(written, null)).passed(), written);
+        ScenarioRunner.Result unknown = ScenarioRunner.run(ScenarioParser.parse(yaml.replace("symbol: BBB}", "symbol: CCC}"), null));
+        assertTrue(unknown.error() != null && unknown.error().contains("CCC"), String.valueOf(unknown.error()));
+    }
+
     private static String text(Event event) {
         return Json.write(Json.event(event));
     }

@@ -19,5 +19,7 @@ public enum CancelReason {
     /** Cancelled by the venue operator. */
     ADMIN,
     /** Cancelled because the owner's session disconnected. */
-    CANCEL_ON_DISCONNECT
+    CANCEL_ON_DISCONNECT,
+    /** The owner asked to cancel all its orders, or all in one instrument (FIX OrderMassCancelRequest). */
+    MASS_CANCEL
 }

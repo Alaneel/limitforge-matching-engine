@@ -172,6 +172,8 @@ final class FixGateway implements Application {
             case MsgType.ORDER_CANCEL_REQUEST -> live.applyFromFix(new Command.Cancel(participant,
                 message.getString(41), message.getString(11)));
             case MsgType.ORDER_CANCEL_REPLACE_REQUEST -> replace(message, participant, sessionId);
+            case MsgType.ORDER_STATUS_REQUEST -> orderStatus(message, participant, sessionId);
+            case MsgType.ORDER_MASS_CANCEL_REQUEST -> massCancel(message, participant, sessionId);
             case MsgType.MARKET_DATA_REQUEST -> live.query(venue -> {
                 try {
                     marketData.request(message, participant, sessionId, venue);
@@ -211,6 +213,92 @@ final class FixGateway implements Application {
             }
         }
         live.applyFromFix(new Command.Amend(participant, orig, clOrdId, quantity, price));
+    }
+
+    /**
+     * OrderStatusRequest (H) → ExecutionReport with ExecType I (order status), echoing OrdStatusReqID
+     * (790). Looks the order up by OrderID (37) if given, otherwise by any ClOrdID it has had; an
+     * unknown order gets OrdStatus 8 (rejected). Read-only, so not recorded in the journal.
+     */
+    private void orderStatus(Message message, String participant, SessionID sessionId) throws FieldNotFound {
+        String clOrdId = message.getString(11);
+        String orderIdText = message.isSetField(37) ? message.getString(37) : null;
+        String reqId = message.isSetField(790) ? message.getString(790) : null;
+        String symbol = message.isSetField(55) ? message.getString(55) : null;
+        char side = message.isSetField(54) ? message.getChar(54) : '1';
+        live.query(venue -> {
+            OrderView order = null;
+            if (orderIdText != null && orderIdText.chars().allMatch(Character::isDigit) && !orderIdText.isEmpty()) {
+                OrderView byId = venue.order(Long.parseLong(orderIdText));
+                if (byId != null && byId.participant().equals(participant)) order = byId;
+            }
+            if (order == null) order = venue.order(participant, clOrdId);
+            Message er;
+            if (order == null) {
+                er = report("NONE", clOrdId, null, 'I', '8', symbol, side == '2' ? Side.SELL : Side.BUY, 0, 0,
+                    BigDecimal.ZERO, venue.now());
+                er.setString(58, "Unknown order " + (orderIdText != null ? orderIdText : clOrdId));
+            } else {
+                er = executionReport(order, 'I', order.clOrdId(), null, venue.now());
+            }
+            if (reqId != null) er.setString(790, reqId);
+            deliver(participant, sessionId, er);
+            return null;
+        });
+    }
+
+    /**
+     * OrderMassCancelRequest (q) for all of the sender's orders (MassCancelRequestType 530=7) or all
+     * in one instrument (530=1), optionally on one side (54). Each cancelled order gets its own
+     * ExecutionReport, followed by one OrderMassCancelReport (r) with TotalAffectedOrders (533).
+     */
+    private void massCancel(Message message, String participant, SessionID sessionId) throws FieldNotFound {
+        String clOrdId = message.getString(11);
+        char type = message.getChar(530);
+        String symbol = message.isSetField(55) ? message.getString(55) : null;
+        Side side = !message.isSetField(54) ? null : message.getChar(54) == '1' ? Side.BUY
+            : message.getChar(54) == '2' ? Side.SELL : null;
+        String problem = null;
+        char rejectReason = '0';
+        if (type != '1' && type != '7') {
+            problem = "MassCancelRequestType(530) must be 1 (by instrument) or 7 (all orders)";
+        } else if (type == '1' && symbol == null) {
+            problem = "MassCancelRequestType(530)=1 needs Symbol(55)";
+            rejectReason = '1';
+        } else if (type == '1' && !live.query(venue -> venue.symbols().contains(symbol))) {
+            problem = "Unknown symbol " + symbol;
+            rejectReason = '1';
+        } else if (message.isSetField(54) && side == null) {
+            problem = "Side(54) must be 1 or 2";
+            rejectReason = '9';
+        }
+        if (problem != null) {
+            sendMassCancelReport(participant, sessionId, clOrdId, type, '0', rejectReason, 0, symbol, side, problem);
+            return;
+        }
+        String scope = type == '1' ? symbol : null;
+        live.applyFromFix(new Command.CancelAll(participant, CancelReason.MASS_CANCEL, scope, side), (venue, events) -> {
+            int affected = 0;
+            for (Event event : events) {
+                if (event instanceof Event.OrderCancelled c && c.reason() == CancelReason.MASS_CANCEL) affected++;
+            }
+            sendMassCancelReport(participant, sessionId, clOrdId, type, type, '\0', affected, scope, side, null);
+        });
+    }
+
+    private void sendMassCancelReport(String participant, SessionID sessionId, String clOrdId, char type, char response,
+                                      char rejectReason, int affected, String symbol, Side side, String text) {
+        Message report = new quickfix.fix44.OrderMassCancelReport();
+        report.setString(11, clOrdId);
+        report.setString(37, "MC" + execIds.incrementAndGet());
+        report.setChar(530, type);
+        report.setChar(531, response);
+        if (response == '0') report.setChar(532, rejectReason);
+        report.setInt(533, affected);
+        if (symbol != null) report.setString(55, symbol);
+        if (side != null) report.setChar(54, side == Side.SELL ? '2' : '1');
+        if (text != null) report.setString(58, text);
+        deliver(participant, sessionId, report);
     }
 
     private void sendReplaceReject(SessionID sessionId, String participant, String orig, String clOrdId, String text) {
@@ -400,9 +488,14 @@ final class FixGateway implements Application {
     }
 
     private Message executionReport(OrderView order, char execType, String clOrdId, String origClOrdId, Event event) {
+        return executionReport(order, execType, clOrdId, origClOrdId, event.time());
+    }
+
+    private Message executionReport(OrderView order, char execType, String clOrdId, String origClOrdId,
+                                    java.time.LocalTime time) {
         Message er = report(Long.toString(order.orderId()), clOrdId, origClOrdId, execType, status(order.status()),
             order.symbol(), order.side(), order.cumQty(), order.leavesQty(),
-            order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), event);
+            order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), time);
         er.setString(38, Long.toString(order.quantity()));
         er.setChar(40, order.orderType() == OrderType.MARKET ? '1' : '2');
         if (order.price() != null) er.setString(44, order.price().toPlainString());
@@ -419,6 +512,12 @@ final class FixGateway implements Application {
 
     private Message report(String orderId, String clOrdId, String origClOrdId, char execType, char ordStatus,
                            String symbol, Side side, long cumQty, long leavesQty, BigDecimal avgPx, Event event) {
+        return report(orderId, clOrdId, origClOrdId, execType, ordStatus, symbol, side, cumQty, leavesQty, avgPx, event.time());
+    }
+
+    private Message report(String orderId, String clOrdId, String origClOrdId, char execType, char ordStatus,
+                           String symbol, Side side, long cumQty, long leavesQty, BigDecimal avgPx,
+                           java.time.LocalTime time) {
         Message er = new quickfix.fix44.ExecutionReport();
         er.setString(37, orderId);
         er.setString(17, "E" + execIds.incrementAndGet());
@@ -431,7 +530,7 @@ final class FixGateway implements Application {
         er.setString(151, Long.toString(leavesQty));
         er.setString(14, Long.toString(cumQty));
         er.setString(6, avgPx.toPlainString());
-        er.setUtcTimeStamp(60, LocalDateTime.of(sessionDate, event.time()), true);
+        er.setUtcTimeStamp(60, LocalDateTime.of(sessionDate, time), true);
         return er;
     }
 

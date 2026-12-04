@@ -86,7 +86,7 @@ steps:
 | `halt` | symbol | Only during continuous trading. |
 | `resume` | symbol | Re-opens through an auction if the market is in continuous trading. |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
-| `cancelAll` | `by`, `reason` | Cancels every working order of the participant. `reason` defaults to `ADMIN`; use `CANCEL_ON_DISCONNECT` to model a dropped session. |
+| `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
 | `expect` | see below | Checks; does not change anything. |
 
 ## Expectations

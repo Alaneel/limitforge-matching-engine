@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import limitforge.core.CancelReason;
 import limitforge.core.NewOrder;
+import limitforge.core.Side;
 
 /** One action in a scenario. Times are carried by {@link Step}. */
 public sealed interface Command {
@@ -26,10 +27,18 @@ public sealed interface Command {
     record FailNext(String participant, int count, String text) implements Command {
     }
 
-    /** @param reason ADMIN unless replaying a session disconnect */
-    record CancelAll(String participant, CancelReason reason) implements Command {
+    /**
+     * @param reason ADMIN unless replaying a session disconnect or a mass cancel
+     * @param symbol only this instrument, or null for all
+     * @param side only this side, or null for both
+     */
+    record CancelAll(String participant, CancelReason reason, String symbol, Side side) implements Command {
         public CancelAll {
             reason = reason == null ? CancelReason.ADMIN : reason;
+        }
+
+        public CancelAll(String participant, CancelReason reason) {
+            this(participant, reason, null, null);
         }
     }
 

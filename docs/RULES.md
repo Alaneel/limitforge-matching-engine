@@ -122,6 +122,8 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
+| order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
+| mass cancel request (q) | ExecutionReport per order, then OrderMassCancelReport (r) | MassCancelResponse, TotalAffectedOrders; MassCancelRejectReason if refused |
 
 Inbound messages are validated against the standard FIX 4.4 dictionary, and outbound messages
 stay within it, because client engines that validate reject anything else (the whole message, not
@@ -131,6 +133,13 @@ defines no auction value for it.
 
 An OrderCancelReplaceRequest may change quantity and price only. A changed OrdType or
 TimeInForce, or a fractional OrderQty, is refused with an OrderCancelReject rather than ignored.
+
+OrderStatusRequest finds the order by OrderID (37) if given, otherwise by any ClOrdID the order
+has had, so a client that lost track during a cancel/replace can recover; other participants'
+orders are reported as unknown. Status requests change nothing and are not journaled.
+OrderMassCancelRequest supports MassCancelRequestType 1 (one instrument) and 7 (all the sender's
+orders), optionally limited to one Side (54); other types are refused with MassCancelResponse 0.
+Mass cancels are journaled as `cancelAll` steps with reason `MASS_CANCEL`.
 
 ### Market data
 

@@ -386,9 +386,21 @@ public final class Venue {
 
     /** Cancels every working order of a participant (kill switch, cancel-on-disconnect). */
     public int cancelAll(String participant, CancelReason reason) {
+        return cancelAll(participant, reason, null, null);
+    }
+
+    /**
+     * Cancels the participant's working orders, optionally only in one instrument and/or on one side.
+     * Returns how many were cancelled.
+     */
+    public int cancelAll(String participant, CancelReason reason, String symbol, Side side) {
+        if (symbol != null) state(symbol);
         List<Order> working = new ArrayList<>();
         for (Order order : ordersById.values()) {
-            if (order.participant.equals(participant) && order.isWorking()) working.add(order);
+            if (order.participant.equals(participant) && order.isWorking()
+                && (symbol == null || order.symbol.equals(symbol)) && (side == null || order.side == side)) {
+                working.add(order);
+            }
         }
         for (Order order : working) {
             terminate(order, reason, null);
