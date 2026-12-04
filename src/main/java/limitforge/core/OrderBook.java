@@ -126,14 +126,14 @@ final class OrderBook {
         return out;
     }
 
-    /** Displayed levels: midpoint pegs are neither counted nor shown. */
+    /** Displayed levels: midpoint pegs and hidden orders are neither counted nor shown. */
     List<BookLevel> depth(Side side) {
         List<BookLevel> out = new ArrayList<>();
         for (Map.Entry<BigDecimal, TreeMap<Long, Order>> entry : levels(side).entrySet()) {
             long total = totals(side).get(entry.getKey());
-            if (total == 0) continue; // only midpoint pegs here
+            if (total == 0) continue; // only hidden orders here
             int orders = 0;
-            for (Order order : entry.getValue().values()) if (!order.isPeg()) orders++;
+            for (Order order : entry.getValue().values()) if (!order.isHidden()) orders++;
             out.add(new BookLevel(entry.getKey(), total, orders));
         }
         return Collections.unmodifiableList(out);

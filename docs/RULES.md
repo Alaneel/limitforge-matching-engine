@@ -94,6 +94,25 @@ special days.
   that are DAY, GTC or GTD can be post-only (`INVALID_POST_ONLY`); an iceberg can. Every day ends
   with the closing call, so a post-only order never outlives its day: GTC and GTD are accepted, as
   on Xetra, but end at the closing call at the latest.
+- A limit order may be hidden (`hidden: true` in scenarios, ExecInst 18 = N over FIX as on NYSE
+  Pillar; Cboe uses DisplayIndicator 9479 = I and Nasdaq DisplayInst 9140 = N, venue-specific
+  tags that the FIX 4.2/4.4 dictionaries reject, and MaxFloor 0 means "display everything" on
+  Cboe): it rests in the book at its price but is never displayed — market data, `/book`, depth
+  order counts and queue positions leave it out, as Nasdaq ITCH and Cboe PITCH send no Add Order
+  for it. Trades with it are reported like any other. At its price it ranks behind every
+  displayed order, even later ones: price, then display, then time (Nasdaq Rule 4757(a)(1), Cboe
+  BZX Rule 11.12(a), NYSE Arca Rule 7.36). Hidden orders and midpoint pegs share one time
+  priority behind the displayed ones, as at Nasdaq; Cboe ranks hidden limit orders before pegs. A
+  hidden order that loses its time priority (a price change, a larger quantity, a short sale
+  re-priced under the price test) goes to the back of the hidden queue. It takes part in auctions
+  with its whole quantity, after displayed orders at the same price (Nasdaq crosses; Cboe BZX
+  Rule 11.23); NYSE Arca's non-displayed orders do not. Only DAY, GTC and GTD limit orders can be
+  hidden, and not icebergs (`INVALID_DISPLAY_QTY`); a hidden order can be post-only, as on Cboe.
+  In one book a hidden order priced through the other side simply trades on arrival; the US
+  venues' rules for hidden orders that lock or cross the national best bid or offer (price
+  slides, no execution against a displayed order at the locking price) are about other venues'
+  quotes and do not apply. Over FIX, ExecInst N is echoed on every report, cannot be added or
+  dropped by a replace, and is redundant with M: a midpoint peg is never displayed.
 - A midpoint peg (`type: MIDPOINT_PEG` in scenarios, OrdType 40 = P with ExecInst 18 = M over
   FIX; Nasdaq Rule 4703(d), the managed form) is never displayed: market data, `/book` and
   queue positions leave it out. It is priced at the midpoint of the best displayed bid and offer
@@ -456,7 +475,8 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
 | short sale (Side 5 sell short, 6 sell short exempt) | ExecutionReport | Side 5 or 6 echoed on every report, including a reject; ExecType D with ExecRestatementReason 3 and the new Price when the price test re-prices it, Text `REPRICED <old> -> <new> (…)` |
-| post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any ExecInst value other than 6 and M is rejected (OrdRejReason 11) |
+| post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any ExecInst value other than 6, M and N is rejected (OrdRejReason 11) |
+| hidden (ExecInst 18 = N on a limit NewOrderSingle) | ExecutionReport | ExecInst N echoed on every report (with 6 for a hidden post-only order); a replace may restate it or leave ExecInst out, not add or drop N. With M it is accepted and the reports say M. MaxFloor (111) on a hidden order is rejected (`INVALID_DISPLAY_QTY`) |
 | midpoint peg (OrdType 40 = P, ExecInst 18 = M) | ExecutionReport | OrdType P and ExecInst M echoed on every report of an accepted peg; Price (44) is the optional limit and PeggedPrice (839) where it is pegged now (FIX 4.4; FIX 4.2 has no 839), left out while there is no midpoint. Each re-peg is ExecType D with ExecRestatementReason 3, Text `REPRICED <old> -> <new> (midpoint peg[; limit <limit>])`, or `-> none (…)` when it leaves the book for want of a midpoint. A replace may restate ExecInst M or leave it out, not change it. OrdType P without ExecInst M (primary or market pegs) is rejected, as is ExecInst M on another OrdType, and any PegInstructions field (PegOffsetValue 211, 835–838, 840) |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |

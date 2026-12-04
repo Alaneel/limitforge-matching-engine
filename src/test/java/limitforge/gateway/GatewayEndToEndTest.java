@@ -1320,6 +1320,60 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aHiddenOrderOverFix44And42() throws Exception {
+        post("/steps", """
+            [{"sell": {"id": "S", "by": "MM", "symbol": "DEMO", "qty": 30, "price": "100.10"}},
+             {"buy": {"id": "B", "by": "MM", "symbol": "DEMO", "qty": 30, "price": "100.00"}}]""");
+        List<FixClient> hidden = new ArrayList<>();
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("HIDE-" + version, live.fixPort(), version);
+            clients.add(client);
+            hidden.add(client);
+            Message order = handled(newOrder("H1", '1', 10, "100.05"));
+            order.setString(18, "N");
+            client.send(order);
+            Message ack = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('0', ack.getChar(150));
+            assertEquals("N", ack.getString(18), version + ": ExecInst echoed");
+            // N with M: a midpoint peg is not displayed anyway; the report says M.
+            Message peg = midpointPeg("H2", '1', 10);
+            peg.setString(18, "M N");
+            peg.setString(44, "99.00"); // at its limit, out of the way
+            client.send(peg);
+            Message pegAck = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('0', pegAck.getChar(150), pegAck.toString());
+            assertEquals("M", pegAck.getString(18));
+            Message iceberg = handled(newOrder("H3", '1', 10, "100.05"));
+            iceberg.setString(18, "N");
+            iceberg.setString(111, "5");
+            client.send(iceberg);
+            assertEquals("INVALID_DISPLAY_QTY: A hidden order displays nothing: it takes no display quantity",
+                client.next(MsgType.EXECUTION_REPORT).getString(58));
+        }
+        JsonNode book = get("/book/DEMO");
+        assertFalse(book.toString().contains("100.05"), book.toString());
+        // An incoming sell reaches the hidden bids before the displayed one, in time order.
+        post("/steps", "{\"sell\": {\"id\": \"S2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 15, \"price\": \"100.00\"}}");
+        Message first = hidden.get(0).next(MsgType.EXECUTION_REPORT);
+        assertEquals("100.05", first.getString(31));
+        assertEquals("H1", first.getString(11));
+        assertEquals(10, first.getInt(32));
+        assertEquals("N", first.getString(18));
+        Message second = hidden.get(1).next(MsgType.EXECUTION_REPORT);
+        assertEquals("H1", second.getString(11));
+        assertEquals(5, second.getInt(32));
+        // ExecInst may be restated on a replace, not dropped.
+        Message restated = handled(replace("H1", "H1b", "10", "100.04"));
+        restated.setString(18, "N");
+        hidden.get(1).send(restated);
+        assertEquals('5', hidden.get(1).next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message shown = handled(replace("H1b", "H1c", "10", "100.04"));
+        shown.setString(18, "6");
+        hidden.get(1).send(shown);
+        assertEquals("ExecInst(18) cannot be changed by a replace", hidden.get(1).next(MsgType.ORDER_CANCEL_REJECT).getString(58));
+    }
+
+    @Test
     void aMidpointPegOverFix44And42() throws Exception {
         post("/steps", """
             [{"sell": {"id": "S", "by": "MM", "symbol": "DEMO", "qty": 30, "price": "100.10"}},
@@ -1416,7 +1470,7 @@ public class GatewayEndToEndTest {
             Message other = handled(newOrder("P3", '1', 50, "100.00"));
             other.setString(18, "6 G");
             client.send(other);
-            assertEquals("ExecInst(18) G is not supported; only 6 (post-only) and M (mid-price peg)",
+            assertEquals("ExecInst(18) G is not supported; only 6 (post-only), M (mid-price peg) and N (non-displayed)",
                 client.next(MsgType.EXECUTION_REPORT).getString(58));
         }
         // A replace may restate ExecInst or leave it out, but not change it.

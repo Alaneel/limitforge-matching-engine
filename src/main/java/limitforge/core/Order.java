@@ -33,6 +33,8 @@ final class Order {
     BigDecimal ownLimit;
     /** A midpoint peg's optional limit price; null for none. Its {@link #price} is where it is pegged now. */
     BigDecimal pegLimit;
+    /** A non-displayed limit order: never shown, ranked after displayed orders at its price. */
+    boolean hidden;
     BigDecimal notional = BigDecimal.ZERO;
     long prioritySeq;
     OrderStatus status = OrderStatus.NEW;
@@ -85,15 +87,20 @@ final class Order {
         return type == OrderType.MIDPOINT_PEG;
     }
 
-    /** Quantity other participants can see right now: none of a midpoint peg. */
+    /** Not shown to anyone: a midpoint peg or a hidden limit order. */
+    boolean isHidden() {
+        return hidden || isPeg();
+    }
+
+    /** Quantity other participants can see right now: none of a midpoint peg or a hidden order. */
     long displayed() {
-        if (isPeg()) return 0;
+        if (isHidden()) return 0;
         return isIceberg() ? Math.min(peak, leavesQty) : leavesQty;
     }
 
-    /** Quantity continuous trading can reach right now: what is displayed, and all of a midpoint peg. */
+    /** Quantity continuous trading can reach right now: what is displayed, and all of a hidden order. */
     long reachable() {
-        return isPeg() ? leavesQty : displayed();
+        return isHidden() ? leavesQty : displayed();
     }
 
     /** Shows a fresh iceberg peak. */
@@ -148,6 +155,6 @@ final class Order {
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice,
             type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay,
-            minQty == 0 ? null : minQty, postOnly, shortSale, pegLimit);
+            minQty == 0 ? null : minQty, postOnly, shortSale, pegLimit, hidden);
     }
 }

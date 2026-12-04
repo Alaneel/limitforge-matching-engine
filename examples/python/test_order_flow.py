@@ -201,6 +201,17 @@ class OrderFlowTest(unittest.TestCase):
         fill = self.fix.receive()
         self.assertEqual((fill[150], fill[31], fill[32]), ("F", "100.055", "4"))
 
+    def test_a_hidden_order_is_filled_but_never_displayed(self):
+        """A non-displayed order (ExecInst N) is not in the book data, yet incoming orders reach it."""
+        self.venue.steps({"buy": {"id": "B1", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.00"}})
+        self.fix.buy("H1", "DEMO", 10, "100.05", hidden=True)
+        ack = self.fix.receive()
+        self.assertEqual((ack[150], ack[18]), ("0", "N"))
+        self.venue.expect(book={"DEMO": {"bids": [["100.00", 10]]}})
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 4, "price": "100.00"}})
+        fill = self.fix.receive()
+        self.assertEqual((fill[150], fill[31], fill[32]), ("F", "100.05", "4"))
+
     def test_the_session_status_drives_end_of_day(self):
         """Pre-close and closed come from the venue, with today's close time: no hard-coded clock."""
         status = self.fix.subscribe_session("S1")

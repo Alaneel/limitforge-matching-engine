@@ -22,6 +22,7 @@ import java.util.List;
  * @param shortSale  a sell's short sale marking, or null for a long sale or a buy
  * @param pegLimit   a midpoint peg's limit price, or null; its {@code price} is where it is pegged
  *                   now, null while one side of the book is empty
+ * @param hidden     whether it is a non-displayed limit order
  */
 public record OrderView(
     long orderId,
@@ -49,6 +50,7 @@ public record OrderView(
     Long minQty,
     boolean postOnly,
     ShortSale shortSale,
-    BigDecimal pegLimit
+    BigDecimal pegLimit,
+    boolean hidden
 ) {
 }

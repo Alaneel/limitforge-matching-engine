@@ -17,6 +17,8 @@ import java.math.BigDecimal;
  * @param postOnly   book-or-cancel (FIX ExecInst 6): a limit order that only rests, rejected if it
  *                   would trade on arrival
  * @param shortSale  a sell's short sale marking (FIX Side 5 or 6); null for a long sale or a buy
+ * @param hidden     a non-displayed limit order: in the book at its price, never shown, ranked after
+ *                   displayed orders at the same price
  */
 public record NewOrder(
     String participant,
@@ -34,7 +36,8 @@ public record NewOrder(
     Integer expireDay,
     long minQty,
     boolean postOnly,
-    ShortSale shortSale
+    ShortSale shortSale,
+    boolean hidden
 ) {
     public NewOrder {
         if (orderType == null) {
@@ -42,6 +45,14 @@ public record NewOrder(
                 : price == null ? OrderType.MARKET : OrderType.LIMIT;
         }
         timeInForce = timeInForce == null ? TimeInForce.DAY : timeInForce;
+    }
+
+    public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
+                    TimeInForce timeInForce, long quantity, BigDecimal price, StpMode stpMode, long displayQty,
+                    java.time.LocalTime expireTime, BigDecimal stopPrice, Integer expireDay, long minQty, boolean postOnly,
+                    ShortSale shortSale) {
+        this(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime,
+            stopPrice, expireDay, minQty, postOnly, shortSale, false);
     }
 
     public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
@@ -98,31 +109,36 @@ public record NewOrder(
     }
 
     public NewOrder withTimeInForce(TimeInForce tif) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale, hidden);
     }
 
     public NewOrder withStpMode(StpMode mode) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale, hidden);
     }
 
     /** Immediate-or-cancel with a minimum fill: cancelled unless at least {@code min} can trade on arrival. */
     public NewOrder withMinQty(long min) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, min, postOnly, shortSale);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, min, postOnly, shortSale, hidden);
     }
 
     /** Book-or-cancel: rests in the book, and is rejected if it would trade on arrival. */
     public NewOrder asPostOnly() {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, true, shortSale);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, true, shortSale, hidden);
     }
 
     /** A sell marked short (or short exempt); null for a long sale. */
     public NewOrder withShortSale(ShortSale mark) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, mark);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, mark, hidden);
+    }
+
+    /** Not displayed at all: hidden liquidity at its price, behind displayed orders. */
+    public NewOrder asHidden() {
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale, true);
     }
 
     /** An iceberg: only {@code peak} is displayed at a time. */
     public NewOrder withDisplayQty(long peak) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime, stopPrice, expireDay, minQty, postOnly, shortSale, hidden);
     }
 
     /** Good till date: expires at {@code time} today on the virtual clock. */
@@ -136,12 +152,12 @@ public record NewOrder(
      */
     public NewOrder goodTill(Integer day, java.time.LocalTime time) {
         return new NewOrder(participant, clOrdId, symbol, side, orderType, TimeInForce.GTD, quantity, price, stpMode,
-            displayQty, time, stopPrice, day, minQty, postOnly, shortSale);
+            displayQty, time, stopPrice, day, minQty, postOnly, shortSale, hidden);
     }
 
     /** A stop (no price) or stop limit order triggered at {@code stop}. */
     public NewOrder withStopPrice(String stop) {
         return new NewOrder(participant, clOrdId, symbol, side, price == null ? OrderType.STOP : OrderType.STOP_LIMIT,
-            timeInForce, quantity, price, stpMode, displayQty, expireTime, new BigDecimal(stop), expireDay, minQty, postOnly, shortSale);
+            timeInForce, quantity, price, stpMode, displayQty, expireTime, new BigDecimal(stop), expireDay, minQty, postOnly, shortSale, hidden);
     }
 }
