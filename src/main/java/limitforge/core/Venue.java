@@ -261,6 +261,8 @@ public final class Venue {
             String problem = request.minQty() < 0 || request.minQty() % instrument.lotSize() != 0
                 ? "Minimum quantity must be a positive multiple of the lot size " + instrument.lotSize()
                 : request.minQty() > request.quantity() ? "Minimum quantity must not exceed the order quantity"
+                // Fill-or-kill with MinQty equal to the quantity says the same thing twice: accepted.
+                : request.timeInForce() == TimeInForce.FOK && request.minQty() == request.quantity() ? null
                 : request.timeInForce() != TimeInForce.IOC ? "Only immediate-or-cancel orders take a minimum quantity" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_MIN_QTY, problem);
         }

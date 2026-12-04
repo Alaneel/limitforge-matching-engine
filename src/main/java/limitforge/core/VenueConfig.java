@@ -65,6 +65,10 @@ public record VenueConfig(
         for (Map.Entry<java.time.LocalDate, LocalTime> early : calendar.earlyCloses().entrySet()) {
             LocalTime close = early.getValue();
             LocalTime call = close.minus(java.time.Duration.between(schedule.closingCall(), schedule.close()));
+            if (!close.isAfter(startTime)) {
+                throw new IllegalArgumentException("early close on " + early.getKey() + " at " + close
+                    + " must be after the start time " + startTime + ", or that day never trades");
+            }
             if (!close.isBefore(schedule.close()) || !call.isAfter(schedule.open()) || call.isAfter(close)) {
                 throw new IllegalArgumentException("early close on " + early.getKey() + " at " + close + " must be before the usual close "
                     + schedule.close() + " and leave the closing call (from " + call + ") after the open " + schedule.open());

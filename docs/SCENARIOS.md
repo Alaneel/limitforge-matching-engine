@@ -136,7 +136,7 @@ With several instruments, key `book`, `phase`, `auction`, `indication` and `stat
 Objects match when every field you wrote matches; fields you leave out are not checked. Write
 `none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
 `cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (displayed quantity ahead in the
-queue at the same price), `display` (iceberg peak size), `stop`, `busted` (quantity of busted
+queue at the same price), `display` (iceberg peak size), `min` (minimum quantity), `stop`, `busted` (quantity of busted
 trades), `trade` (trade id), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
 reasons, …) ignore case and accept spaces or hyphens for underscores (`partially filled`); ids
 and participant names must match exactly. Run `limitforge run FILE --json` to see every field of every

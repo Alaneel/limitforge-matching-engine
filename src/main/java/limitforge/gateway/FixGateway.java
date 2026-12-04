@@ -92,11 +92,25 @@ final class FixGateway implements Application {
                 gateway.startAcceptor();
                 return gateway;
             } catch (RuntimeException e) {
+                gateway.stopFailedAcceptor();
                 if (options.fixPort != 0 || attempt == 5) throw e;
                 log.info("FIX port {} was taken before binding ({}); trying another", gateway.port, e.getMessage());
-                if (gateway.acceptor != null) gateway.acceptor.stop(true);
             }
         }
+    }
+
+    /**
+     * Releases an acceptor whose start failed. QuickFIX/J marks it started before binding, and its
+     * stop then fails on the message thread that never ran; what it could release is released.
+     */
+    private void stopFailedAcceptor() {
+        if (acceptor == null) return;
+        try {
+            acceptor.stop(true);
+        } catch (RuntimeException e) {
+            log.debug("stopping the FIX acceptor that failed to start: {}", e.toString());
+        }
+        acceptor = null;
     }
 
     private void startAcceptor() {
