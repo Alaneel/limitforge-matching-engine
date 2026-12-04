@@ -200,11 +200,14 @@ final class FixGateway implements Application {
         return true;
     }
 
-    /** ExecutionReport (other than a status answer), OrderCancelReject or OrderMassCancelReport. */
+    /**
+     * ExecutionReport (other than a status answer or a pending report), OrderCancelReject or
+     * OrderMassCancelReport: the messages drop, duplicate and gap faults count.
+     */
     private static boolean orderEntryResponse(Message message) {
         try {
             String type = message.getHeader().getString(MsgType.FIELD);
-            return (MsgType.EXECUTION_REPORT.equals(type) && message.getChar(150) != 'I')
+            return (MsgType.EXECUTION_REPORT.equals(type) && "IA6E".indexOf(message.getChar(150)) < 0)
                 || MsgType.ORDER_CANCEL_REJECT.equals(type) || MsgType.ORDER_MASS_CANCEL_REPORT.equals(type);
         } catch (FieldNotFound e) {
             return false;
@@ -660,6 +663,11 @@ final class FixGateway implements Application {
         send(participantOf(event), message);
     }
 
+    /** Event-loop thread: a FIX command has been applied, or failed. */
+    void commandDone() {
+        pendingNew = null;
+    }
+
     /** Sends to the participant's session, if connected, and copies to drop copy sessions. Event-loop thread. */
     private void send(String participant, Message message) {
         // Copies are made before the original is queued: sending converts a message in place for FIX 4.2.
@@ -680,10 +688,9 @@ final class FixGateway implements Application {
         String orderId = event instanceof Event.OrderAccepted accepted ? Long.toString(accepted.orderId()) : "NONE";
         Message er = report(orderId, order.clOrdId(), null, 'A', 'A', order.symbol(), order.side(), 0, order.quantity(),
             BigDecimal.ZERO, event);
-        er.setString(38, Long.toString(order.quantity()));
-        er.setChar(40, ordType(order.orderType()));
-        if (order.price() != null) er.setString(44, order.price().toPlainString());
-        if (order.stopPrice() != null) er.setString(99, order.stopPrice().toPlainString());
+        describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
+            order.timeInForce(), order.expireDay(),
+            order.expireTime());
         return er;
     }
 
@@ -963,12 +970,20 @@ final class FixGateway implements Application {
         Message er = report(Long.toString(order.orderId()), clOrdId, origClOrdId, execType, status(order.status()),
             order.symbol(), order.side(), order.cumQty(), order.leavesQty(),
             order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), time);
-        er.setString(38, Long.toString(order.quantity()));
-        if (order.displayQty() != null) er.setString(111, Long.toString(order.displayQty()));
-        er.setChar(40, ordType(order.orderType()));
-        if (order.price() != null) er.setString(44, order.price().toPlainString());
-        if (order.stopPrice() != null) er.setString(99, order.stopPrice().toPlainString());
-        er.setChar(59, switch (order.timeInForce()) {
+        describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
+            order.timeInForce(), order.expireDay(), order.expireTime());
+        return er;
+    }
+
+    /** The order's own fields: quantity, peak, type, prices, time in force and expiry. */
+    private void describe(Message er, long quantity, Long displayQty, OrderType orderType, BigDecimal price, BigDecimal stopPrice,
+                          TimeInForce timeInForce, Integer expireDay, java.time.LocalTime expireTime) {
+        er.setString(38, Long.toString(quantity));
+        if (displayQty != null) er.setString(111, Long.toString(displayQty));
+        er.setChar(40, ordType(orderType));
+        if (price != null) er.setString(44, price.toPlainString());
+        if (stopPrice != null) er.setString(99, stopPrice.toPlainString());
+        er.setChar(59, switch (timeInForce) {
             case DAY -> '0';
             case GTC -> '1';
             case AT_THE_OPEN -> '2';
@@ -977,12 +992,11 @@ final class FixGateway implements Application {
             case AT_THE_CLOSE -> '7';
             case GTD -> '6';
         });
-        if (order.expireTime() != null) {
-            er.setUtcTimeStamp(126, LocalDateTime.of(dateOf(order.expireDay()), order.expireTime()), true);
-        } else if (order.expireDay() != null) {
-            er.setString(432, dateOf(order.expireDay()).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        if (expireTime != null) {
+            er.setUtcTimeStamp(126, LocalDateTime.of(dateOf(expireDay == null ? day : expireDay), expireTime), true);
+        } else if (expireDay != null) {
+            er.setString(432, dateOf(expireDay).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
         }
-        return er;
     }
 
     private Message report(String orderId, String clOrdId, String origClOrdId, char execType, char ordStatus,

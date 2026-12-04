@@ -24,8 +24,8 @@ moves through it, running the closing call and auction.
 - DAY orders have expired at the close. GTD orders due that day that are still working (their
   expire time was after the close) expire at the roll; GTD orders for a later day carry over.
 - GTC orders, including waiting stops and icebergs, carry over with their time priority.
-- Each instrument's reference price for auctions and the static price range is its last price,
-  normally the closing auction price.
+- Each instrument's reference price for auctions and the static price range is the price of its
+  last trade, normally the closing auction price. A later bust or correction does not change it.
 - Statistics, message rate windows and the indicative price start afresh. Positions carry over.
 - Only the current day's trades can be busted or corrected.
 - Event times restart from the start time, and a `DayStarted` event marks the boundary. FIX
@@ -305,7 +305,9 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
   AvgPx, and the instrument's VWAP, high, low and last price, count the trade at its new price.
 - Allowed in any phase for today's trades that are not busted; a trade may be corrected more
   than once, and busted later (at its corrected price). The price must be positive, on the tick
-  and different from the current one. As with a bust, nothing else is rewound.
+  and different from the current one. As with a bust, nothing else is rewound: the open and close
+  stay the auction prices (so the day's low can be above the open after a correction), and the
+  reference price for price ranges and the next day stays the price the trade was made at.
 - Events: `TradeCorrected` (public, old and new price) and `FillCorrected` (one per side).
 - FIX 4.4: ExecutionReport ExecType=G Trade Correct (Vol. 4 App. D J.2), ExecRefID = the
   corrected fill's ExecID, LastQty and LastPx the trade's quantity and new price, CumQty and
@@ -438,10 +440,10 @@ Fault injection over `POST /faults {by, …}`:
 | --- | --- |
 | `ackDelayMs` | delays every message to the participant; changing the delay never reorders messages already queued |
 | `rejectNext` | the next orders are rejected with code `INJECTED` (journaled as `failNext`) |
-| `dropNext` | the next order-entry responses (any ExecutionReport except a status answer, including unsolicited ones such as fills and trade cancels; OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
+| `dropNext` | the next order-entry responses (any ExecutionReport except a status answer or a pending report, including unsolicited ones such as fills and trade cancels; OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
 | `gapNext` | the next order-entry response goes out with a MsgSeqNum that many higher than expected, as if messages were lost. The client's FIX engine must send a ResendRequest; the venue answers with a SequenceReset-GapFill (123=Y) for the numbers never sent, then the session carries on. An engine that asks for more than the gap also gets the stored report again with PossDupFlag (43)=Y. At most 1,000,000 |
 | `duplicateNext` | the next order-entry responses are each sent twice: the copy follows the original with the same body (same ExecID) and PossResend (97)=Y, as after a gateway failover. A client must recognise it by ExecID and not count a fill twice |
-| `pendingStates: true` | until set to false, requests that reach the venue are first answered with a pending report, as at venues that acknowledge receipt before acting: Pending New (150=A, 39=A, the OrderID it will have, or `NONE` if rejected) before an order's ack or reject; Pending Cancel (150=6, 39=6) or Pending Replace (150=E, 39=E) before the answer to a cancel or replace of a working order, showing the order as it stands with the request's ClOrdID and OrigClOrdID. Orders the gateway refuses itself (malformed, unsupported) and requests for finished orders get no pending report. Drop copy sessions get copies |
+| `pendingStates: true` | until set to false, new orders, cancels and replaces that reach the venue are first answered with a pending report, as at venues that acknowledge receipt before acting: Pending New (150=A, 39=A, the OrderID it will have, or `NONE` if rejected) before an order's ack or reject; Pending Cancel (150=6, 39=6) or Pending Replace (150=E, 39=E) before the answer to a cancel or replace of a working order, showing the order as it stands with the request's ClOrdID and OrigClOrdID. Orders the gateway refuses itself (malformed, unsupported) and requests for finished orders get no pending report, nor do mass cancels. Pending reports describe the order fully (type, prices, time in force, peak, expiry). They do not count towards `dropNext`, `duplicateNext` or `gapNext`, which still hit the answer. Drop copy sessions get copies |
 | `disconnect: true` | closes the participant's FIX connection without a Logout, as a network failure would; cancel-on-disconnect applies, and the client may log on again |
 
 `dropNext`, `duplicateNext` and `gapNext` count the participant's own order-entry responses, not

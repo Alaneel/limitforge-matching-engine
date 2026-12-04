@@ -178,6 +178,7 @@ public final class LiveVenue implements AutoCloseable {
                 record(step);
                 if (after != null) after.accept(session.venue(), session.venue().eventsAfter(lastSeq));
             } finally {
+                if (fix != null) fix.commandDone();
                 publishMarketData();
             }
             return null;
