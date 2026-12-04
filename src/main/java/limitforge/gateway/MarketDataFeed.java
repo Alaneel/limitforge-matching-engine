@@ -23,16 +23,17 @@ import quickfix.SessionID;
 import quickfix.fix44.MarketDataSnapshotFullRefresh;
 
 /**
- * FIX 4.4 market data: MarketDataRequest (V) in; MarketDataSnapshotFullRefresh (W) and
- * MarketDataRequestReject (Y) out. Every update is a full refresh of the subscribed entry types,
- * sent once per command that changed the instrument (not once per event) and only when its content
- * changed. Trades appear in the first snapshot after they happen.
+ * FIX 4.4 market data: MarketDataRequest (V) in; MarketDataSnapshotFullRefresh (W),
+ * MarketDataIncrementalRefresh (X) and MarketDataRequestReject (Y) out. A subscription starts with a
+ * full refresh; updates are full refreshes, or incremental ones if MDUpdateType(265)=1, sent once per
+ * command that changed the instrument (not once per event) and only when its content changed.
+ * Trades appear in the first update after they happen.
  *
  * <p>Subscriptions are only touched on the venue's event-loop thread.
  */
 final class MarketDataFeed {
     /** Entry types (MDEntryType, 269) this feed can produce. */
-    static final String SUPPORTED_TYPES = "0124579AB";
+    static final String SUPPORTED_TYPES = "01245789AB";
 
     private final FixGateway gateway;
     private final LocalDate sessionDate;
@@ -45,8 +46,26 @@ final class MarketDataFeed {
         this.sessionDate = sessionDate;
     }
 
+    /**
+     * @param incremental MDUpdateType 1: one full refresh, then incremental refreshes (X)
+     * @param lastSent per symbol, the entries the subscriber has now, keyed by {@link Entry#key()}
+     */
     private record Subscription(String participant, SessionID sessionId, String mdReqId, List<String> symbols,
-                                int depth, String types, Map<String, String> lastSent) {
+                                int depth, String types, boolean incremental, Map<String, Map<String, Entry>> lastSent) {
+    }
+
+    /** One market data entry. Book levels are keyed by side and price; everything else by type. */
+    private record Entry(char type, BigDecimal price, Long size, Integer orders, Integer position, String text,
+                         java.time.LocalTime time) {
+        String key() {
+            return type == '0' || type == '1' ? type + price.toPlainString() : String.valueOf(type);
+        }
+
+        /** Same content, ignoring the level's position (which shifts when a better level appears). */
+        boolean sameAs(Entry other) {
+            return other != null && java.util.Objects.equals(price, other.price) && java.util.Objects.equals(size, other.size)
+                && java.util.Objects.equals(orders, other.orders) && java.util.Objects.equals(text, other.text);
+        }
     }
 
     // ------------------------------------------------------------------ requests
@@ -72,8 +91,9 @@ final class MarketDataFeed {
             reject(participant, sessionId, mdReqId, '5', "MarketDepth(264) must be 0 (full book) or a number of levels");
             return;
         }
-        if (request.isSetField(265) && request.getInt(265) != 0) {
-            reject(participant, sessionId, mdReqId, '6', "Only full refresh is supported: MDUpdateType(265)=0");
+        int updateType = request.isSetField(265) ? request.getInt(265) : 0;
+        if (updateType != 0 && updateType != 1) {
+            reject(participant, sessionId, mdReqId, '6', "MDUpdateType(265) must be 0 (full refresh) or 1 (incremental)");
             return;
         }
         StringBuilder types = new StringBuilder();
@@ -97,7 +117,7 @@ final class MarketDataFeed {
             symbols.add(symbol);
         }
         Subscription sub = new Subscription(participant, sessionId, mdReqId, symbols, depth, types.toString(),
-            new HashMap<>());
+            subscription == '1' && updateType == 1, new HashMap<>());
         for (String symbol : symbols) send(sub, symbol, venue, List.of(), true);
         if (subscription == '1') subscriptions.put(key, sub);
     }
@@ -139,82 +159,138 @@ final class MarketDataFeed {
     // ------------------------------------------------------------------ messages
 
     private void send(Subscription sub, String symbol, Venue venue, List<Event.Trade> trades, boolean always) {
+        String session = sessionSubId(venue.phase(symbol));
+        Map<String, Entry> current = entries(sub, symbol, venue);
+        Map<String, Entry> previous = sub.lastSent().get(symbol);
+        List<Entry> tradeEntries = new ArrayList<>();
+        if (sub.types().indexOf('2') >= 0) {
+            for (Event.Trade trade : trades) {
+                tradeEntries.add(new Entry('2', trade.price(), trade.quantity(), null, null, null, trade.time()));
+            }
+        }
+        boolean changed = previous == null || !sameContent(previous, current);
+        if (!always && !changed && tradeEntries.isEmpty()) return;
+        sub.lastSent().put(symbol, current);
+        // A first update, or the first after a venue reset, is a full refresh even for incremental subscribers.
+        Message message = always || !sub.incremental() || previous == null
+            ? fullRefresh(sub, symbol, current, tradeEntries, session)
+            : incrementalRefresh(sub, symbol, previous, current, tradeEntries, session);
+        if (message == null) return;
+        message.getHeader().setUtcTimeStamp(52, LocalDateTime.of(sessionDate, venue.now()), true);
+        gateway.deliver(sub.participant(), sub.sessionId(), message);
+    }
+
+    private Map<String, Entry> entries(Subscription sub, String symbol, Venue venue) {
+        Map<String, Entry> entries = new LinkedHashMap<>();
+        String types = sub.types();
+        if (types.indexOf('0') >= 0) levels(entries, venue.depth(symbol, Side.BUY), '0', sub.depth());
+        if (types.indexOf('1') >= 0) levels(entries, venue.depth(symbol, Side.SELL), '1', sub.depth());
+        InstrumentStats stats = venue.stats(symbol);
+        if (types.indexOf('4') >= 0) price(entries, '4', stats.openPrice());
+        if (types.indexOf('5') >= 0) price(entries, '5', stats.closePrice());
+        if (types.indexOf('7') >= 0) price(entries, '7', stats.high());
+        if (types.indexOf('8') >= 0) price(entries, '8', stats.low());
+        if (types.indexOf('9') >= 0) price(entries, '9', stats.vwap());
+        if (types.indexOf('B') >= 0 && stats.volume() > 0) put(entries, new Entry('B', null, stats.volume(), null, null, null, null));
+        Event.AuctionIndication indication = venue.lastIndication(symbol);
+        if (types.indexOf('A') >= 0 && indication != null && indication.price() != null && venue.phase(symbol).isCall()) {
+            put(entries, new Entry('A', indication.price(), indication.surplusQty(), null, null, "paired " + indication.pairedQty()
+                + ", surplus " + (indication.surplusSide() == null ? "none" : indication.surplusSide().name()), null));
+        }
+        return entries;
+    }
+
+    private static boolean sameContent(Map<String, Entry> a, Map<String, Entry> b) {
+        if (!a.keySet().equals(b.keySet())) return false;
+        for (Map.Entry<String, Entry> e : a.entrySet()) {
+            Entry other = b.get(e.getKey());
+            if (!e.getValue().sameAs(other) || !java.util.Objects.equals(e.getValue().position(), other.position())) return false;
+        }
+        return true;
+    }
+
+    private Message fullRefresh(Subscription sub, String symbol, Map<String, Entry> current, List<Entry> trades,
+                                String session) {
         MarketDataSnapshotFullRefresh snapshot = new MarketDataSnapshotFullRefresh();
         snapshot.setString(262, sub.mdReqId());
         snapshot.setString(55, symbol);
-        String session = sessionSubId(venue.phase(symbol));
-        List<Group> entries = new ArrayList<>();
-        String types = sub.types();
-        if (types.indexOf('0') >= 0) levels(entries, venue.depth(symbol, Side.BUY), '0', sub.depth(), session);
-        if (types.indexOf('1') >= 0) levels(entries, venue.depth(symbol, Side.SELL), '1', sub.depth(), session);
-        InstrumentStats stats = venue.stats(symbol);
-        if (types.indexOf('4') >= 0) price(entries, '4', stats.openPrice(), session);
-        if (types.indexOf('5') >= 0) price(entries, '5', stats.closePrice(), session);
-        if (types.indexOf('7') >= 0) price(entries, '7', stats.high(), session);
-        if (types.indexOf('8') >= 0) price(entries, '8', stats.low(), session);
-        if (types.indexOf('9') >= 0) price(entries, '9', stats.vwap(), session);
-        if (types.indexOf('B') >= 0 && stats.volume() > 0) {
-            Group entry = entry('B', session);
-            entry.setString(271, Long.toString(stats.volume()));
-            entries.add(entry);
+        List<Entry> all = new ArrayList<>(current.values());
+        all.addAll(trades);
+        if (all.isEmpty()) snapshot.setInt(268, 0);
+        for (Entry entry : all) {
+            Group group = new MarketDataSnapshotFullRefresh.NoMDEntries();
+            fill(group, entry, session, true);
+            snapshot.addGroup(group);
         }
-        Event.AuctionIndication indication = venue.lastIndication(symbol);
-        if (types.indexOf('A') >= 0 && indication != null && indication.price() != null && venue.phase(symbol).isCall()) {
-            Group entry = entry('A', session);
-            entry.setString(270, indication.price().toPlainString());
-            entry.setString(271, Long.toString(indication.surplusQty()));
-            entry.setString(58, "paired " + indication.pairedQty() + ", surplus "
-                + (indication.surplusSide() == null ? "none" : indication.surplusSide().name()));
-            entries.add(entry);
-        }
-        String content = describe(entries);
-        boolean changed = !content.equals(sub.lastSent().get(symbol));
-        if (types.indexOf('2') >= 0) {
-            for (Event.Trade trade : trades) {
-                Group entry = entry('2', session);
-                entry.setString(270, trade.price().toPlainString());
-                entry.setString(271, Long.toString(trade.quantity()));
-                entry.setUtcTimeOnly(273, trade.time());
-                entries.add(entry);
-            }
-        }
-        boolean hasTrades = types.indexOf('2') >= 0 && !trades.isEmpty();
-        if (!always && !changed && !hasTrades) return;
-        sub.lastSent().put(symbol, content);
-        if (entries.isEmpty()) {
-            snapshot.setInt(268, 0);
-        } else {
-            for (Group entry : entries) snapshot.addGroup(entry);
-        }
-        snapshot.getHeader().setUtcTimeStamp(52, LocalDateTime.of(sessionDate, venue.now()), true);
-        gateway.deliver(sub.participant(), sub.sessionId(), snapshot);
+        return snapshot;
     }
 
-    private static void levels(List<Group> entries, List<BookLevel> levels, char type, int depth, String session) {
+    /**
+     * MDUpdateAction (279): 0 new, 1 change, 2 delete. Book levels are identified by side and price
+     * (no MDEntryPositionNo), other entries by type. Trades are always new entries.
+     */
+    private Message incrementalRefresh(Subscription sub, String symbol, Map<String, Entry> previous,
+                                       Map<String, Entry> current, List<Entry> trades, String session) {
+        quickfix.fix44.MarketDataIncrementalRefresh refresh = new quickfix.fix44.MarketDataIncrementalRefresh();
+        refresh.setString(262, sub.mdReqId());
+        int count = 0;
+        for (Entry old : previous.values()) {
+            if (current.containsKey(old.key())) continue;
+            refresh.addGroup(incremental(symbol, old, '2', session));
+            count++;
+        }
+        for (Entry entry : current.values()) {
+            Entry old = previous.get(entry.key());
+            if (entry.sameAs(old)) continue;
+            refresh.addGroup(incremental(symbol, entry, old == null ? '0' : '1', session));
+            count++;
+        }
+        for (Entry trade : trades) {
+            refresh.addGroup(incremental(symbol, trade, '0', session));
+            count++;
+        }
+        return count == 0 ? null : refresh;
+    }
+
+    private static Group incremental(String symbol, Entry entry, char action, String session) {
+        Group group = new quickfix.fix44.MarketDataIncrementalRefresh.NoMDEntries();
+        group.setChar(279, action);
+        group.setChar(269, entry.type());
+        group.setString(55, symbol);
+        if (action == '2') {
+            if (entry.price() != null && (entry.type() == '0' || entry.type() == '1')) group.setString(270, entry.price().toPlainString());
+            group.setString(625, session);
+            return group;
+        }
+        fill(group, entry, session, false);
+        return group;
+    }
+
+    private static void fill(Group group, Entry entry, String session, boolean withPosition) {
+        if (!group.isSetField(269)) group.setChar(269, entry.type());
+        if (entry.price() != null) group.setString(270, entry.price().toPlainString());
+        if (entry.size() != null) group.setString(271, Long.toString(entry.size()));
+        if (entry.time() != null) group.setUtcTimeOnly(273, entry.time());
+        group.setString(625, session);
+        if (entry.orders() != null) group.setInt(346, entry.orders());
+        if (withPosition && entry.position() != null) group.setInt(290, entry.position());
+        if (entry.text() != null) group.setString(58, entry.text());
+    }
+
+    private static void levels(Map<String, Entry> entries, List<BookLevel> levels, char type, int depth) {
         int count = depth == 0 ? levels.size() : Math.min(depth, levels.size());
         for (int i = 0; i < count; i++) {
             BookLevel level = levels.get(i);
-            Group entry = entry(type, session);
-            entry.setString(270, level.price().toPlainString());
-            entry.setString(271, Long.toString(level.quantity()));
-            entry.setInt(346, level.orders());
-            entry.setInt(290, i + 1);
-            entries.add(entry);
+            put(entries, new Entry(type, level.price(), level.quantity(), level.orders(), i + 1, null, null));
         }
     }
 
-    private static void price(List<Group> entries, char type, BigDecimal value, String session) {
-        if (value == null) return;
-        Group entry = entry(type, session);
-        entry.setString(270, value.toPlainString());
-        entries.add(entry);
+    private static void price(Map<String, Entry> entries, char type, BigDecimal value) {
+        if (value != null) put(entries, new Entry(type, value, null, null, null, null, null));
     }
 
-    private static Group entry(char type, String session) {
-        Group entry = new MarketDataSnapshotFullRefresh.NoMDEntries();
-        entry.setChar(269, type);
-        entry.setString(625, session);
-        return entry;
+    private static void put(Map<String, Entry> entries, Entry entry) {
+        entries.put(entry.key(), entry);
     }
 
     /** TradingSessionSubID (625): 2 opening auction, 3 continuous, 4 closing auction, 5 post-trading, 7 quiescent. */
@@ -226,12 +302,6 @@ final class MarketDataFeed {
             case CLOSED -> "5";
             case HALTED -> "7";
         };
-    }
-
-    private static String describe(List<Group> entries) {
-        StringBuilder text = new StringBuilder();
-        for (Group entry : entries) text.append(entry).append('|');
-        return text.toString();
     }
 
     private void reject(String participant, SessionID sessionId, String mdReqId, char reason, String text) {

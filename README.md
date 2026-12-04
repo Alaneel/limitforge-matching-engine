@@ -56,7 +56,7 @@ LimitForge is built for the test, not the exchange:
 | | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
 | --- | --- | --- | --- |
 | Your system connects over FIX 4.4 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
-| Market data over FIX: depth, trades, auction imbalance | ✅ | rarely | ✅ |
+| Market data over FIX (full or incremental refresh): depth, trades, auction imbalance | ✅ | rarely | ✅ |
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
@@ -112,8 +112,9 @@ or with Docker: `docker compose up`.
   NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H)
   and OrderMassCancelRequest (q) in; ExecutionReport (8), OrderCancelReject (9) and
   OrderMassCancelReport (r) out. Both sides of a trade carry the same SecondaryExecID (527).
-  MarketDataRequest (V) subscribes to full-refresh snapshots (W): book depth with order counts,
-  trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance during auctions.
+  MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
+  order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
+  during auctions.
 - **HTTP control API** on port 8080. `POST /steps` takes the same steps as a scenario file — your
   test can place the other side of the book, move the clock, halt the symbol, and `expect` the
   outcome. `GET /` lists every route.
