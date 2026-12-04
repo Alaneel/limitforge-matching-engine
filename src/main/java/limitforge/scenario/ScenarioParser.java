@@ -28,7 +28,7 @@ import limitforge.core.VenueConfig;
 /** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
 public final class ScenarioParser {
     private static final Set<String> ACTIONS = Set.of(
-        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "bust", "correct", "nextDay", "failNext", "cancelAll", "expect");
+        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "marketWideHalt", "bust", "correct", "nextDay", "failNext", "cancelAll", "expect");
 
     private ScenarioParser() {
     }
@@ -113,6 +113,14 @@ public final class ScenarioParser {
         }
     }
 
+    /** venue.circuitBreaker: {index: SYMBOL}, the instrument standing in for the S&P 500. */
+    private static String circuitBreakerIndex(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isObject()) throw new ScenarioException("venue.circuitBreaker: expected a mapping such as {index: SPX}");
+        checkKeys(node, "venue.circuitBreaker", Set.of("index"));
+        return required(node, "index", "venue.circuitBreaker").asText();
+    }
+
     private static java.time.LocalDate date(JsonNode node, String path) {
         try {
             return java.time.LocalDate.parse(node.asText().trim());
@@ -125,7 +133,7 @@ public final class ScenarioParser {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
             checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
-                "holidays", "earlyCloses"));
+                "holidays", "earlyCloses", "circuitBreaker"));
         }
         Schedule defaults = Schedule.DEFAULT;
         Schedule schedule = new Schedule(
@@ -137,7 +145,8 @@ public final class ScenarioParser {
             .startTime(time(venue.path("start"), "venue.start", LocalTime.of(8, 0)))
             .stpMode(stp(venue.path("stp"), "venue.stp", StpMode.NONE))
             .autoRegister(venue.path("autoRegister").asBoolean(true))
-            .calendar(calendar(venue));
+            .calendar(calendar(venue))
+            .circuitBreakerIndex(circuitBreakerIndex(venue.path("circuitBreaker")));
 
         JsonNode instruments = root.path("instruments");
         if (!instruments.isArray() || instruments.isEmpty()) {
@@ -256,7 +265,7 @@ public final class ScenarioParser {
                 if (!ACTIONS.contains(key)) {
                     throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
                         Map.ofEntries(Map.entry("buy", 1), Map.entry("sell", 1), Map.entry("cancel", 1), Map.entry("amend", 1),
-                            Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("restrictShortSales", 1), Map.entry("bust", 1), Map.entry("correct", 1), Map.entry("nextDay", 1),
+                            Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("restrictShortSales", 1), Map.entry("marketWideHalt", 1), Map.entry("bust", 1), Map.entry("correct", 1), Map.entry("nextDay", 1),
                             Map.entry("failNext", 1), Map.entry("cancelAll", 1), Map.entry("expect", 1))).keySet()));
                 }
                 if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
@@ -331,6 +340,18 @@ public final class ScenarioParser {
             }
             case "restrictShortSales" -> {
                 return new Command.RestrictShortSales(symbolOf(node, path, onlySymbol));
+            }
+            case "marketWideHalt" -> {
+                // marketWideHalt: 1, or marketWideHalt: {level: 1}
+                JsonNode level = node;
+                if (node != null && node.isObject()) {
+                    checkKeys(node, path, Set.of("level"));
+                    level = required(node, "level", path);
+                }
+                if (level == null || !level.canConvertToInt() || !level.isIntegralNumber() || level.asInt() < 1 || level.asInt() > 3) {
+                    throw new ScenarioException(path + ": expected the circuit breaker level 1, 2 or 3, e.g. marketWideHalt: 1");
+                }
+                return new Command.MarketWideHalt(level.asInt());
             }
             case "nextDay" -> {
                 // nextDay: true (or {} / null); 'at' on the same step moves the clock first, on the current day.

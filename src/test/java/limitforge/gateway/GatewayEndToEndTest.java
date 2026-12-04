@@ -1645,6 +1645,33 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aMarketWideHaltReachesSessionAndSecurityStatusSubscribers() throws Exception {
+        FixClient client = connect("MWCB");
+        assertEquals(2, subscribeSession(client, "TS1").getInt(340));
+        client.send(securityStatusRequest("S1", "DEMO", '1'));
+        assertEquals(17, client.next(MsgType.SECURITY_STATUS).getInt(326));
+
+        post("/steps", "{\"marketWideHalt\": 1}");
+        Message halted = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(2, halted.getInt(326));
+        assertEquals("Halted by the market-wide circuit breaker (Level 1): orders collect for a re-opening auction at 09:46:00",
+            halted.getString(58));
+        Message session = client.next(MsgType.TRADING_SESSION_STATUS);
+        assertEquals(1, session.getInt(340), "the session is halted");
+        assertTrue(session.getString(58).startsWith("Halted: market-wide circuit breaker Level 1 until 09:46:00, day 1"), session.getString(58));
+        JsonNode state = get("/state");
+        assertEquals(1, state.path("marketWideHalt").path("level").asInt(), state.toString());
+        assertEquals("09:46:00", state.path("marketWideHalt").path("endsAt").asText(), state.toString());
+        JsonNode refused = post("/steps", "{\"resume\": \"DEMO\"}");
+        assertFalse(refused.path("ok").asBoolean(true), refused.toString());
+
+        post("/clock", "{\"to\": \"09:46:00\"}");
+        assertEquals(3, client.next(MsgType.SECURITY_STATUS).getInt(326), "trading resumes");
+        assertEquals(2, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340), "open again");
+        assertTrue(get("/state").path("marketWideHalt").isMissingNode());
+    }
+
+    @Test
     void securityStatusCarriesTheLimitUpLimitDownBands() throws Exception {
         ServerOptions options = new ServerOptions();
         options.venue = limitforge.core.VenueConfig.builder()

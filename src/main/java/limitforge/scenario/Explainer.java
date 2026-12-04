@@ -67,6 +67,9 @@ public final class Explainer {
                 && vi.seq() > acceptedSeq) {
                 lines.add("  " + Json.time(event.time()) + "  " + EventText.interruption(vi));
             }
+            if (event instanceof Event.MarketWideHalt halt && halt.seq() > acceptedSeq && !waiting) {
+                lines.add("  " + Json.time(event.time()) + "  " + EventText.marketHalt(halt));
+            }
             if (event instanceof Event.OrderTriggered t && t.orderId() == order.orderId()) waiting = false;
             String note = waiting && event instanceof Event.OrderReplaced r && r.orderId() == order.orderId()
                 ? "amended (" + r.origClOrdId() + " → " + r.clOrdId() + ") to " + r.quantity()

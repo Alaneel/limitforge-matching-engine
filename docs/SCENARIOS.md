@@ -23,6 +23,7 @@ venue:
   date: "2027-01-08"       # date of day 1 for FIX messages, a trading date (default: today or the next trading date, UTC)
   holidays: ["2027-01-11"] # dates without trading; later days also skip weekends
   earlyCloses: {"2027-12-24": "13:00"} # closing auction earlier that day (needs date)
+  circuitBreaker: {index: SPX} # this instrument's fall from its previous close halts every instrument (7%, 13%, 20%)
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)
@@ -96,7 +97,8 @@ steps:
 | `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
 | `restrictShortSales` | symbol | Starts the short sale price test for today and the next trading day, as the listing market would. |
-| `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
+| `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. Refused during a market-wide halt. |
+| `marketWideHalt` | level `1`, `2` or `3`, or `{level: 1}` | Halts every instrument as a market-wide circuit breaker of that level would: Level 1 and 2 for 15 minutes (only up to 3:25 p.m., 35 minutes before the closing call), Level 3 for the rest of the day. Only in continuous trading hours, once per level a day. See [RULES.md](RULES.md#market-wide-circuit-breakers). |
 | `nextDay` | `true` | Ends the day (running the close if it has not happened) and starts the next at the venue's start time; `at` times start again from there. GTC orders and GTD orders for a later day carry over; GTD orders due today expire. See [RULES.md](RULES.md#trading-day). |
 | `bust` | trade id, or `{trade: id}` | The venue cancels the trade (an erroneous trade). Trade ids are shown on each `TRADE` line. Positions and statistics drop it; the orders' cum quantity drops, but nothing goes back on the book. See [RULES.md](RULES.md#trade-busts). |
 | `correct` | `{trade: id, price: "100.05"}` | The venue corrects the trade's price. Quantity and positions stay; the orders' average price and the statistics count it at the new price. Today's trades only, not busted ones. |

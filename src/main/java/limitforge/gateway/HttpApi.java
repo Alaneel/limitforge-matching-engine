@@ -184,13 +184,13 @@ final class HttpApi {
         node.put("version", limitforge.cli.Main.VERSION);
         ArrayNode routes = node.putArray("routes");
         for (String route : List.of(
-            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, restrictShortSales, bust, correct, nextDay, failNext, cancelAll, expect, at)",
+            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, restrictShortSales, marketWideHalt, bust, correct, nextDay, failNext, cancelAll, expect, at)",
             "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
             "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, gapNext?, pendingStates?, disconnect?} — delay FIX"
                 + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
-            "GET  /state     trading day, time, today's closing call and close, phases, reference prices",
+            "GET  /state     trading day, time, today's closing call and close, any market-wide halt, phases, reference prices",
             "GET  /book/{symbol}",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
@@ -208,6 +208,11 @@ final class HttpApi {
         node.put("closingCall", Json.time(venue.schedule().closingCall()));
         node.put("close", Json.time(venue.schedule().close()));
         node.put("lastSeq", venue.lastSeq());
+        if (venue.marketWideHalt() != 0) { // a market-wide circuit breaker halt in effect
+            ObjectNode halt = node.putObject("marketWideHalt");
+            halt.put("level", venue.marketWideHalt());
+            halt.set("endsAt", Json.toNode(venue.marketWideHaltEnds()));
+        }
         ObjectNode symbols = node.putObject("symbols");
         for (String symbol : venue.symbols()) {
             ObjectNode item = symbols.putObject(symbol);

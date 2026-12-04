@@ -15,8 +15,8 @@ import quickfix.SessionID;
  * opposed to one instrument's phase (SecurityStatus). The venue has one session a day,
  * TradingSessionID (336) {@value #SESSION_ID}. A subscription gets the current status and then one
  * message each time the session moves on: TradSesStatus (340) 4 pre-open (opening call), 2 open
- * (continuous trading), 5 pre-close (closing call), 3 closed; TradingSessionSubID (625) as in market
- * data. Each message carries today's times (start, open, closing call, close), so an early close
+ * (continuous trading), 5 pre-close (closing call), 3 closed, 1 halted (a market-wide circuit breaker
+ * halt); TradingSessionSubID (625) as in market data. Each message carries today's times (start, open, closing call, close), so an early close
  * shows. Only touched on the venue's event-loop thread.
  */
 final class TradingSessionFeed {
@@ -24,6 +24,8 @@ final class TradingSessionFeed {
     private final FixGateway gateway;
     /** key participant + '\0' + TradSesReqID */
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
+    /** TradSesStatus and Text of the last update sent to subscribers: the same one is not sent twice. */
+    private String lastSent;
 
     private record Subscription(String participant, SessionID sessionId, String reqId) {
     }
@@ -54,6 +56,11 @@ final class TradingSessionFeed {
      * change's own events, so the closing auction's fills come before "closed".
      */
     void sessionChanged(Venue venue) {
+        // A market-wide halt at the opening auction changes the session twice at one instant (halted,
+        // then the schedule's open, still halted): subscribers hear it once.
+        String key = key(venue);
+        if (key.equals(lastSent)) return;
+        lastSent = key;
         for (Subscription sub : subscriptions.values()) {
             gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), venue));
         }
@@ -65,18 +72,30 @@ final class TradingSessionFeed {
 
     /** The venue was reset: subscribers get the current status again. */
     void reset(Venue venue) {
+        lastSent = key(venue);
         for (Subscription sub : subscriptions.values()) {
             gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), venue));
         }
     }
 
+    private String key(Venue venue) {
+        Message status = status("", venue);
+        try {
+            return status.getInt(340) + "|" + status.getString(58);
+        } catch (FieldNotFound e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private Message status(String reqId, Venue venue) {
         Phase phase = venue.sessionPhase();
+        // A market-wide circuit breaker halts the whole session until it ends (Level 3: until the close).
+        boolean halted = venue.marketWideHalt() != 0 && phase != Phase.CLOSED;
         Message status = new quickfix.fix44.TradingSessionStatus();
         status.setString(335, reqId);
         status.setString(336, SESSION_ID);
-        status.setString(625, MarketDataFeed.sessionSubId(phase));
-        status.setInt(340, switch (phase) {
+        status.setString(625, MarketDataFeed.sessionSubId(halted ? Phase.HALTED : phase));
+        status.setInt(340, halted ? 1 : switch (phase) {
             case OPENING_CALL -> 4;
             case CONTINUOUS -> 2;
             case CLOSING_CALL -> 5;
@@ -90,7 +109,9 @@ final class TradingSessionFeed {
         status.setUtcTimeStamp(342, at(venue.schedule().open()), true);
         status.setUtcTimeStamp(343, at(venue.schedule().closingCall()), true);
         status.setUtcTimeStamp(344, at(venue.schedule().close()), true);
-        status.setString(58, switch (phase) {
+        status.setString(58, halted ? "Halted: market-wide circuit breaker Level " + venue.marketWideHalt()
+            + (venue.marketWideHaltEnds() == null ? " for the rest of the day" : " until " + limitforge.scenario.Json.time(venue.marketWideHaltEnds()))
+            + ", day " + venue.day() : switch (phase) {
             case OPENING_CALL -> "Pre-open: opening call, day " + venue.day();
             case CONTINUOUS -> "Open: continuous trading, day " + venue.day();
             case CLOSING_CALL -> "Pre-close: closing call, day " + venue.day();

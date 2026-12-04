@@ -67,6 +67,19 @@ public final class Venue {
     private long firstTradeToday = 1;
     /** Every trade of the session by trade id, so it can be busted later. */
     private final TreeMap<Long, TradeRecord> trades = new TreeMap<>();
+    /** Market-wide circuit breaker: the level of the halt in effect, 0 if none. */
+    private int marketHalt;
+    /** The highest circuit breaker level reached today (each level halts at most once a day). */
+    private int marketLevelReached;
+    /** When a Level 1 or 2 halt ends; null if none is running (or a Level 3 halt lasts the day). */
+    private LocalTime marketHaltEnds;
+    /** The circuit breaker index instrument's lowest price today in regular trading hours. */
+    private BigDecimal indexLow;
+    /** Declines from the previous close, in percent, for circuit breaker Levels 1, 2 and 3 (NYSE Rule 7.12). */
+    private static final int[] MARKET_DECLINES = {7, 13, 20};
+    private static final Duration MARKET_HALT = Duration.ofMinutes(15);
+    /** Level 1 and 2 halt only up to this long before the end of regular trading hours (3:25 p.m. for 4:00 p.m.). */
+    private static final Duration MARKET_HALT_CUTOFF = Duration.ofMinutes(35);
 
     public Venue(VenueConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -168,20 +181,25 @@ public final class Venue {
             while (!expiries.isEmpty() && !expiries.first().isWorking()) expiries.pollFirst();
             Order expiring = expiries.isEmpty() ? null : expiries.first();
             boolean expiryDue = expiring != null && expiring.expireDay == day && !expiring.expireAt.isAfter(time);
-            // At one instant: expiries, then the schedule, then the end of a volatility interruption,
-            // then Limit Up-Limit Down checks, then flow.
-            if (expiryDue && (!scheduleDue || !expiring.expireAt.isAfter(scheduled))
-                && (!interruptionDue || !expiring.expireAt.isAfter(ending.interruptionEnds))
-                && (!bandDue || !expiring.expireAt.isAfter(bandCheck))
-                && (!flowDue || !expiring.expireAt.isAfter(flow.next))) {
+            LocalTime marketResume = marketHaltEnds;
+            boolean marketResumeDue = marketResume != null && !marketResume.isAfter(time);
+            // At one instant: expiries, then the schedule, then the end of a market-wide halt, then the
+            // end of a volatility interruption, then Limit Up-Limit Down checks, then flow.
+            Due due = null;
+            if (expiryDue) due = Due.earlier(due, expiring.expireAt, 0);
+            if (scheduleDue) due = Due.earlier(due, scheduled, 1);
+            if (marketResumeDue) due = Due.earlier(due, marketResume, 2);
+            if (interruptionDue) due = Due.earlier(due, ending.interruptionEnds, 3);
+            if (bandDue) due = Due.earlier(due, bandCheck, 4);
+            if (flowDue) due = Due.earlier(due, flow.next, 5);
+            if (due == null) break;
+            if (due.rank() == 0) {
                 // An order is no longer valid at its expire time, so it expires before anything else at that instant.
                 expiries.pollFirst();
                 if (expiring.expireAt.isAfter(now)) now = expiring.expireAt; // never back in time
                 terminate(expiring, CancelReason.EXPIRED, null);
                 publishMarketData(states.get(expiring.symbol));
-            } else if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))
-                && (!interruptionDue || !ending.interruptionEnds.isBefore(scheduled))
-                && (!bandDue || !bandCheck.isBefore(scheduled))) {
+            } else if (due.rank() == 1) {
                 // A phase change at the same instant as a flow tick happens first.
                 now = scheduled;
                 if (schedulePhase == Phase.OPENING_CALL) {
@@ -195,24 +213,31 @@ public final class Venue {
                     closeMarket();
                 }
                 sessionChanged();
-            } else if (interruptionDue && (!flowDue || !flow.next.isBefore(ending.interruptionEnds))
-                && (!bandDue || !bandCheck.isBefore(ending.interruptionEnds))) {
+            } else if (due.rank() == 2) {
+                now = marketResume;
+                endMarketHalt();
+            } else if (due.rank() == 3) {
                 now = ending.interruptionEnds;
                 endInterruption(ending);
-            } else if (bandDue && (!flowDue || !flow.next.isBefore(bandCheck))) {
+            } else if (due.rank() == 4) {
                 now = bandCheck;
                 luldCheck(banded);
-            } else if (flowDue) {
+            } else {
                 now = flow.next;
                 tick(flow);
                 LocalTime next = flow.next.plus(flow.spec.every());
                 // Stop after the close, and at midnight rather than wrapping around.
                 flow.next = schedulePhase == Phase.CLOSED || !next.isAfter(flow.next) ? null : next;
-            } else {
-                break;
             }
         }
         now = time;
+    }
+
+    /** The next thing due in {@link #advanceTo}: the earliest time, and at one time the lowest rank. */
+    private record Due(LocalTime time, int rank) {
+        static Due earlier(Due due, LocalTime time, int rank) {
+            return due == null || time.isBefore(due.time) || time.equals(due.time) && rank < due.rank ? new Due(time, rank) : due;
+        }
     }
 
     /** Enters an order. Returns the accepted order, or null if it was rejected (see the events). */
@@ -892,6 +917,10 @@ public final class Venue {
         messageTimes.clear();
         trades.clear();
         firstTradeToday = nextTradeId;
+        marketHalt = 0;
+        marketLevelReached = 0;
+        marketHaltEnds = null;
+        indexLow = null;
         emit(new Event.DayStarted(seq(), now, day));
         for (InstrumentState state : states.values()) {
             BigDecimal close = state.closePrice != null ? state.closePrice : state.last;
@@ -957,6 +986,10 @@ public final class Venue {
      */
     public void resume(String symbol) {
         InstrumentState state = state(symbol);
+        if (marketHalt != 0 && state.halted) {
+            throw new IllegalStateException(symbol + " cannot resume during a market-wide circuit breaker halt (Level "
+                + marketHalt + (marketHaltEnds == null ? ", for the rest of the day)" : ", until " + marketHaltEnds + ")"));
+        }
         if (state.phase == Phase.VOLATILITY_INTERRUPTION && state.interruptionEnds == null) {
             finishInterruption(state);
             return;
@@ -972,6 +1005,149 @@ public final class Venue {
             changePhase(state, schedulePhase);
         }
         publishMarketData(state);
+    }
+
+    /**
+     * Halts the whole market as a market-wide circuit breaker of {@code level} 1, 2 or 3 would (NYSE
+     * Rule 7.12), without the index declining: every instrument in regular trading hours stops, and
+     * orders collect. Level 1 and 2 halt for 15 minutes, then each instrument re-opens through an
+     * auction; Level 3 halts for the rest of the day, with no closing auction.
+     *
+     * @throws IllegalArgumentException if the level is not 1, 2 or 3
+     * @throws IllegalStateException    outside continuous trading hours, if this level or a higher one
+     *                                  was already reached today, or for Level 1 or 2 after the cutoff
+     *                                  35 minutes before the closing call (3:25 p.m.)
+     */
+    public void marketWideHalt(int level) {
+        if (level < 1 || level > 3) throw new IllegalArgumentException("Circuit breaker level must be 1, 2 or 3, not " + level);
+        String problem = marketHaltProblem(level);
+        if (problem != null) throw new IllegalStateException(problem);
+        haltMarket(level, null, null);
+    }
+
+    /** The level of the market-wide circuit breaker halt in effect: 0 if none. */
+    public int marketWideHalt() {
+        return marketHalt;
+    }
+
+    /** Whether the symbol is halted by the market-wide circuit breaker (not only by the operator). */
+    public boolean marketHalted(String symbol) {
+        return state(symbol).marketHalted;
+    }
+
+    /** When the Level 1 or 2 market-wide halt in effect ends; null if none (or Level 3, which lasts the day). */
+    public LocalTime marketWideHaltEnds() {
+        return marketHaltEnds;
+    }
+
+    /** Why a circuit breaker of this level would not halt now; null if it would. */
+    private String marketHaltProblem(int level) {
+        if (schedulePhase != Phase.CONTINUOUS) {
+            return "A market-wide circuit breaker halts only during continuous trading hours (now " + schedulePhase + ")";
+        }
+        if (level <= marketLevelReached) {
+            return "Circuit breaker Level " + marketLevelReached + " was already reached today; each level halts once a day";
+        }
+        if (level < 3 && now.isAfter(marketHaltCutoff())) {
+            return "Circuit breaker Level " + level + " halts only up to " + marketHaltCutoff() + "; only Level 3 halts after";
+        }
+        return null;
+    }
+
+    /** Level 1 and 2 declines halt only up to and including this time: 35 minutes before the closing call. */
+    private LocalTime marketHaltCutoff() {
+        long nanos = schedule().closingCall().toNanoOfDay() - MARKET_HALT_CUTOFF.toNanos();
+        return LocalTime.ofNanoOfDay(Math.max(0, nanos));
+    }
+
+    /**
+     * The circuit breaker index's low today against its previous close: halts the market at the
+     * highest level the decline reaches, if that level has not been reached today. A Level 1 or 2
+     * decline after the cutoff halts nothing (and that level no longer halts today).
+     */
+    private void checkCircuitBreaker() {
+        if (indexLow == null || schedulePhase != Phase.CONTINUOUS) return;
+        BigDecimal base = states.get(config.circuitBreakerIndex()).previousClose;
+        if (base == null || base.signum() <= 0) return;
+        int level = 0;
+        for (int i = 0; i < MARKET_DECLINES.length; i++) {
+            if (indexLow.compareTo(marketTrigger(base, i)) <= 0) level = i + 1;
+        }
+        if (level <= marketLevelReached) return;
+        if (level < 3 && now.isAfter(marketHaltCutoff())) {
+            marketLevelReached = level;
+            return;
+        }
+        haltMarket(level, indexLow, base);
+    }
+
+    /** The index value at which circuit breaker level {@code i + 1} triggers: the decline from {@code base}, unrounded. */
+    private static BigDecimal marketTrigger(BigDecimal base, int i) {
+        return base.multiply(BigDecimal.valueOf(100 - MARKET_DECLINES[i])).movePointLeft(2);
+    }
+
+    /**
+     * Halts every instrument that is trading: continuous trading, volatility interruptions (whose
+     * auction gives way to the re-opening after the halt) and Limit Up-Limit Down pauses. Instruments
+     * already halted by the operator stay halted when the market-wide halt ends.
+     */
+    private void haltMarket(int level, BigDecimal price, BigDecimal previousClose) {
+        marketLevelReached = level;
+        marketHalt = level;
+        if (level == 3) {
+            marketHaltEnds = null;
+        } else {
+            long end = now.toNanoOfDay() + MARKET_HALT.toNanos();
+            marketHaltEnds = end > LocalTime.MAX.toNanoOfDay() ? LocalTime.MAX : LocalTime.ofNanoOfDay(end);
+        }
+        emit(new Event.MarketWideHalt(seq(), now, level, config.circuitBreakerIndex(), price, previousClose, marketHaltEnds));
+        for (InstrumentState state : states.values()) {
+            if (state.halted || state.phase == Phase.CLOSED) continue;
+            // An instrument that has not opened yet (the opening auction is still to run, or a volatility
+            // interruption is extending it) opens after the halt.
+            state.resumeAuction = state.phase == Phase.OPENING_CALL
+                || state.phase == Phase.VOLATILITY_INTERRUPTION && state.interrupted == AuctionType.OPENING
+                ? AuctionType.OPENING : AuctionType.REOPENING;
+            state.interruptionEnds = null;
+            state.interrupted = null;
+            state.luldPause = false;
+            state.pauseBand = null;
+            state.halted = true;
+            state.marketHalted = true;
+            changePhase(state, Phase.HALTED);
+            publishMarketData(state);
+        }
+        sessionChanged();
+    }
+
+    /** A Level 1 or 2 halt ends: each instrument it halted re-opens through an auction. */
+    private void endMarketHalt() {
+        marketHalt = 0;
+        marketHaltEnds = null;
+        for (InstrumentState state : states.values()) {
+            // A re-opening can reach the next level: the instruments not yet re-opened stay halted.
+            if (!state.marketHalted || marketHalt != 0) continue;
+            AuctionType type = state.resumeAuction;
+            state.marketHalted = false;
+            state.halted = false;
+            state.resumeAuction = null;
+            if (auction(state, type)) changePhase(state, Phase.CONTINUOUS);
+            publishMarketData(state);
+            triggerStops(state);
+        }
+        sessionChanged();
+    }
+
+    /** Clears a Level 1 or 2 halt still running at the closing call: its instruments join the closing call. */
+    private void clearMarketHalt() {
+        marketHalt = 0;
+        marketHaltEnds = null;
+        for (InstrumentState state : states.values()) {
+            if (!state.marketHalted) continue;
+            state.marketHalted = false;
+            state.halted = false;
+            state.resumeAuction = null;
+        }
     }
 
     /**
@@ -1222,6 +1398,7 @@ public final class Venue {
     }
 
     private void startClosingCall() {
+        if (marketHalt == 1 || marketHalt == 2) clearMarketHalt();
         for (InstrumentState state : states.values()) {
             for (Order order : new ArrayList<>(state.heldForClose.values())) {
                 order.held = false;
@@ -1247,6 +1424,14 @@ public final class Venue {
     private void closeMarket() {
         for (InstrumentState state : states.values()) {
             state.halted = false;
+            if (marketHalt == 3) {
+                // No instrument trades again after a Level 3 halt: no closing auction, the last
+                // trade of the day is the closing price for tomorrow's reference.
+                state.marketHalted = false;
+                state.resumeAuction = null;
+                finishClose(state);
+                continue;
+            }
             if (state.phase != Phase.CLOSING_CALL) changePhase(state, Phase.CLOSING_CALL);
             if (auction(state, AuctionType.CLOSING)) finishClose(state);
             else publishMarketData(state); // closes when the volatility interruption ends
@@ -2194,6 +2379,10 @@ public final class Venue {
             state.recentSum = state.recentSum.add(price);
         }
         checkShortSaleTrigger(state, price);
+        if (schedulePhase == Phase.CONTINUOUS && symbol.equals(config.circuitBreakerIndex())
+            && (indexLow == null || price.compareTo(indexLow) < 0)) {
+            indexLow = price; // regular trading hours only: not the closing auction
+        }
         trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell));
         emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
             sell.participant, aggressor, auction));
@@ -2249,7 +2438,7 @@ public final class Venue {
         if (state.phase.isCall()) publishIndication(state);
     }
 
-    private void publishTop(InstrumentState state) {
+    private void publishBookTop(InstrumentState state) {
         // Short sales follow the displayed bid, orders priced through a band the band, and pegs the
         // displayed quotes, which re-priced orders may be: repeat until all settle. Each step leaves the book uncrossed (a move that
         // reaches a hidden bid trades with it), so this ends; the cap is a safeguard.
@@ -2283,6 +2472,12 @@ public final class Venue {
         emit(top);
     }
 
+    /** Publishes the instrument's best bid and offer; the circuit breaker index then checks its decline. */
+    private void publishTop(InstrumentState state) {
+        publishBookTop(state);
+        if (state.instrument.symbol().equals(config.circuitBreakerIndex())) checkCircuitBreaker();
+    }
+
     private void publishIndication(InstrumentState state) {
         AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
             state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.grid());
@@ -2290,6 +2485,7 @@ public final class Venue {
             case OPENING_CALL -> AuctionType.OPENING;
             case CLOSING_CALL -> AuctionType.CLOSING;
             case VOLATILITY_INTERRUPTION -> state.interrupted;
+            case HALTED -> state.resumeAuction != null ? state.resumeAuction : AuctionType.REOPENING;
             default -> AuctionType.REOPENING;
         };
         BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
@@ -2578,6 +2774,10 @@ public final class Venue {
         final TreeMap<Long, Order> heldForClose = new TreeMap<>();
         Phase phase;
         boolean halted;
+        /** Halted by the market-wide circuit breaker (not the operator): re-opens when that halt ends. */
+        boolean marketHalted;
+        /** The auction that ends the market-wide halt: OPENING if the instrument had not opened yet. */
+        AuctionType resumeAuction;
         BigDecimal referencePrice;
         /** The previous day's closing price (on the first day, the instrument's reference price): the price test's base. */
         BigDecimal previousClose;
