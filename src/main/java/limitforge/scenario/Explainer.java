@@ -123,8 +123,9 @@ public final class Explainer {
                     + " (immediate-or-cancel and fill-or-kill orders do not start a volatility interruption)";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
-                case EXPIRED -> order.timeInForce() == limitforge.core.TimeInForce.GTD
-                    ? "reached its expire time" : "day order expired at the close";
+                case EXPIRED -> order.timeInForce() != limitforge.core.TimeInForce.GTD ? "day order expired at the close"
+                    : order.expireTime() == null ? "good till the end of day " + order.expireDay() + ", which has closed"
+                    : "reached its expire time";
                 case ADMIN -> "cancelled by the venue operator";
                 case CANCEL_ON_DISCONNECT -> "owner's session disconnected";
                 case MASS_CANCEL -> "owner's mass cancel request";

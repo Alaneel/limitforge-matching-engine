@@ -15,6 +15,8 @@ import java.util.List;
  * @param stopPrice  a stop order's trigger price, or null
  * @param triggered  for stop orders, whether a trade has reached the stop price; null otherwise
  * @param bustedQty  quantity of the order's busted trades (taken out of cumQty, not reinstated)
+ * @param expireDay  the trading day on which a GTD order expires (at expireTime, or at that day's
+ *                   close when expireTime is null), or null
  */
 public record OrderView(
     long orderId,
@@ -37,6 +39,7 @@ public record OrderView(
     LocalTime expireTime,
     BigDecimal stopPrice,
     Boolean triggered,
-    long bustedQty
+    long bustedQty,
+    Integer expireDay
 ) {
 }

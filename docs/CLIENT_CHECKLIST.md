@@ -21,6 +21,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Reject | 150=8, OrdRejReason (103), Text `CODE: explanation` | Mark the order rejected; do not retry blindly | Price off tick, outside the collar, or `POST /faults {"by": "MY-ALGO", "rejectNext": 1}` |
 | Malformed order | 150=8, 103=11, OrderID `NONE` | Same as a reject: the order never existed | Send OrderQty 10.5, or MaxFloor 2.5 |
 | Self-trade prevention | 150=4, Text `SELF_TRADE` | Expect your own crossing order (or the resting one) to be cancelled | Two participants in one STP group crossing ([example](../examples/self-trade-prevention.yaml)) |
+| Good till a later date | ExpireTime (126) or ExpireDate (432) echoed; 150=C on that date | Send the date, not only the time; expect the order tomorrow | TimeInForce 6 with ExpireDate tomorrow, then `POST /steps {"nextDay": true}` |
 | Iceberg | Only MaxFloor is visible in market data; fills arrive as the peak refreshes | Don't infer total size from the book | Send MaxFloor (111) |
 
 ## Cancel and replace
@@ -52,7 +53,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Auction-only orders left over | 150=4, Text `AUCTION_REMAINDER` | At-the-open / at-the-close orders end after their auction | MOO/MOC orders that don't fill |
 | Stop triggered | 150=D, 378=8, Text `TRIGGERED at <price>`, then fills | Show the order as working at the book, not waiting | [stop-orders](../examples/stop-orders.yaml) |
 | End of day | DAY orders: 150=C (expired) at the close | Don't carry DAY orders into tomorrow | `POST /clock {"to": "16:05:00"}` |
-| Next day | GTC orders still working; GTD orders expired; TransactTime on the next date | Reload or keep GTC state; reset daily limits | `POST /steps {"nextDay": true}` ([example](../examples/multi-day.yaml)) |
+| Next day | GTC orders and GTD orders for a later date still working; GTD orders due that day expired; TransactTime on the next date | Reload or keep GTC and GTD state; reset daily limits | `POST /steps {"nextDay": true}` ([example](../examples/multi-day.yaml)) |
 
 ## After the trade
 

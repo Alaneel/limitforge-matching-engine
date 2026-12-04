@@ -1,8 +1,8 @@
 name: Several trading days
 description: >
   nextDay ends the day (running the closing auction if the close has not happened yet) and starts
-  the next one at the venue's start time. DAY orders expire at the close and GTD orders at the day's
-  end; GTC orders, including stops, carry over with their priority. The next day's auctions and
+  the next one at the venue's start time. DAY orders expire at the close, GTD orders at their expire time or
+  at the end of their expire day; GTC orders, including stops, carry over with their priority. The next day's auctions and
   static price range use the previous close as reference price; statistics start afresh, positions
   carry over.
 venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
@@ -12,6 +12,7 @@ steps:
   - buy: {id: GTC1, by: FUND, qty: 100, price: "49.50", tif: GTC}
   - buy: {id: DAY1, by: FUND, qty: 100, price: "49.60"}
   - buy: {id: GTD1, by: FUND, qty: 100, price: "49.40", tif: GTD, expire: "20:00:00"}
+  - buy: {id: GTD2, by: FUND, qty: 100, price: "49.30", tif: GTD, expireDay: 2}   # good until day 2's close
   - buy: {id: STOP1, by: FUND, qty: 10, stop: "52.00", tif: GTC}
   - buy: {id: B, by: MM, qty: 200, price: "50.20"}
   - sell: {id: S, by: ARB, qty: 200, price: "50.20"}
@@ -27,8 +28,8 @@ steps:
         - {type: DayStarted, day: 2}
         - {type: PhaseChanged, symbol: XYZ, phase: OPENING_CALL}
       phase: OPENING_CALL
-      orders: {GTC1: {status: NEW, ahead: 0}, STOP1: {triggered: false}}
-      book: {bids: [["49.50", 100]], asks: []}
+      orders: {GTC1: {status: NEW, ahead: 0}, STOP1: {triggered: false}, GTD2: NEW}
+      book: {bids: [["49.50", 100], ["49.30", 100]], asks: []}
       stats: {XYZ: {open: none, volume: 0, trades: 0}}
       positions: {MM: {XYZ: 200}, ARB: {XYZ: -200}}
 
@@ -39,3 +40,7 @@ steps:
   - expect:
       auction: {auction: OPENING, price: "50.20", volume: 50, rule: REFERENCE_PRICE}
       stats: {XYZ: {open: "50.20", volume: 50}}
+
+  # GTD2 was good until the end of day 2: it expires at day 2's close.
+  - at: "16:05:00"
+  - expect: {orders: {GTD2: EXPIRED, GTC1: NEW}}

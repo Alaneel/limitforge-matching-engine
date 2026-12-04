@@ -937,6 +937,61 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void anExpireTimeOrDateOnALaterDayIsKeptUntilThatDay() throws Exception {
+        FixClient client = connect("LATER");
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        java.time.LocalDate tomorrow = today.plusDays(1);
+        String tomorrowText = tomorrow.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+
+        Message timed = newOrder("G1", '1', 10, "99.00");
+        timed.setChar(59, '6');
+        timed.setUtcTimeStamp(126, java.time.LocalDateTime.of(tomorrow, java.time.LocalTime.of(9, 45)), true);
+        client.send(timed);
+        Message timedAck = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('0', timedAck.getChar(150), timedAck.toString());
+        assertEquals(java.time.LocalDateTime.of(tomorrow, java.time.LocalTime.of(9, 45)), timedAck.getUtcTimeStamp(126));
+
+        Message dated = newOrder("G2", '1', 10, "98.00");
+        dated.setChar(59, '6');
+        dated.setString(432, tomorrowText);
+        client.send(dated);
+        Message datedAck = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('0', datedAck.getChar(150), datedAck.toString());
+        assertEquals(tomorrowText, datedAck.getString(432));
+        assertFalse(datedAck.isSetField(126));
+
+        Message both = newOrder("G3", '1', 10, "98.00");
+        both.setChar(59, '6');
+        both.setString(432, tomorrowText);
+        both.setUtcTimeStamp(126, java.time.LocalDateTime.of(today, java.time.LocalTime.of(15, 0)), true);
+        client.send(both);
+        Message rejected = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', rejected.getChar(150));
+        assertTrue(rejected.getString(58).contains("different days"), rejected.getString(58));
+
+        Message move = replace("G2", "G2-r", "10", "98.00");
+        move.setString(432, tomorrow.plusDays(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        client.send(move);
+        assertTrue(client.next(MsgType.ORDER_CANCEL_REJECT).getString(58).contains("cannot be changed"));
+
+        // Today's 09:45 is not G1's expiry: the next report is the ack of a new order.
+        post("/clock", "{\"to\": \"09:45:00\"}");
+        client.send(newOrder("D1", '1', 10, "97.00"));
+        assertEquals("D1", client.next(MsgType.EXECUTION_REPORT).getString(11));
+
+        post("/steps", "{\"nextDay\": true}");
+        assertEquals("D1", client.next(MsgType.EXECUTION_REPORT).getString(11), "the day order expired at the close");
+        post("/clock", "{\"to\": \"09:45:00\"}");
+        Message timedOut = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("G1", timedOut.getString(11));
+        assertEquals('C', timedOut.getChar(150));
+        post("/clock", "{\"to\": \"16:05:00\"}");
+        Message endOfDay = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("G2", endOfDay.getString(11));
+        assertEquals('C', endOfDay.getChar(150));
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");

@@ -9,9 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.stream.Stream;
+import limitforge.core.CancelReason;
 import limitforge.core.Event;
+import limitforge.core.OrderView;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -666,6 +669,56 @@ class ScenarioTest {
         ScenarioException bad = assertThrows(ScenarioException.class,
             () -> ScenarioParser.parse(base + "  - nextDay: 2\n", null));
         assertTrue(bad.getMessage().contains("nextDay: true"), bad.getMessage());
+    }
+
+    @Test
+    void goodTillDateOrdersCanExpireOnALaterDay() {
+        String yaml = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - at: "10:00:00"
+              # Good till 11:00 tomorrow: today's 11:00 is not its expiry.
+              - buy: {id: T, by: FUND, qty: 10, price: "49.00", tif: GTD, expire: "11:00:00", expireDay: 2}
+              # Good till the end of tomorrow's session (a date with no time).
+              - buy: {id: E, by: FUND, qty: 10, price: "48.00", tif: GTD, expireDay: 2}
+              # Good till the end of today's session.
+              - buy: {id: D, by: FUND, qty: 10, price: "47.00", tif: GTD, expireDay: 1}
+              - at: "11:00:00"
+              - expect: {orders: {T: {status: NEW, expire: "11:00:00", expireDay: 2}, E: NEW, D: NEW}}
+              - nextDay: true
+              - expect: {orders: {T: NEW, E: NEW, D: EXPIRED}}
+              - at: "11:00:00"
+              - expect: {orders: {T: EXPIRED, E: NEW}}
+              - at: "16:05:00"
+              - expect: {orders: {E: EXPIRED}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        OrderView endOfDay = result.venue().order("FUND", "E");
+        // D expired at day 1's close, like a day order; E at day 2's.
+        List<Event> expired = result.venue().events().stream()
+            .filter(e -> e instanceof Event.OrderCancelled c && c.reason() == CancelReason.EXPIRED).toList();
+        assertEquals(List.of(LocalTime.of(16, 5), LocalTime.of(11, 0), LocalTime.of(16, 5)),
+            expired.stream().map(Event::time).toList());
+        assertTrue(Explainer.explain(result.venue(), endOfDay).stream().anyMatch(line -> line.contains("end of day 2")),
+            Explainer.explain(result.venue(), endOfDay).toString());
+
+        String base = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - nextDay: true
+            """;
+        ScenarioRunner.Result late = ScenarioRunner.run(ScenarioParser.parse(base
+            + "  - buy: {id: X, by: FUND, qty: 10, price: \"49.00\", tif: GTD, expireDay: 1}\n"
+            + "  - buy: {id: Y, by: FUND, qty: 10, price: \"49.00\", expireDay: 3}\n", null));
+        assertTrue(late.passed(), late.failures() + " " + late.error());
+        assertEquals(List.of("Expire day 1 is before today, day 2", "Only good-till-date orders take an expire time or date"),
+            late.venue().events().stream().filter(e -> e instanceof Event.OrderRejected)
+                .map(e -> ((Event.OrderRejected) e).text()).toList());
+        assertThrows(ScenarioException.class, () -> ScenarioParser.parse(base
+            + "  - buy: {id: X, by: FUND, qty: 10, price: \"49.00\", tif: GTD, expireDay: 0}\n", null));
     }
 
     @Test

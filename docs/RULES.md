@@ -21,8 +21,8 @@ itself when a price would move too far.
 **Several days**: the `nextDay` step (`Venue.nextDay()`) ends the day and starts the next one at
 the venue's start time, with the same schedule. If the close has not happened yet, the clock first
 moves through it, running the closing call and auction.
-- DAY orders have expired at the close. GTD orders still working expire at the roll, because their
-  expire time is a time of the day they were entered.
+- DAY orders have expired at the close. GTD orders due that day that are still working (their
+  expire time was after the close) expire at the roll; GTD orders for a later day carry over.
 - GTC orders, including waiting stops and icebergs, carry over with their time priority.
 - Each instrument's reference price for auctions and the static price range is its last price,
   normally the closing auction price.
@@ -44,7 +44,9 @@ there are no holidays or weekends.
 - A GTD order expires at its expire time on the virtual clock (`EXPIRED`). At that instant it is
   no longer valid, so it expires before a phase change, auction or flow tick due at the same
   time; orders expiring together go in order of entry. One that expires after the close survives
-  the close, like GTC. The expire time must be later than the current time and only GTD orders
+  the close, like GTC. It may name a later trading day (`expireDay`, numbered from 1), with or
+  without a time; without one it is good until the end of that day's session and expires at its
+  close, like a DAY order on that day. The expiry must be later than now, and only GTD orders
   take one (`INVALID_EXPIRE_TIME`).
 - A market order that finds no liquidity in continuous trading is cancelled (`NO_LIQUIDITY`); an
   IOC remainder is cancelled (`IOC_REMAINDER`); a FOK that cannot fill completely is cancelled
@@ -286,7 +288,7 @@ follows those venues; J.1 is followed for the message itself.
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
-| good till date (TimeInForce 6, ExpireTime 126) | ExecutionReport | ExpireTime echoed (its time of day counts, on the day the order was entered); expiry is ExecType C; it cannot be changed by a replace |
+| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day (consecutive dates from the first day); ExpireDate means the end of that day's session. Both may be sent if they name the same day. Expiry is ExecType C; neither can be changed by a replace |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |

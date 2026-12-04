@@ -293,7 +293,12 @@ final class FixGateway implements Application {
         Character ordType = message.isSetField(40) ? message.getChar(40) : null;
         Character tif = message.isSetField(59) ? message.getChar(59) : null;
         String maxFloor = message.isSetField(111) ? message.getString(111) : null;
-        java.time.LocalTime expireTime = message.isSetField(126) ? message.getUtcTimeStamp(126).toLocalTime() : null;
+        Object expiry = expiry(message);
+        if (expiry instanceof String problem) {
+            sendReplaceReject(sessionId, participant, orig, clOrdId, problem);
+            return;
+        }
+        Expiry expires = (Expiry) expiry;
         OrderView current = live.query(venue -> venue.order(participant, orig));
         if (current != null) {
             boolean currentOnClose = current.timeInForce() == TimeInForce.AT_THE_CLOSE;
@@ -305,7 +310,9 @@ final class FixGateway implements Application {
                 : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
-                : expireTime != null && !expireTime.equals(current.expireTime()) ? "ExpireTime(126) cannot be changed by a replace"
+                : expires != null && !(java.util.Objects.equals(expires.day(), current.expireDay())
+                    && java.util.Objects.equals(expires.time(), current.expireTime()))
+                    ? "ExpireTime(126) and ExpireDate(432) cannot be changed by a replace"
                 : null;
             if (problem != null) {
                 sendReplaceReject(sessionId, participant, orig, clOrdId, problem);
@@ -450,11 +457,46 @@ final class FixGateway implements Application {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MaxFloor(111) must be a whole number");
             return;
         }
-        // ExpireTime (126) is a UTC timestamp; the venue runs one session day, so its time of day is what counts.
-        java.time.LocalTime expireTime = message.isSetField(126)
-            ? message.getUtcTimeStamp(126).toLocalTime() : null;
+        Object expiry = expiry(message);
+        if (expiry instanceof String problem) {
+            sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
+            return;
+        }
+        Expiry expires = (Expiry) expiry;
         live.applyFromFix(new Command.Submit(new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
-            maxFloor, expireTime, stopPrice)));
+            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day())));
+    }
+
+    /** A GTD order's expiry from ExpireTime (126) or ExpireDate (432): trading day and time of day. */
+    private record Expiry(Integer day, java.time.LocalTime time) {
+    }
+
+    /**
+     * The expiry the message asks for, or null if it names none. ExpireTime is a UTC timestamp whose
+     * date picks the trading day; ExpireDate means the end of that day's session. Trading days are
+     * consecutive dates from the first one, which is day 1. Returns a problem text in place of an
+     * expiry when the fields cannot be used.
+     */
+    private Object expiry(Message message) throws FieldNotFound {
+        Expiry fromTime = null;
+        if (message.isSetField(126)) {
+            LocalDateTime time = message.getUtcTimeStamp(126);
+            fromTime = new Expiry(dayOf(time.toLocalDate()), time.toLocalTime());
+        }
+        if (!message.isSetField(432)) return fromTime;
+        LocalDate date;
+        try {
+            date = LocalDate.parse(message.getString(432), java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        } catch (java.time.format.DateTimeParseException e) {
+            return "ExpireDate(432) must be a date written YYYYMMDD";
+        }
+        if (fromTime != null && fromTime.day() != dayOf(date)) return "ExpireDate(432) and ExpireTime(126) name different days";
+        return fromTime != null ? fromTime : new Expiry(dayOf(date), null);
+    }
+
+    private int dayOf(LocalDate date) {
+        long days = java.time.temporal.ChronoUnit.DAYS.between(firstDate, date) + 1;
+        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, days));
     }
 
     private static Long wholeQuantity(String text) {
@@ -484,6 +526,11 @@ final class FixGateway implements Application {
     /** Date of the venue's current trading day, for FIX timestamps. Event-loop thread. */
     LocalDate tradeDate() {
         return firstDate.plusDays(day - 1);
+    }
+
+    /** Date of trading day {@code tradingDay}. */
+    LocalDate dateOf(int tradingDay) {
+        return firstDate.plusDays(tradingDay - 1);
     }
 
     void onEvent(Event event, Venue venue) {
@@ -722,7 +769,11 @@ final class FixGateway implements Application {
             case AT_THE_CLOSE -> '7';
             case GTD -> '6';
         });
-        if (order.expireTime() != null) er.setUtcTimeStamp(126, LocalDateTime.of(tradeDate(), order.expireTime()), true);
+        if (order.expireTime() != null) {
+            er.setUtcTimeStamp(126, LocalDateTime.of(dateOf(order.expireDay()), order.expireTime()), true);
+        } else if (order.expireDay() != null) {
+            er.setString(432, dateOf(order.expireDay()).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        }
         return er;
     }
 

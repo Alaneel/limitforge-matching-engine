@@ -226,7 +226,7 @@ public final class ScenarioParser {
         switch (action) {
             case "buy", "sell" -> {
                 checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire",
-                    "stop"));
+                    "expireDay", "stop"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
                 BigDecimal stop = decimal(node.path("stop"), path + ".stop");
                 String typeText = node.path("type").asText(null);
@@ -248,7 +248,8 @@ public final class ScenarioParser {
                     stp(node.path("stp"), path + ".stp", null),
                     node.has("display") ? quantity(node.get("display"), path + ".display") : 0,
                     node.hasNonNull("expire") ? time(node.get("expire"), path + ".expire", null) : null,
-                    stop));
+                    stop,
+                    node.hasNonNull("expireDay") ? day(node.get("expireDay"), path + ".expireDay") : null));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));
@@ -397,6 +398,12 @@ public final class ScenarioParser {
         if (node.isIntegralNumber()) return node.asLong();
         if (node.isTextual() && node.asText().matches("\\d+")) return Long.parseLong(node.asText());
         throw new ScenarioException(path + ": expected a whole number, got " + node);
+    }
+
+    private static int day(JsonNode node, String path) {
+        if (node.canConvertToInt() && node.isIntegralNumber() && node.asInt() >= 1) return node.asInt();
+        if (node.isTextual() && node.asText().matches("[1-9]\\d{0,8}")) return Integer.parseInt(node.asText());
+        throw new ScenarioException(path + ": expected a trading day number (1 is the first day), got " + node);
     }
 
     private static JsonNode required(JsonNode node, String key, String path) {

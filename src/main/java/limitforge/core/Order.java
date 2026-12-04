@@ -34,8 +34,10 @@ final class Order {
     final long displayQty;
     /** What is left of the current iceberg peak. */
     long peak;
-    /** When a GTD order expires; null otherwise. */
+    /** The time of day a GTD order expires on its expire day; null at that day's close, or if not GTD. */
     final LocalTime expireAt;
+    /** The trading day a GTD order expires on; 0 for other orders. */
+    final int expireDay;
     /** Trigger price of a stop order; null otherwise. */
     BigDecimal stopPrice;
     /** A stop order that has not been triggered yet: off the book, invisible, not in auctions. */
@@ -43,7 +45,7 @@ final class Order {
 
     Order(long orderId, String participant, String clOrdId, String symbol, Side side, OrderType type,
           TimeInForce tif, BigDecimal price, long quantity, String stpGroup, StpMode stpMode,
-          LocalTime acceptedAt, long prioritySeq, long displayQty, LocalTime expireAt, BigDecimal stopPrice) {
+          LocalTime acceptedAt, long prioritySeq, long displayQty, int expireDay, LocalTime expireAt, BigDecimal stopPrice) {
         this.orderId = orderId;
         this.participant = participant;
         this.clOrdId = clOrdId;
@@ -61,6 +63,7 @@ final class Order {
         this.prioritySeq = prioritySeq;
         this.displayQty = displayQty;
         this.expireAt = expireAt;
+        this.expireDay = expireDay;
         this.stopPrice = stopPrice;
         this.waiting = type.isStop();
         showPeak();
@@ -121,6 +124,6 @@ final class Order {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice == null ? null : stopPrice.setScale(Math.max(priceScale, 0)),
-            type.isStop() ? !waiting : null, bustedQty);
+            type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay);
     }
 }
