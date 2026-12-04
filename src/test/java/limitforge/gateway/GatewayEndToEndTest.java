@@ -1276,6 +1276,37 @@ public class GatewayEndToEndTest {
             client.send(cancel("P2", "P5"));
             assertEquals("P5", client.next(MsgType.ORDER_CANCEL_REJECT).getString(11));
 
+            // Pending New describes the order as sent: time in force, peak and expiry.
+            Message gtd = handled(newOrder("P7", '1', 30, "98.00"));
+            gtd.setChar(59, '6');
+            gtd.setString(432, DAY_ONE.plusDays(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+            gtd.setString(111, "10");
+            client.send(gtd);
+            Message pendingGtd = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('A', pendingGtd.getChar(150));
+            assertEquals('6', pendingGtd.getChar(59));
+            assertEquals(gtd.getString(432), pendingGtd.getString(432));
+            if (version.equals("FIX.4.4")) assertEquals("10", pendingGtd.getString(111));
+            client.next(MsgType.EXECUTION_REPORT);
+            Message onClose = handled(newOrder("P8", '1', 10, "98.00"));
+            if (version.equals("FIX.4.4")) onClose.setChar(59, '7');
+            else onClose.setChar(40, 'B'); // limit on close: FIX 4.2 has no TimeInForce 7
+            client.send(onClose);
+            Message pendingOnClose = client.next(MsgType.EXECUTION_REPORT);
+            if (version.equals("FIX.4.4")) assertEquals('7', pendingOnClose.getChar(59));
+            else assertEquals('B', pendingOnClose.getChar(40), "limit on close in FIX 4.2");
+            client.next(MsgType.EXECUTION_REPORT);
+
+            // Faults count answers, not pending reports: dropNext 1 still loses the ack.
+            post("/faults", "{\"by\": \"" + who + "\", \"dropNext\": 1}");
+            client.send(handled(newOrder("P9", '1', 10, "98.00")));
+            assertEquals('A', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            client.send(handled(newOrder("P10", '1', 10, "98.00")));
+            assertEquals('A', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            Message next = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals("P10", next.getString(11), "P9's ack was the one lost");
+            assertEquals('0', next.getChar(150));
+
             post("/faults", "{\"by\": \"" + who + "\", \"pendingStates\": false}");
             client.send(handled(newOrder("P6", '1', 10, "99.00")));
             assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150), "off again");
