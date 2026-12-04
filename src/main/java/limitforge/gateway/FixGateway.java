@@ -58,6 +58,9 @@ final class FixGateway implements Application {
     private final Map<String, Integer> duplicates = new ConcurrentHashMap<>();
     /** participant → how many sequence numbers to skip before its next order-entry response */
     private final Map<String, Integer> gaps = new ConcurrentHashMap<>();
+    private final java.util.Set<String> pendingStates = ConcurrentHashMap.newKeySet();
+    /** Event-loop thread: the new order whose acceptance or rejection gets a Pending New first. */
+    private NewOrder pendingNew;
     private final Map<String, java.util.ArrayDeque<Pending>> pending = new java.util.HashMap<>();
     private final ScheduledExecutorService outbound = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "limitforge-fix-out");
@@ -169,6 +172,17 @@ final class FixGateway implements Application {
         else gaps.put(participant, skip);
     }
 
+    /**
+     * Fault injection: the participant's requests that reach the venue are first answered with a
+     * pending report, as at venues that acknowledge receipt before acting: Pending New (150=A,
+     * 39=A) before an order's acceptance or rejection, Pending Cancel (150=6, 39=6) or Pending
+     * Replace (150=E, 39=E) before the answer to a cancel or replace of a working order.
+     */
+    void pendingStates(String participant, boolean on) {
+        if (on) pendingStates.add(participant);
+        else pendingStates.remove(participant);
+    }
+
     boolean connected(String participant) {
         return sessions.containsKey(participant);
     }
@@ -265,8 +279,12 @@ final class FixGateway implements Application {
         String type = message.getHeader().getString(MsgType.FIELD);
         switch (type) {
             case MsgType.ORDER_SINGLE -> newOrder(message, participant, sessionId);
-            case MsgType.ORDER_CANCEL_REQUEST -> live.applyFromFix(new Command.Cancel(participant,
-                message.getString(41), message.getString(11)));
+            case MsgType.ORDER_CANCEL_REQUEST -> {
+                String orig = message.getString(41);
+                String clOrdId = message.getString(11);
+                live.applyFromFix(new Command.Cancel(participant, orig, clOrdId),
+                    venue -> pendingChange(venue, participant, orig, clOrdId, '6'), null);
+            }
             case MsgType.ORDER_CANCEL_REPLACE_REQUEST -> replace(message, participant, sessionId);
             case MsgType.ORDER_STATUS_REQUEST -> orderStatus(message, participant, sessionId);
             case MsgType.ORDER_MASS_CANCEL_REQUEST -> massCancel(message, participant, sessionId);
@@ -335,7 +353,8 @@ final class FixGateway implements Application {
             }
         }
         BigDecimal stopPrice = message.isSetField(99) ? new BigDecimal(message.getString(99)) : null;
-        live.applyFromFix(new Command.Amend(participant, orig, clOrdId, quantity, price, stopPrice));
+        live.applyFromFix(new Command.Amend(participant, orig, clOrdId, quantity, price, stopPrice),
+            venue -> pendingChange(venue, participant, orig, clOrdId, 'E'), null);
     }
 
     /**
@@ -544,8 +563,9 @@ final class FixGateway implements Application {
             return;
         }
         Expiry expires = (Expiry) expiry;
-        live.applyFromFix(new Command.Submit(new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
-            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day())));
+        NewOrder order = new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
+            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day());
+        live.applyFromFix(new Command.Submit(order), venue -> pendingNew = pendingStates.contains(participant) ? order : null, null);
     }
 
     /** A GTD order's expiry from ExpireTime (126) or ExpireDate (432): trading day and time of day. */
@@ -628,14 +648,56 @@ final class FixGateway implements Application {
         if (event instanceof Event.DayStarted started) day = started.day();
         marketData.onEvent(event);
         securityStatus.onEvent(event, venue);
+        if (pendingNew != null && (event instanceof Event.OrderAccepted || event instanceof Event.OrderRejected)) {
+            NewOrder order = pendingNew;
+            pendingNew = null;
+            if (order.participant().equals(participantOf(event)) && order.clOrdId().equals(clOrdIdOf(event))) {
+                send(order.participant(), pendingNewReport(order, event));
+            }
+        }
         Message message = toFix(event, venue);
         if (message == null) return;
-        String participant = participantOf(event);
+        send(participantOf(event), message);
+    }
+
+    /** Sends to the participant's session, if connected, and copies to drop copy sessions. Event-loop thread. */
+    private void send(String participant, Message message) {
         // Copies are made before the original is queued: sending converts a message in place for FIX 4.2.
         if (!options.dropCopies.isEmpty()) dropCopies(participant, message);
         SessionID sessionId = sessions.get(participant);
         if (sessionId == null) return;
         deliver(participant, sessionId, message);
+    }
+
+    private static String clOrdIdOf(Event event) {
+        if (event instanceof Event.OrderAccepted e) return e.clOrdId();
+        if (event instanceof Event.OrderRejected e) return e.clOrdId();
+        return null;
+    }
+
+    /** Pending New: the order as received, nothing done yet. OrderID is NONE for an order the venue rejects. */
+    private Message pendingNewReport(NewOrder order, Event event) {
+        String orderId = event instanceof Event.OrderAccepted accepted ? Long.toString(accepted.orderId()) : "NONE";
+        Message er = report(orderId, order.clOrdId(), null, 'A', 'A', order.symbol(), order.side(), 0, order.quantity(),
+            BigDecimal.ZERO, event);
+        er.setString(38, Long.toString(order.quantity()));
+        er.setChar(40, ordType(order.orderType()));
+        if (order.price() != null) er.setString(44, order.price().toPlainString());
+        if (order.stopPrice() != null) er.setString(99, order.stopPrice().toPlainString());
+        return er;
+    }
+
+    /**
+     * Pending Cancel or Pending Replace before the venue acts on a cancel or replace of a working
+     * order: the order as it stands, with the request's ClOrdID. Event-loop thread.
+     */
+    private void pendingChange(Venue venue, String participant, String origClOrdId, String clOrdId, char state) {
+        if (!pendingStates.contains(participant)) return;
+        OrderView order = venue.order(participant, origClOrdId);
+        if (order == null || order.status().isDone()) return;
+        Message er = executionReport(order, state, clOrdId, origClOrdId, venue.now());
+        er.setChar(39, state);
+        send(participant, er);
     }
 
     /**

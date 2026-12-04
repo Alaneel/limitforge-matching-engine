@@ -32,6 +32,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Replace below the filled quantity | 150=5, 39=2 (Filled), OrderQty = CumQty | Treat the order as finished | Amend a partly filled order to less than its CumQty |
 | Priority after an amend | Quantity down keeps priority; price change or quantity up loses it | Don't assume an amend keeps your place | [amend-and-priority](../examples/amend-and-priority.yaml) |
 | Unknown order | OrderCancelReject, CxlRejReason 1 | Reconcile with an OrderStatusRequest | Cancel a ClOrdID that was never sent |
+| Pending states | 150=A, 39=A (Pending New) before the ack or reject; 150=6/39=6 (Pending Cancel) or 150=E/39=E (Pending Replace) before the answer to a cancel or replace, showing the order as it stands | Keep the order in its pending state until the answer; after an OrderCancelReject go back to the status it carries; don't treat Pending New as accepted | `POST /faults {"by": "MY-ALGO", "pendingStates": true}` |
 
 ## Lost, late and repeated messages
 

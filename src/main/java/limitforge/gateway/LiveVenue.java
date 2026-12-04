@@ -159,14 +159,24 @@ public final class LiveVenue implements AutoCloseable {
      * events it produced (before market data is published).
      */
     void applyFromFix(Command command, java.util.function.BiConsumer<Venue, List<Event>> after) {
+        applyFromFix(command, null, after);
+    }
+
+    /**
+     * As {@link #applyFromFix(Command, java.util.function.BiConsumer)}, calling {@code before} on the
+     * event loop with the venue as it is just before the command (clock already moved).
+     */
+    void applyFromFix(Command command, java.util.function.Consumer<Venue> before,
+                      java.util.function.BiConsumer<Venue, List<Event>> after) {
         submit(() -> {
             syncClock();
+            if (before != null) before.accept(session.venue());
             Step step = new Step(0, null, command);
-            long before = session.venue().lastSeq();
+            long lastSeq = session.venue().lastSeq();
             try {
                 session.execute(step);
                 record(step);
-                if (after != null) after.accept(session.venue(), session.venue().eventsAfter(before));
+                if (after != null) after.accept(session.venue(), session.venue().eventsAfter(lastSeq));
             } finally {
                 publishMarketData();
             }
