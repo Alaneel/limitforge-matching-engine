@@ -302,7 +302,7 @@ final class MarketDataFeed {
      * 7 quiescent, 9 unscheduled intraday auction (a volatility interruption; value from later FIX
      * versions, as FIX 4.4 leaves 625 open).
      */
-    private static String sessionSubId(Phase phase) {
+    static String sessionSubId(Phase phase) {
         return switch (phase) {
             case OPENING_CALL -> "2";
             case CONTINUOUS -> "3";

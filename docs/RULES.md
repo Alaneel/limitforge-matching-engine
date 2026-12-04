@@ -311,6 +311,25 @@ mass cancel in 4.2):
 Fields are dropped by checking QuickFIX/J's FIX42 dictionary, and a test client validating
 against it receives every message type the venue sends.
 
+### Security status
+
+SecurityStatusRequest (e) with SubscriptionRequestType 0 (now), 1 (now and on every phase change)
+or 2 (stop) answers with SecurityStatus (f) on the order-entry session, in the same stream as the
+participant's execution reports, so a trading system can stop sending orders when trading stops.
+SecurityStatusReqID (324) is echoed, and TransactTime is the venue's virtual time.
+
+| Phase | SecurityTradingStatus (326) | TradingSessionSubID (625) |
+| --- | --- | --- |
+| opening call, closing call | 21 pre-open (orders collect for an auction) | 2, 4 |
+| continuous | 17 ready to trade; 3 resume when it follows a halt or interruption | 3 |
+| halted | 2 trading halt | 7 |
+| volatility interruption | 2 trading halt; Text gives the end of its call phase, or says it is extended | 9 |
+| closed | 18 not available (end of session) | 5 |
+| unknown symbol | 20 unknown or invalid | — |
+
+FIX 4.4 has no pre-close value, so the closing call is 21 as well; 625 tells the two apart. FIX
+4.2 has neither 21 nor 625, so a 4.2 subscriber gets the call phases without a status.
+
 ### Market data
 
 MarketDataRequest (V) with SubscriptionRequestType 0 (snapshot) or 1 (snapshot + updates), any

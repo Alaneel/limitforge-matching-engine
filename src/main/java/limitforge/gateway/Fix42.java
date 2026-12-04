@@ -59,6 +59,8 @@ final class Fix42 {
             if (message.isSetField(102) && !DICTIONARY.isFieldValue(102, message.getString(102))) message.setInt(102, 2);
             // ExecRestatementReason: 4.2 has 0-5 only (no 8, market option, used for triggered stops); the Text says why.
             if (message.isSetField(378) && !DICTIONARY.isFieldValue(378, message.getString(378))) message.removeField(378);
+            // SecurityTradingStatus: 4.2 stops at 20 (no 21 pre-open); the status is left out rather than guessed.
+            if (message.isSetField(326) && !DICTIONARY.isFieldValue(326, message.getString(326))) message.removeField(326);
             prune(message, type);
             return message;
         } catch (FieldNotFound e) {

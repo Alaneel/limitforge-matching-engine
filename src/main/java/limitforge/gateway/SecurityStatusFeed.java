@@ -1,0 +1,120 @@
+package limitforge.gateway;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import limitforge.core.Event;
+import limitforge.core.Phase;
+import limitforge.core.Venue;
+import quickfix.FieldNotFound;
+import quickfix.Message;
+import quickfix.SessionID;
+
+/**
+ * SecurityStatusRequest (e) → SecurityStatus (f): tells a trading system, on its order-entry
+ * session, whether an instrument can trade now. A subscription gets the current status and then
+ * one message per phase change, in the same per-participant stream as its execution reports.
+ *
+ * <p>SecurityTradingStatus (326) says what the client may expect: 21 pre-open (orders collect for an
+ * auction), 17 ready to trade, 3 resume (continuous trading again after a halt or interruption),
+ * 2 trading halt (halt or volatility interruption), 18 end of session, 20 unknown symbol.
+ * TradingSessionSubID (625) gives the exact phase, as in market data. Only touched on the venue's
+ * event-loop thread.
+ */
+final class SecurityStatusFeed {
+    private final FixGateway gateway;
+    private final LocalDate sessionDate;
+    /** key participant + '\0' + SecurityStatusReqID */
+    private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
+    private final Map<String, Phase> lastPhase = new HashMap<>();
+
+    private record Subscription(String participant, SessionID sessionId, String reqId, String symbol) {
+    }
+
+    SecurityStatusFeed(FixGateway gateway, LocalDate sessionDate) {
+        this.gateway = gateway;
+        this.sessionDate = sessionDate;
+    }
+
+    void request(Message request, String participant, SessionID sessionId, Venue venue) throws FieldNotFound {
+        String reqId = request.getString(324);
+        String symbol = request.getString(55);
+        char subscription = request.getChar(263);
+        String key = participant + '\0' + reqId;
+        if (subscription == '2') {
+            subscriptions.remove(key);
+            return;
+        }
+        if (!venue.symbols().contains(symbol)) {
+            Message status = message(reqId, symbol, venue.now());
+            status.setInt(326, 20);
+            status.setString(58, "Unknown symbol " + symbol);
+            gateway.deliver(participant, sessionId, status);
+            return;
+        }
+        if (subscription == '1') subscriptions.put(key, new Subscription(participant, sessionId, reqId, symbol));
+        gateway.deliver(participant, sessionId, status(reqId, symbol, venue, false));
+    }
+
+    void onEvent(Event event, Venue venue) {
+        if (!(event instanceof Event.PhaseChanged change)) return;
+        Phase previous = lastPhase.put(change.symbol(), change.phase());
+        boolean resumed = change.phase() == Phase.CONTINUOUS
+            && (previous == Phase.HALTED || previous == Phase.VOLATILITY_INTERRUPTION);
+        for (Subscription sub : subscriptions.values()) {
+            if (sub.symbol().equals(change.symbol())) {
+                gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), sub.symbol(), venue, resumed));
+            }
+        }
+    }
+
+    void disconnected(String participant) {
+        subscriptions.values().removeIf(sub -> sub.participant().equals(participant));
+    }
+
+    /** The venue was reset: subscribers get the current status again. */
+    void reset(Venue venue) {
+        lastPhase.clear();
+        for (String symbol : venue.symbols()) lastPhase.put(symbol, venue.phase(symbol));
+        for (Subscription sub : subscriptions.values()) {
+            gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), sub.symbol(), venue, false));
+        }
+    }
+
+    private Message status(String reqId, String symbol, Venue venue, boolean resumed) {
+        Phase phase = venue.phase(symbol);
+        Message status = message(reqId, symbol, venue.now());
+        status.setInt(326, switch (phase) {
+            case OPENING_CALL, CLOSING_CALL -> 21;
+            case CONTINUOUS -> resumed ? 3 : 17;
+            case HALTED, VOLATILITY_INTERRUPTION -> 2;
+            case CLOSED -> 18;
+        });
+        status.setString(625, MarketDataFeed.sessionSubId(phase));
+        status.setString(58, switch (phase) {
+            case OPENING_CALL -> "Opening call: orders collect for the opening auction";
+            case CONTINUOUS -> "Continuous trading";
+            case CLOSING_CALL -> "Closing call: orders collect for the closing auction";
+            case HALTED -> "Halted: orders collect for a re-opening auction";
+            case VOLATILITY_INTERRUPTION -> {
+                LocalTime ends = venue.interruptionEnds(symbol);
+                yield "Volatility interruption: orders collect for an auction"
+                    + (ends == null ? ", extended until resumed" : " at " + ends);
+            }
+            case CLOSED -> "Closed";
+        });
+        return status;
+    }
+
+    private Message message(String reqId, String symbol, LocalTime time) {
+        Message status = new quickfix.fix44.SecurityStatus();
+        status.setString(324, reqId);
+        status.setString(55, symbol);
+        status.setBoolean(325, false); // UnsolicitedIndicator N: sent because of the request
+        status.setUtcTimeStamp(60, LocalDateTime.of(sessionDate, time), true);
+        return status;
+    }
+}

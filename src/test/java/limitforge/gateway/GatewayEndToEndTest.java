@@ -452,6 +452,59 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void securityStatusFollowsHaltsInterruptionsAndTheClose() throws Exception {
+        FixClient client = connect("STATUS");
+        client.send(securityStatusRequest("S1", "DEMO", '1'));
+        Message now = client.next(MsgType.SECURITY_STATUS);
+        assertEquals("S1", now.getString(324));
+        assertEquals(17, now.getInt(326), "ready to trade");
+        assertEquals("3", now.getString(625));
+
+        post("/steps", "{\"halt\": \"DEMO\"}");
+        Message halted = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(2, halted.getInt(326));
+        assertEquals("7", halted.getString(625));
+        post("/steps", "{\"resume\": \"DEMO\"}");
+        assertEquals(3, client.next(MsgType.SECURITY_STATUS).getInt(326), "resume, after the re-opening auction");
+
+        client.send(securityStatusRequest("S2", "NOPE", '0'));
+        Message unknown = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(20, unknown.getInt(326));
+        assertEquals("Unknown symbol NOPE", unknown.getString(58));
+
+        // A volatility interruption is a halt with an auction at its end; trading then resumes.
+        client.send(securityStatusRequest("S3", "VOLA", '1'));
+        assertEquals(17, client.next(MsgType.SECURITY_STATUS).getInt(326));
+        post("/steps", "[{\"sell\": {\"id\": \"V1\", \"by\": \"MM\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"102.00\"}},"
+            + "{\"buy\": {\"id\": \"V2\", \"by\": \"FUND\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"102.00\"}}]");
+        Message interrupted = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(2, interrupted.getInt(326));
+        assertEquals("9", interrupted.getString(625));
+        assertTrue(interrupted.getString(58).contains("at 09:31:30"), interrupted.getString(58));
+        post("/clock", "{\"to\": \"09:31:30\"}");
+        assertEquals(3, client.next(MsgType.SECURITY_STATUS).getInt(326));
+
+        // Unsubscribed from DEMO: its halt is not reported; VOLA's closing call and close are.
+        client.send(securityStatusRequest("S1", "DEMO", '2'));
+        post("/steps", "{\"halt\": \"DEMO\"}");
+        FixClient old = new FixClient("OLD-STATUS", live.fixPort(), "FIX.4.2");
+        clients.add(old);
+        old.send(securityStatusRequest("O1", "VOLA", '1'));
+        assertEquals(17, old.next(MsgType.SECURITY_STATUS).getInt(326));
+        post("/clock", "{\"to\": \"17:00:00\"}");
+        Message closingCall = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(21, closingCall.getInt(326), "pre-open: orders collect for an auction");
+        assertEquals("4", closingCall.getString(625));
+        Message closed = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(18, closed.getInt(326));
+        assertEquals("5", closed.getString(625));
+        assertNull(client.inbox.poll(300, TimeUnit.MILLISECONDS), "nothing about DEMO");
+        Message oldCall = old.next(MsgType.SECURITY_STATUS);           // arrives only if valid FIX 4.2
+        assertFalse(oldCall.isSetField(326), "FIX 4.2 has no pre-open status");
+        assertEquals(18, old.next(MsgType.SECURITY_STATUS).getInt(326));
+    }
+
+    @Test
     void aStopOrderIsRestatedWhenTriggeredAndThenFills() throws Exception {
         post("/steps", "[{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}},"
             + "{\"sell\": {\"id\": \"A2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.20\"}}]");
@@ -993,6 +1046,14 @@ public class GatewayEndToEndTest {
         order.setChar(59, '0');
         order.setUtcTimeStamp(60, java.time.LocalDateTime.now(), true);
         return order;
+    }
+
+    private static Message securityStatusRequest(String reqId, String symbol, char subscription) {
+        Message request = new quickfix.fix44.SecurityStatusRequest();
+        request.setString(324, reqId);
+        request.setString(55, symbol);
+        request.setChar(263, subscription);
+        return request;
     }
 
     private static Message cancel(String origClOrdId, String clOrdId) {
