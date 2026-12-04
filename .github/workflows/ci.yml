@@ -33,6 +33,13 @@ jobs:
       - name: Run example scenarios with the CLI
         run: java -jar target/limitforge.jar test examples --junit target/limitforge-report.xml
 
+      # A FIX client with no shared code (hand-built messages over a socket), as a Python team would use it.
+      - name: Python client against a live venue
+        run: |
+          java -jar target/limitforge.jar serve > serve.log 2>&1 &
+          cd examples/python
+          python3 -m unittest -v test_order_flow.py || { cat ../../serve.log; exit 1; }
+
       - name: Keep the scenario report
         if: always()
         uses: actions/upload-artifact@v4
