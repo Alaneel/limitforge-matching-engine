@@ -78,6 +78,7 @@ final class FixGateway implements Application {
     private int day = 1;
     private final MarketDataFeed marketData = new MarketDataFeed(this);
     private final SecurityStatusFeed securityStatus = new SecurityStatusFeed(this);
+    private final TradingSessionFeed tradingSession = new TradingSessionFeed(this);
     private SocketAcceptor acceptor;
     private int port;
 
@@ -340,6 +341,14 @@ final class FixGateway implements Application {
                 return null;
             });
             case MsgType.SECURITY_LIST_REQUEST -> securityList(message, participant, sessionId);
+            case MsgType.TRADING_SESSION_STATUS_REQUEST -> live.query(venue -> {
+                try {
+                    tradingSession.request(message, participant, sessionId, venue);
+                } catch (FieldNotFound e) {
+                    throw new IllegalArgumentException("TradingSessionStatusRequest is missing tag " + e.field, e);
+                }
+                return null;
+            });
             default -> throw new UnsupportedMessageType();
         }
     }
@@ -779,6 +788,7 @@ final class FixGateway implements Application {
         if (event instanceof Event.DayStarted started) day = started.day();
         marketData.onEvent(event);
         securityStatus.onEvent(event, venue);
+        tradingSession.onEvent(event, venue);
         if (pendingNew != null && (event instanceof Event.OrderAccepted || event instanceof Event.OrderRejected)) {
             NewOrder order = pendingNew;
             pendingNew = null;
@@ -870,6 +880,7 @@ final class FixGateway implements Application {
     void marketDataDisconnected(String participant) {
         marketData.disconnected(participant);
         securityStatus.disconnected(participant);
+        tradingSession.disconnected(participant);
     }
 
     /** Event-loop thread: the venue was reset; subscribers get a fresh snapshot. */
@@ -879,6 +890,7 @@ final class FixGateway implements Application {
         marketData.reset();
         marketData.flush(venue);
         securityStatus.reset(venue);
+        tradingSession.reset(venue);
     }
 
     /**

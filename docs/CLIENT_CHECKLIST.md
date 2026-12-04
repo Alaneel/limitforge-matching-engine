@@ -58,6 +58,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 
 | Situation | What the venue sends | What your system must do | How to make it happen |
 | --- | --- | --- | --- |
+| Session schedule | TradingSessionStatus (h) after TradingSessionStatusRequest (g) 263=1: 340=4 pre-open, 2 open, 5 pre-close, 3 closed, with today's open, closing call and close times (341–344) | Drive start-of-day and end-of-day logic from it rather than a hard-coded clock; on an early close day the times change | `POST /clock` through 09:30, 16:00 and 16:05; an `earlyCloses` day |
 | Halt | SecurityStatus 326=2 (subscribe with SecurityStatusRequest); market data 625=7; orders are accepted but nothing trades | Stop expecting fills; decide whether to keep orders in a re-opening auction | `POST /steps {"halt": "DEMO"}`, then `{"resume": "DEMO"}` |
 | Volatility interruption | 326=2, 625=9; IOC/FOK orders that would trade outside the range are cancelled with Text `OUTSIDE_PRICE_RANGE` | Expect IOCs to come back unfilled while the market looks liquid | An instrument with price ranges ([example](../examples/volatility-interruption.yaml)) |
 | Auctions | No fills during the call; indicative price and imbalance in market data; one uncrossing | Don't treat a resting crossed order as an error in a call phase | [closing-auction-imbalance](../examples/closing-auction-imbalance.yaml) |
