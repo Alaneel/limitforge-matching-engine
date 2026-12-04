@@ -135,6 +135,7 @@ class OrderFlowTest(unittest.TestCase):
         instruments = self.fix.instruments("REF1")
         self.assertEqual(instruments["DEMO"]["lot"], 1)
         self.assertEqual(instruments["DEMO"]["tick"], "0.01")
+        self.assertEqual(set(instruments["DEMO"]), {"lot", "tick", "currency"})
 
     def test_pending_states_come_before_the_answer(self):
         """A venue that acknowledges receipt first: Pending New, then New; Pending Cancel, then Cancelled."""

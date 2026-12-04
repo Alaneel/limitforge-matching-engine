@@ -96,6 +96,16 @@ class ScenarioTest {
               - expect: {fills: []}
             """));
         assertTrue(unknownExpectation.getMessage().contains("fills"), unknownExpectation.getMessage());
+
+        for (String currency : new String[] {"\"\"", "usd", "DOLLAR"}) {
+            ScenarioException badCurrency = assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
+                name: bad currency
+                instruments:
+                  - {symbol: XYZ, currency: %s}
+                steps: []
+                """.formatted(currency), null), currency);
+            assertTrue(badCurrency.getMessage().contains("ISO 4217"), badCurrency.getMessage());
+        }
     }
 
     @Test

@@ -414,12 +414,16 @@ only to its own orders' reports, never to copies; `ackDelayMs` delays everything
 ### Instrument list
 
 SecurityListRequest (x), FIX 4.4 only, with SecurityListRequestType (559) 4 (every instrument) or
-0 (the one in Symbol), as a snapshot, answers with one SecurityList (y): SecurityReqID echoed,
-SecurityResponseID, SecurityRequestResult (560) 0, TotNoRelatedSym and LastFragment Y, and per
+0 (the one in Symbol), as a snapshot and optionally only instruments in Currency (15), answers with
+one SecurityList (y): SecurityReqID echoed, SecurityResponseID `SL-<SecurityReqID>`,
+SecurityRequestResult (560) 0, TotNoRelatedSym and LastFragment Y, and per
 instrument Symbol, Currency (if configured), RoundLot (561) and MinTradeVol (562), both the lot
-size, and Text `tick <size>`: FIX 4.4 has no tick size field. An unknown symbol gets result 2 (no
-instruments found); other request types and subscriptions (263 other than 0) get result 1
-(invalid or unsupported request), with no instruments. FIX 4.2 has no SecurityList; its sessions
+size, and Text `tick <size>`: FIX 4.4 has no tick size field. No match gets result 2 (no instruments
+found); types 1–3 (security type, product, trading session), type 0 without a Symbol and
+subscriptions (263 other than 0) get result 1 (invalid or unsupported request), with no
+instruments. A missing or out-of-range 559 is refused with a session Reject by the dictionary.
+Instruments are listed whatever the participant's permitted currencies. Instrument currencies
+must be three-letter ISO 4217 codes. FIX 4.2 has no SecurityList; its sessions
 get a session-level Reject.
 
 ### Security status

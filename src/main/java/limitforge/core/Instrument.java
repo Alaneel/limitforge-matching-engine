@@ -37,6 +37,10 @@ public record Instrument(
         tickSize = tickSize == null ? new BigDecimal("0.01") : tickSize;
         if (tickSize.signum() <= 0) throw new IllegalArgumentException(symbol + ": tickSize must be positive");
         if (lotSize <= 0) throw new IllegalArgumentException(symbol + ": lotSize must be positive");
+        // It goes out in FIX Currency (15), so it must be a code a counterparty accepts.
+        if (currency != null && !currency.matches("[A-Z]{3}")) {
+            throw new IllegalArgumentException(symbol + ": currency '" + currency + "' must be a three-letter ISO 4217 code such as USD");
+        }
         if (referencePrice != null) {
             if (referencePrice.signum() <= 0) {
                 throw new IllegalArgumentException(symbol + ": referencePrice must be positive");

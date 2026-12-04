@@ -38,9 +38,10 @@ def decode(raw: bytes) -> dict:
     return fields
 
 
-def entries(message: dict, count_tag: int, first_tag: int) -> list:
-    """The repeating group counted by count_tag as a list of {tag: value}; each entry starts with
-    first_tag, the group's first field."""
+def entries(message: dict, count_tag: int, first_tag: int, tags: set) -> list:
+    """The repeating group counted by count_tag as a list of {tag: value}. Each entry starts with
+    first_tag, the group's first field; tags are the fields the group may hold, and the first
+    other field ends it. Nested groups are not supported."""
     groups, inside = [], False
     for tag, value in message["pairs"]:
         if tag == count_tag:
@@ -48,6 +49,8 @@ def entries(message: dict, count_tag: int, first_tag: int) -> list:
             continue
         if not inside:
             continue
+        if tag != first_tag and tag not in tags:
+            break
         if tag == first_tag:
             groups.append({})
         if groups:
@@ -154,7 +157,7 @@ class FixSession:
         if answer.get(35) != "y" or answer.get(560) != "0":
             raise RuntimeError(f"security list refused: {answer}")
         return {entry[55]: {"lot": int(entry[561]), "tick": entry[58].removeprefix("tick "), "currency": entry.get(15)}
-                for entry in entries(answer, 146, 55)}
+                for entry in entries(answer, 146, 55, {15, 561, 562, 58})}
 
     def mass_cancel(self, cl_ord_id, symbol=None):
         """OrderMassCancelRequest for one instrument, or for all orders if symbol is None."""
