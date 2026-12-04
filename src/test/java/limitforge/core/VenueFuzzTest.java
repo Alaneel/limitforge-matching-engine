@@ -166,7 +166,14 @@ class VenueFuzzTest {
             assertEquals(tally[0] + 1, event.seq(), where + ": sequence gap");
             tally[0] = event.seq();
             if (event instanceof Event.Fill fill) tally[1] += fill.quantity();
-            if (event instanceof Event.Trade trade) tally[2] += trade.quantity();
+            if (event instanceof Event.Trade trade) {
+                tally[2] += trade.quantity();
+                assertTrue(trade.quantity() > 0, where + ": zero-quantity trade " + trade);
+            }
+            if (event instanceof Event.OrderCancelled cancelled && cancelled.cumQty() > 0
+                && venue.order(cancelled.orderId()).timeInForce() == TimeInForce.FOK) {
+                fail(where + ": fill-or-kill order partly filled " + cancelled);
+            }
         }
         long filled = tally[1];
         long traded = tally[2];
