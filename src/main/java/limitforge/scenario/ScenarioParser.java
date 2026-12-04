@@ -86,12 +86,11 @@ public final class ScenarioParser {
             if (!list.isArray()) throw new ScenarioException("venue.holidays: expected a list of dates like \"2027-01-18\"");
             for (int i = 0; i < list.size(); i++) holidays.add(date(list.get(i), "venue.holidays[" + i + "]"));
         }
-        limitforge.core.TradingCalendar calendar = new limitforge.core.TradingCalendar(first, holidays);
-        if (first != null && !calendar.isTradingDate(first)) {
+        if (first != null && !new limitforge.core.TradingCalendar(null, holidays).isTradingDate(first)) {
             throw new ScenarioException("venue.date: " + first + " is a " + (holidays.contains(first) ? "holiday" : first.getDayOfWeek()
                 .toString().toLowerCase()) + ", not a trading day");
         }
-        return calendar;
+        return new limitforge.core.TradingCalendar(first, holidays);
     }
 
     private static java.time.LocalDate date(JsonNode node, String path) {

@@ -102,6 +102,9 @@ final class HttpApi {
                 if (!body.hasNonNull("by")) throw new IllegalArgumentException("body must name a participant: {\"by\": …}");
                 String by = body.get("by").asText();
                 boolean disconnect = body.path("disconnect").asBoolean(false);
+                if (body.path("gapNext").asLong() > FixGateway.MAX_GAP) {
+                    throw new IllegalArgumentException("gapNext must be at most " + FixGateway.MAX_GAP);
+                }
                 if (disconnect && !live.fix().connected(by)) {
                     json(exchange, 409, error(by + " has no FIX session to disconnect"));
                     return;

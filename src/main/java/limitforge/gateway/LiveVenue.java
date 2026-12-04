@@ -70,12 +70,10 @@ public final class LiveVenue implements AutoCloseable {
         // Drop copy sessions are participants of the venue's configuration, so they survive a reset
         // and are in the journal's configuration.
         for (String session : options.dropCopies.keySet()) options.venue = options.venue.withParticipant(Participant.of(session));
-        // FIX dates start on a fixed date: the one asked for, or today. The journal keeps it.
+        // FIX dates start on a fixed date: the one asked for, or the first trading date from today.
+        // The journal keeps it. A first date that is not a trading date is refused.
         limitforge.core.TradingCalendar calendar = options.venue.calendar();
         if (options.date != null) calendar = new limitforge.core.TradingCalendar(options.date, calendar.holidays());
-        if (calendar.firstDate() != null && !calendar.isTradingDate(calendar.firstDate())) {
-            throw new IllegalArgumentException("the first trading date " + calendar.firstDate() + " is a weekend day or holiday");
-        }
         options.venue = options.venue.withCalendar(calendar.startingOn(java.time.LocalDate.now(java.time.ZoneOffset.UTC)));
         LiveVenue live = new LiveVenue(options);
         live.call(() -> {

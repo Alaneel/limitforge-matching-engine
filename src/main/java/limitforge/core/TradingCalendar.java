@@ -10,7 +10,8 @@ import java.util.Set;
  * Sundays and the listed holidays. The venue itself only counts days ({@link Venue#day()}); dates
  * are needed where the outside world sees them, such as FIX timestamps and expiry dates.
  *
- * @param firstDate the first trading day, or null for the date the venue starts (UTC)
+ * @param firstDate the first trading day, or null for the first trading date on or after the day the
+ *                  venue starts (UTC)
  * @param holidays  dates without trading
  */
 public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays) {
@@ -18,15 +19,28 @@ public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays) {
 
     public TradingCalendar {
         holidays = holidays == null ? Set.of() : Set.copyOf(holidays);
+        if (firstDate != null && !isTradingDate(firstDate, holidays)) {
+            throw new IllegalArgumentException("the first trading date " + firstDate + " is a weekend day or holiday");
+        }
     }
 
-    /** This calendar with its first date fixed: {@code today} if it had none. */
+    /**
+     * This calendar with its first date fixed: if it had none, the first trading date on or after
+     * {@code today} (a venue started on a Saturday trades for Monday's date).
+     */
     public TradingCalendar startingOn(LocalDate today) {
-        return firstDate != null ? this : new TradingCalendar(today, holidays);
+        if (firstDate != null) return this;
+        LocalDate first = today;
+        while (!isTradingDate(first)) first = first.plusDays(1);
+        return new TradingCalendar(first, holidays);
     }
 
     /** Not a Saturday, Sunday or holiday. */
     public boolean isTradingDate(LocalDate date) {
+        return isTradingDate(date, holidays);
+    }
+
+    private static boolean isTradingDate(LocalDate date, Set<LocalDate> holidays) {
         DayOfWeek day = date.getDayOfWeek();
         return day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY && !holidays.contains(date);
     }
@@ -56,12 +70,6 @@ public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays) {
                 && h.getDayOfWeek() != DayOfWeek.SATURDAY && h.getDayOfWeek() != DayOfWeek.SUNDAY)
             .count();
         return (int) Math.min(Integer.MAX_VALUE, 1 + tradingAfterFirst);
-    }
-
-    /** Whether {@code date} is the date of a trading day (rather than a weekend or holiday after one). */
-    public boolean isDateOfItsDay(LocalDate date) {
-        int day = day(date);
-        return day >= 1 && (day == 1 ? date.equals(first()) : isTradingDate(date));
     }
 
     private LocalDate first() {

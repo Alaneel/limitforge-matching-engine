@@ -29,12 +29,12 @@ class TradingCalendarTest {
         assertEquals(1, calendar.day(FRI.plusDays(1)), "Saturday belongs to Friday");
         assertEquals(1, calendar.day(MON_HOLIDAY));
         assertEquals(2, calendar.day(LocalDate.of(2027, 1, 12)));
-        assertTrue(calendar.isDateOfItsDay(FRI));
-        assertFalse(calendar.isDateOfItsDay(MON_HOLIDAY));
-        assertTrue(calendar.isDateOfItsDay(LocalDate.of(2027, 1, 12)));
+        assertTrue(calendar.isTradingDate(FRI));
+        assertFalse(calendar.isTradingDate(MON_HOLIDAY));
+        assertTrue(calendar.isTradingDate(LocalDate.of(2027, 1, 12)));
         for (int day = 1; day <= 400; day++) {
             assertEquals(day, calendar.day(calendar.date(day)), "day " + day);
-            assertTrue(calendar.isDateOfItsDay(calendar.date(day)));
+            assertTrue(calendar.isTradingDate(calendar.date(day)));
         }
         // Far ahead: counted, not walked; about 261 weekdays a year.
         int far = calendar.day(LocalDate.of(9999, 12, 31));
@@ -42,15 +42,15 @@ class TradingCalendarTest {
     }
 
     @Test
-    void aFirstDateOnAWeekendIsStillDayOne() {
-        // A server started on a Saturday without a date: day 1 is that Saturday, day 2 the Monday.
-        TradingCalendar saturday = TradingCalendar.DEFAULT.startingOn(LocalDate.of(2027, 1, 9));
-        assertEquals(LocalDate.of(2027, 1, 9), saturday.date(1));
-        assertEquals(LocalDate.of(2027, 1, 11), saturday.date(2));
-        assertEquals(1, saturday.day(LocalDate.of(2027, 1, 10)));
-        assertEquals(2, saturday.day(LocalDate.of(2027, 1, 11)));
-        assertTrue(saturday.isDateOfItsDay(LocalDate.of(2027, 1, 9)));
-        assertFalse(saturday.isDateOfItsDay(LocalDate.of(2027, 1, 10)));
+    void aVenueStartedOnAWeekendOrHolidayTradesForTheNextTradingDate() {
+        // A server started on a Saturday without a date, Monday being a holiday: day 1 is Tuesday.
+        TradingCalendar saturday = new TradingCalendar(null, Set.of(LocalDate.of(2027, 1, 11)))
+            .startingOn(LocalDate.of(2027, 1, 9));
+        assertEquals(LocalDate.of(2027, 1, 12), saturday.firstDate());
+        assertEquals(LocalDate.of(2027, 1, 13), saturday.date(2));
+        assertEquals(LocalDate.of(2027, 1, 8), TradingCalendar.DEFAULT.startingOn(LocalDate.of(2027, 1, 8)).firstDate());
         assertThrows(IllegalStateException.class, () -> TradingCalendar.DEFAULT.date(1));
+        assertThrows(IllegalArgumentException.class, () -> new TradingCalendar(LocalDate.of(2027, 1, 9), Set.of()),
+            "day 1 is a trading date");
     }
 }
