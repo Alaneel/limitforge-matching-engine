@@ -266,6 +266,14 @@ public final class Venue {
                 : request.timeInForce() != TimeInForce.IOC ? "Only immediate-or-cancel orders take a minimum quantity" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_MIN_QTY, problem);
         }
+        if (request.postOnly()) {
+            String problem = request.orderType() != OrderType.LIMIT ? "Only limit orders can be post-only"
+                : switch (request.timeInForce()) {
+                    case DAY, GTC, GTD -> null;
+                    default -> "Post-only orders may only be DAY, GTC or GTD";
+                };
+            if (problem != null) return reject(request, RejectCode.INVALID_POST_ONLY, problem);
+        }
         int expireDay = 0;
         if (request.timeInForce() == TimeInForce.GTD) {
             if (request.expireTime() == null && request.expireDay() == null) {
@@ -287,6 +295,13 @@ public final class Venue {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
             return reject(request, code, tifProblem);
         }
+        if (request.postOnly()) {
+            BigDecimal contra = state.book.bestPrice(request.side().opposite());
+            if (contra != null && crosses(request.side(), price, contra)) {
+                return reject(request, RejectCode.WOULD_TAKE_LIQUIDITY, "Post-only order at " + price.toPlainString()
+                    + " would trade against the best " + (request.side() == Side.BUY ? "offer " : "bid ") + contra.toPlainString());
+            }
+        }
         if (request.side() == Side.SELL && participant.positionCheck()) {
             long available = available(who, request.symbol());
             if (request.quantity() > available) {
@@ -301,6 +316,7 @@ public final class Venue {
             request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
             now, nextPriority++, request.displayQty(), expireDay, request.expireTime(), stopPrice);
         order.minQty = request.minQty();
+        order.postOnly = request.postOnly();
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
@@ -529,6 +545,15 @@ public final class Venue {
                 return;
             }
             newPrice = state.instrument.normalise(price);
+        }
+        if (order.postOnly && state.phase == Phase.CONTINUOUS && newPrice.compareTo(order.price) != 0) {
+            BigDecimal contra = state.book.bestPrice(order.side.opposite());
+            if (contra != null && crosses(order.side, newPrice, contra)) {
+                replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.WOULD_TAKE_LIQUIDITY,
+                    "Post-only order at " + newPrice.toPlainString() + " would trade against the best "
+                        + (order.side == Side.BUY ? "offer " : "bid ") + contra.toPlainString());
+                return;
+            }
         }
         Participant owner = participants.get(participant);
         if (owner.maxOrderQty() > 0 && newQuantity > owner.maxOrderQty()) {
@@ -1194,6 +1219,14 @@ public final class Venue {
         if (state.phase == phase) return;
         state.phase = phase;
         emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
+        if (phase.isCall()) {
+            // Post-only orders only trade passively, and nothing traded in a call phase is passive.
+            for (Side side : Side.values()) {
+                for (Order order : state.book.allOrders(side)) {
+                    if (order.postOnly) terminate(order, CancelReason.POST_ONLY_CALL_PHASE, null);
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ continuous matching
@@ -1533,6 +1566,9 @@ public final class Venue {
     private String tifProblem(InstrumentState state, NewOrder request) {
         Phase phase = state.phase;
         if (phase == Phase.CLOSED) return "The market is closed";
+        if (request.postOnly() && phase != Phase.CONTINUOUS) {
+            return "Post-only orders are only accepted in continuous trading (now " + phase + ")";
+        }
         return switch (request.timeInForce()) {
             case IOC, FOK -> phase == Phase.CONTINUOUS ? null
                 : request.timeInForce() + " orders are only accepted in continuous trading (now " + phase + ")";

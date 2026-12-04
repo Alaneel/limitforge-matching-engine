@@ -137,6 +137,8 @@ public final class Explainer {
                     + " (immediate-or-cancel and fill-or-kill orders do not start a volatility interruption)";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
+                case POST_ONLY_CALL_PHASE -> "post-only orders leave the book when a call phase starts"
+                    + " (auction, volatility interruption or halt): nothing traded there is passive";
                 case EXPIRED -> order.timeInForce() != limitforge.core.TimeInForce.GTD ? "day order expired at the close"
                     : order.expireTime() == null ? "good till the end of day " + order.expireDay() + ", which has closed"
                     : order.expireDay() != null && order.expireDay() > day ? "its expire time " + Json.time(order.expireTime())

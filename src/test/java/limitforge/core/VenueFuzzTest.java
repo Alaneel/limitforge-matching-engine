@@ -30,7 +30,8 @@ class VenueFuzzTest {
                 String key = event.getClass().getSimpleName();
                 if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
                 if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
-                if (event instanceof Event.OrderRejected rejected && rejected.code() == RejectCode.THROTTLED) key += ":THROTTLED";
+                if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED
+                    || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY)) key += ":" + rejected.code();
                 if (event instanceof Event.VolatilityInterruption vi) key += ":" + (vi.endsAt() == null ? "EXTENDED" : vi.auction());
                 seen.merge(key, 1, Integer::sum);
             }
@@ -41,7 +42,8 @@ class VenueFuzzTest {
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:MIN_QTY_UNFILLED", "OrderCancelled:IOC_REMAINDER",
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
-            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted")) {
+            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted",
+            "OrderRejected:WOULD_TAKE_LIQUIDITY", "OrderCancelled:POST_ONLY_CALL_PHASE")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -199,8 +201,12 @@ class VenueFuzzTest {
         // so the rest of the stream stays as it was).
         long minQty = tif == TimeInForce.IOC && !stop && qty % lot == 0 && id.hashCode() % 2 == 0
             ? lot * ((qty / lot + 1) / 2) : 0;
+        // A fifth of resting limit orders are post-only, again without a random draw.
+        boolean postOnly = type == OrderType.LIMIT && Math.floorMod(id.hashCode(), 5) == 0
+            && (tif == TimeInForce.DAY || tif == TimeInForce.GTC || tif == TimeInForce.GTD);
         return new NewOrder(who, id, symbol, side, type, tif, qty,
-            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay, minQty);
+            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay, minQty,
+            postOnly);
     }
 
     private static BigDecimal price(Random random, String symbol) {
@@ -284,9 +290,6 @@ class VenueFuzzTest {
                 assertFalse(due, where + ": GTD order working past its expiry on day " + venue.day() + " " + order);
             }
         }
-        // Position checks keep p4 from going short, except by the buys the venue busted afterwards.
-        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= -tally[symbol.equals("AAA") ? 3 : 4],
-            where + ": p4 short " + symbol + " " + qty));
 
         for (Event event : venue.eventsAfter(tally[0])) {
             assertEquals(tally[0] + 1, event.seq(), where + ": sequence gap");
@@ -307,6 +310,13 @@ class VenueFuzzTest {
                 tally[2] += trade.quantity();
                 tally[5] += trade.quantity();
                 assertTrue(trade.quantity() > 0, where + ": zero-quantity trade " + trade);
+                // Post-only orders only ever trade passively, and never in an auction.
+                boolean buyPostOnly = venue.order(trade.buyOrderId()).postOnly() != null;
+                boolean sellPostOnly = venue.order(trade.sellOrderId()).postOnly() != null;
+                if (trade.auction() != null ? buyPostOnly || sellPostOnly
+                    : trade.aggressor() == Side.BUY ? buyPostOnly : sellPostOnly) {
+                    fail(where + ": post-only order traded actively " + trade);
+                }
             }
             // Track every waiting stop's trade range since entry; none may still wait once a trade reached it.
             if (event instanceof Event.OrderAccepted accepted && accepted.stopPrice() != null) {
@@ -338,6 +348,10 @@ class VenueFuzzTest {
                 fail(where + ": fill-or-kill order partly filled " + cancelled);
             }
         }
+        // Position checks keep p4 from going short, except by the buys the venue busted afterwards
+        // (counted above, including a bust in this very step).
+        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= -tally[symbol.equals("AAA") ? 3 : 4],
+            where + ": p4 short " + symbol + " " + qty));
         for (Map.Entry<Long, BigDecimal[]> entry : stops.entrySet()) {
             OrderView stop = venue.order(entry.getKey());
             BigDecimal[] range = entry.getValue();

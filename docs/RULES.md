@@ -82,11 +82,23 @@ special days.
   quantity, self-trade prevention, price ranges). It must be a whole number of lots, no more than
   the order quantity, and only on IOC orders (FOK is all or nothing already; a FOK whose MinQty
   equals its quantity is accepted); otherwise the order is rejected (`INVALID_MIN_QTY`).
+- A limit order may be post-only (`postOnly: true` in scenarios, ExecInst 18 = 6 over FIX; Xetra's
+  book-or-cancel, T7 Xetra 5.3): it only adds liquidity. It is accepted only in continuous trading
+  (`TIF_NOT_ALLOWED_IN_PHASE`, or `MARKET_CLOSED` after the close) and only if it would not trade
+  on arrival: a buy priced at or above the best offer, or a sell at or below the best bid, is
+  rejected without entering the book (`WOULD_TAKE_LIQUIDITY`). The check is on price alone, so
+  it applies even when the best offer is the participant's own. An amend to a price that would
+  trade is refused the same way and the order stays as it was. A resting post-only order is
+  cancelled (`POST_ONLY_CALL_PHASE`) when a call phase starts — the opening call of a later day,
+  the closing call, a halt or a volatility interruption — because whatever trades in an auction
+  is not passive. Only limit orders that are DAY, GTC or GTD can be post-only, and not with a
+  minimum quantity (`INVALID_POST_ONLY`); an iceberg can.
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price), currency permitted, maximum order quantity,
-  iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), GTD expiry
-  (`INVALID_EXPIRE_TIME`), phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
+  iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), post-only order type
+  (`INVALID_POST_ONLY`), GTD expiry (`INVALID_EXPIRE_TIME`), phase/TIF compatibility (`MARKET_CLOSED` after the close;
+  post-only in continuous trading only), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), position check for sells. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
@@ -348,6 +360,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
+| post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report; ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any other ExecInst value is rejected (OrdRejReason 11) |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
