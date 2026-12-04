@@ -604,6 +604,9 @@ class ScenarioTest {
               - expect:
                   orders: {ENOUGH: {status: CANCELLED, cum: 50}, S1: FILLED, S2: FILLED}
                   events: [{type: OrderCancelled, reason: IOC_REMAINDER}]
+              # Fill-or-kill with MinQty equal to its quantity is accepted (it means the same).
+              - buy: {id: FOK, by: FUND, qty: 10, price: "50.10", tif: FOK, minQty: 10}
+              - expect: {orders: {FOK: {status: CANCELLED, cum: 0}}, events: [{type: OrderCancelled, reason: FOK_UNFILLED}]}
             """;
         ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
         assertTrue(result.passed(), result.failures() + " " + result.error());
@@ -668,7 +671,8 @@ class ScenarioTest {
             {"earlyCloses: {\"2027-12-24\": \"09:32\"}", "after the open"},
             {"earlyCloses: {\"2027-12-24\": null}", "expected a closing time"},
             {"earlyCloses: [\"2027-12-24\"]", "expected dates with closing times"},
-            {"earlyCloses: {\"24 Dec\": \"13:00\"}", "is not a date"}}) {
+            {"earlyCloses: {\"24 Dec\": \"13:00\"}", "is not a date"},
+            {"start: \"15:50:00\", earlyCloses: {\"2027-12-24\": \"13:00\"}", "must be after the start time"}}) {
             ScenarioException e = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(String.format(venue, bad[0]), null));
             assertTrue(e.getMessage().contains(bad[1]), bad[0] + ": " + e.getMessage());
         }

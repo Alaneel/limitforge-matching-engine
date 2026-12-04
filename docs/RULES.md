@@ -19,7 +19,8 @@ interruption** (`VOLATILITY_INTERRUPTION`, below) is another call phase, started
 itself when a price would move too far.
 
 **Several days**: the `nextDay` step (`Venue.nextDay()`) ends the day and starts the next one at
-the venue's start time, with the same schedule. If the close has not happened yet, the clock first
+the venue's start time, with the same schedule (or an earlier close on an early close day, below).
+If the close has not happened yet, the clock first
 moves through it, running the closing call and auction.
 - DAY orders have expired at the close. GTD orders due that day that are still working (their
   expire time was after the close) expire at the roll; GTD orders for a later day carry over.
@@ -38,8 +39,10 @@ moves through it, running the closing call and auction.
   dates FIX messages carry and which day a FIX expiry date names.
 - **Early closes**: the venue's `earlyCloses` (`{"2027-12-24": "13:00"}`, needs `date`) move a
   trading date's closing auction to an earlier time; the closing call starts the usual interval
-  before it (with the default 16:00 / 16:05, at 12:55). DAY orders and GTD orders due that day
-  expire at the early close. `GET /state` shows today's closing call and close.
+  before it (with the default 16:00 / 16:05, at 12:55). DAY orders, and GTD orders due that day
+  without an expire time, expire at the early close; a GTD order with a later time that day
+  expires at that time or at the roll, as after any close. The early close must be after the
+  venue's start time. `GET /state` shows today's closing call and close.
 - A closing auction in a volatility interruption closes when the interruption ends, so `nextDay`
   first moves the clock through it. One whose interruption is extended (its price still outside
   the static range at the end) has not closed: `nextDay` refuses until it is resumed, after the
@@ -53,8 +56,9 @@ moves through it, running the closing call and auction.
   before the roll, then the new day.
 
 Simplifications: call phases end exactly on schedule (Xetra ends them at a random point after a
-minimum duration — LimitForge does not, to stay deterministic). Every day has the same schedule;
-there are no holidays or weekends.
+minimum duration — LimitForge does not, to stay deterministic). Every day has the same schedule
+except early closes; the calendar skips weekends and the listed holidays, and has no other
+special days.
 
 ## Orders
 
@@ -76,12 +80,13 @@ there are no holidays or weekends.
   (`MIN_QTY_UNFILLED`); otherwise it trades as much as it can and the rest is cancelled
   (`IOC_REMAINDER`). The check counts liquidity the same way as for FOK (icebergs' hidden
   quantity, self-trade prevention, price ranges). It must be a whole number of lots, no more than
-  the order quantity, and only on IOC orders (FOK is all or nothing already); otherwise the order
-  is rejected (`INVALID_MIN_QTY`).
+  the order quantity, and only on IOC orders (FOK is all or nothing already; a FOK whose MinQty
+  equals its quantity is accepted); otherwise the order is rejected (`INVALID_MIN_QTY`).
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price), currency permitted, maximum order quantity,
-  iceberg display quantity (`INVALID_DISPLAY_QTY`), phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
+  iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), GTD expiry
+  (`INVALID_EXPIRE_TIME`), phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
