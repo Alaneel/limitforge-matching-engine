@@ -701,6 +701,14 @@ final class FixGateway implements Application {
                 midpoint |= value.equals("M");
             }
         }
+        for (int tag : new int[] {211, 835, 836, 837, 838, 840}) {
+            // PegInstructions (offset, move, limit and scope types): a midpoint peg takes none of them.
+            if (message.isSetField(tag)) {
+                sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode,
+                    "Peg instruction field " + tag + " is not supported; a midpoint peg has no offset or other instructions");
+                return;
+            }
+        }
         if (midpoint != (type == OrderType.MIDPOINT_PEG)) {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, midpoint
                 ? "ExecInst(18) M (mid-price peg) needs OrdType(40) P (pegged)"

@@ -110,7 +110,10 @@ special days.
   in any other phase (`TIF_NOT_ALLOWED_IN_PHASE`, or `MARKET_CLOSED`), and a working one is
   cancelled (`PEG_OUTSIDE_CONTINUOUS`) when an auction call, a volatility interruption or a halt
   starts, so pegs never trade in auctions. Only DAY, IOC and FOK pegs are accepted
-  (`INVALID_TIME_IN_FORCE`); a peg cannot be an iceberg, post-only or a stop. An amend may change
+  (`INVALID_TIME_IN_FORCE`); a peg cannot be an iceberg, post-only or a stop. At a price it ranks
+  behind every displayed order there, whenever entered (Nasdaq ranks displayed orders ahead of
+  non-displayed ones), then by time. When the quotes move, every peg moves first and then the
+  moved ones trade, so pegs that cross meet at the new midpoint, whichever came first. An amend may change
   the quantity or the limit (the limit cannot be removed); it keeps its place only if the price
   it is pegged at stays and the quantity does not go up. A post-only order that would meet a
   peg is refused without revealing the peg's price (`… would trade against hidden liquidity`).
@@ -356,7 +359,8 @@ Nasdaq's handling:
   (Nasdaq re-prices market short sales instead.)
 - Hidden midpoint pegs count as bids: a short sale rests on the first tick above a buy peg too,
   so the two never cross. A re-priced short sale that is the best offer moves the midpoint, and
-  the buy peg with it; both settle within the same update. A midpoint peg follows the midpoint,
+  the buy peg with it; both settle within the same update. The offer then shows where a hidden
+  buy peg is, give or take a tick. A peg trade that starts the test starts it in the same update. A midpoint peg follows the midpoint,
   not the bid, so one marked short is refused while the test applies, and a working one is
   cancelled when it starts (`SHORT_SALE_PRICE_TEST`); short exempt pegs are not affected.
   (Nasdaq accepts short midpoint pegs; this keeps the test's rule simple: a short sale under the
@@ -439,7 +443,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
 | short sale (Side 5 sell short, 6 sell short exempt) | ExecutionReport | Side 5 or 6 echoed on every report, including a reject; ExecType D with ExecRestatementReason 3 and the new Price when the price test re-prices it, Text `REPRICED <old> -> <new> (…)` |
 | post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any ExecInst value other than 6 and M is rejected (OrdRejReason 11) |
-| midpoint peg (OrdType 40 = P, ExecInst 18 = M) | ExecutionReport | OrdType P and ExecInst M echoed on every report; Price (44) is the optional limit and PeggedPrice (839) where it is pegged now (FIX 4.4; FIX 4.2 has no 839), left out while there is no midpoint. Each re-peg is ExecType D with ExecRestatementReason 3, Text `REPRICED <old> -> <new> (midpoint peg[; limit <limit>])`, or `-> none (…)` when it leaves the book for want of a midpoint. A replace may restate ExecInst M or leave it out, not change it. OrdType P without ExecInst M (primary or market pegs) is rejected, as is ExecInst M on another OrdType |
+| midpoint peg (OrdType 40 = P, ExecInst 18 = M) | ExecutionReport | OrdType P and ExecInst M echoed on every report of an accepted peg; Price (44) is the optional limit and PeggedPrice (839) where it is pegged now (FIX 4.4; FIX 4.2 has no 839), left out while there is no midpoint. Each re-peg is ExecType D with ExecRestatementReason 3, Text `REPRICED <old> -> <new> (midpoint peg[; limit <limit>])`, or `-> none (…)` when it leaves the book for want of a midpoint. A replace may restate ExecInst M or leave it out, not change it. OrdType P without ExecInst M (primary or market pegs) is rejected, as is ExecInst M on another OrdType, and any PegInstructions field (PegOffsetValue 211, 835–838, 840) |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |

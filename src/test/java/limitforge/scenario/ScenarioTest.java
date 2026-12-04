@@ -723,6 +723,65 @@ class ScenarioTest {
     }
 
     @Test
+    void midpointPegCasesFromTheReview() {
+        String head = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, reference: "100.00"}]
+            steps:
+            """;
+        // Pegs that cross when the midpoint moves meet at the new midpoint, whichever came first.
+        for (String[] order : new String[][] {{"A", "B"}, {"B", "A"}}) {
+            String a = "  - buy: {id: A, by: FUND, qty: 10, type: MIDPOINT_PEG}\n";
+            String b = "  - sell: {id: B, by: OTHER, qty: 10, type: MIDPOINT_PEG, price: \"100.07\"}\n";
+            String yaml = head + """
+                  - buy: {id: BID, by: MM, qty: 100, price: "100.00"}
+                  - sell: {id: ASK, by: MM, qty: 100, price: "100.10"}
+                  - sell: {id: ASK2, by: MM, qty: 100, price: "100.20"}
+                """ + (order[0].equals("A") ? a + b : b + a) + """
+                  - cancel: {id: ASK, by: MM}
+                  - expect: {trades: [{price: "100.10", qty: 10}]}
+                """;
+            ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+            assertTrue(result.passed(), order[0] + " first: " + result.failures() + " " + result.error());
+        }
+        // A peg trade that starts the price test starts it in the same update: the next short sale is re-priced.
+        ScenarioRunner.Result trigger = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - buy: {id: BID, by: MM, qty: 100, price: "80.00"}
+              - buy: {id: A, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - sell: {id: B, by: OTHER, qty: 10, type: MIDPOINT_PEG}
+              - sell: {id: ASK, by: MM, qty: 100, price: "100.00"}
+              - expect: {trades: [{price: "90.00", qty: 10}], events: [{type: ShortSaleRestricted, price: "90.00"}]}
+              - sell: {id: S, by: SHORTY, qty: 10, price: "80.00", short: true}
+              - expect: {noTrades: true, orders: {S: {price: "80.01"}}}
+            """, null));
+        assertTrue(trigger.passed(), trigger.failures() + " " + trigger.error());
+        // However wide the spread, a short sale and a buy peg settle in one update.
+        ScenarioRunner.Result wide = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - restrictShortSales: XYZ
+              - buy: {id: BID, by: MM, qty: 100, price: "1.00"}
+              - sell: {id: ASK, by: MM, qty: 100, price: "2000.00"}
+              - buy: {id: A, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - sell: {id: S, by: SHORTY, qty: 10, price: "1.00", short: true}
+              - expect: {orders: {S: {price: "1.02"}, A: {price: "1.01"}}}
+            """, null));
+        assertTrue(wide.passed(), wide.failures() + " " + wide.error());
+        // Displayed orders come before hidden pegs at the same price, whatever their time.
+        ScenarioRunner.Result display = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - sell: {id: ASK, by: MM, qty: 100, price: "100.10"}
+              - buy: {id: BID, by: MM, qty: 100, price: "99.90"}
+              - buy: {id: PEG, by: FUND, qty: 10, type: MIDPOINT_PEG, price: "100.00"}
+              - buy: {id: LIT, by: MM, qty: 10, price: "100.00"}
+              - expect: {orders: {LIT: {ahead: 0}}}
+              - sell: {id: HIT, by: SELLER, qty: 10, price: "100.00"}
+              - expect: {orders: {LIT: FILLED, PEG: {cum: 0}}}
+            """, null));
+        assertTrue(display.passed(), display.failures() + " " + display.error());
+        assertTrue(EventText.describe(display.venue().events().stream()
+            .filter(e -> e instanceof Event.OrderAccepted accepted && accepted.clOrdId().equals("PEG")).findFirst().orElseThrow())
+            .contains("@ MID limit 100.00"));
+    }
+
+    @Test
     void underTheShortSalePriceTestShortSalesStayAboveHiddenPegBids() {
         String yaml = """
             venue: {start: "10:00:00"}

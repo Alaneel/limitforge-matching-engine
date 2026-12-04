@@ -37,7 +37,7 @@ public final class Explainer {
             }
         }
         lines.add(label + ": " + order.side().name().toLowerCase() + " " + enteredQty + " " + order.symbol() + " @ "
-            + EventText.price(enteredPrice) + (order.stopPrice() == null ? "" : " stop " + order.stopPrice().toPlainString())
+            + (order.orderType() == OrderType.MIDPOINT_PEG ? EventText.pegged(enteredPrice) : EventText.price(enteredPrice)) + (order.stopPrice() == null ? "" : " stop " + order.stopPrice().toPlainString())
             + " " + order.timeInForce() + " by " + order.participant()
             + " (venue order " + order.orderId() + ")");
         Map<Long, Event.Trade> trades = new HashMap<>();

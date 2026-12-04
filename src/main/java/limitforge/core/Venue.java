@@ -59,6 +59,8 @@ public final class Venue {
     private long nextOrderId = 1;
     private long nextTradeId = 1;
     private long nextPriority = 1;
+    /** Added to a midpoint peg's priority sequence, so it ranks behind displayed orders at its price. */
+    private static final long HIDDEN_PRIORITY = 1L << 62;
     private int day = 1;
     /** First trade id of the current day: earlier trades can no longer be busted. */
     private long firstTradeToday = 1;
@@ -361,6 +363,7 @@ public final class Venue {
         if (order.isPeg()) {
             order.pegLimit = price;
             order.price = pegPrice(state, order.side, price); // the acknowledgement shows where it is pegged
+            order.prioritySeq = hiddenPriority();
         }
         order.minQty = request.minQty();
         order.postOnly = request.postOnly();
@@ -753,7 +756,7 @@ public final class Venue {
         }
         order.quantity = newQuantity;
         order.leavesQty = newLeaves;
-        if (!keepsPriority) order.prioritySeq = nextPriority++;
+        if (!keepsPriority) order.prioritySeq = hiddenPriority();
         emit(new Event.OrderReplaced(seq(), now, order.orderId, order.participant, order.clOrdId, previous, order.symbol,
             order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status, null));
         if (target != null) {
@@ -1523,19 +1526,19 @@ public final class Venue {
     }
 
     /**
-     * Moves every midpoint peg to where it is pegged now, with a new time priority, and lets it
-     * trade as a new order would (it can only meet pegs on the other side: the midpoint is inside
-     * the displayed spread). A peg with no midpoint leaves the book until there is one again.
-     * Returns whether any peg moved.
+     * Moves every midpoint peg to where it is pegged now, with a new time priority, then lets each
+     * moved one trade as a new order would. All move first, so pegs that cross meet at the new
+     * midpoint, not at a price one of them has just left; since the midpoint is inside the displayed
+     * spread, a peg can only meet pegs on the other side. A peg with no midpoint leaves the book
+     * until there is one again. Returns whether any peg moved.
      */
     private boolean repricePegs(InstrumentState state) {
         if (state.repegging || state.phase != Phase.CONTINUOUS || state.pegs.isEmpty()) return false;
-        boolean moved = false;
+        List<Order> moved = new ArrayList<>();
         boolean traded = false;
         state.repegging = true;
         try {
             for (Order peg : new ArrayList<>(state.pegs.values())) {
-                if (state.phase != Phase.CONTINUOUS) break; // an interruption cancelled the rest
                 if (!peg.isWorking()) {
                     state.pegs.remove(peg.orderId);
                     continue;
@@ -1543,14 +1546,21 @@ public final class Venue {
                 BigDecimal target = pegPrice(state, peg.side, peg.pegLimit);
                 boolean inBook = state.book.contains(peg);
                 if (target == null ? !inBook : inBook && target.compareTo(peg.price) == 0) continue;
-                moved = true;
                 BigDecimal old = peg.price;
                 if (inBook) state.book.remove(peg);
                 peg.price = target;
                 emit(new Event.OrderRepriced(seq(), now, peg.orderId, peg.participant, peg.clOrdId, peg.symbol, peg.side,
                     old, target, peg.pegLimit));
-                if (target == null) continue;
-                peg.prioritySeq = nextPriority++;
+                if (target != null) {
+                    peg.prioritySeq = hiddenPriority();
+                    state.book.add(peg);
+                }
+                moved.add(peg);
+            }
+            for (Order peg : moved) {
+                if (state.phase != Phase.CONTINUOUS) break; // an interruption cancelled the rest
+                if (!peg.isWorking() || !state.book.contains(peg)) continue;
+                state.book.remove(peg);
                 long before = peg.leavesQty;
                 Breach breach = matchAggressor(state, peg);
                 traded |= peg.leavesQty != before;
@@ -1561,7 +1571,15 @@ public final class Venue {
             state.repegging = false;
         }
         if (traded) triggerStops(state);
-        return moved;
+        return !moved.isEmpty();
+    }
+
+    /**
+     * Time priority for a midpoint peg: after every displayed order at the same price, entered
+     * whenever (Nasdaq ranks displayed orders ahead of non-displayed ones at a price), then by time.
+     */
+    private long hiddenPriority() {
+        return HIDDEN_PRIORITY + nextPriority++;
     }
 
     /** "the best offer 100.10", or "hidden liquidity" when the best price is a midpoint peg's (not shown). */
@@ -1754,16 +1772,19 @@ public final class Venue {
     }
 
     private void publishTop(InstrumentState state) {
-        if (state.triggeredAt != null) {
-            BigDecimal price = state.triggeredAt;
-            state.triggeredAt = null;
-            startShortSaleTest(state, price);
-        }
         // Short sales follow the bid (midpoint pegs included) and pegs the displayed quotes, which
-        // re-priced short sales may be: repeat until both settle (each step leaves the book uncrossed).
-        for (int round = 0; round < 16; round++) {
+        // re-priced short sales may be: repeat until both settle. Each step leaves the book
+        // uncrossed, and each round halves the distance to where they settle (a short sale one tick
+        // above a buy peg, the peg at the midpoint below it), so this ends; the cap is a safeguard.
+        // A peg trade can start the price test, so that is checked every round.
+        for (int round = 0; round < 200; round++) {
+            if (state.triggeredAt != null) {
+                BigDecimal price = state.triggeredAt;
+                state.triggeredAt = null;
+                startShortSaleTest(state, price);
+            }
             boolean moved = repriceShortSales(state);
-            if (!repricePegs(state) && !moved) break;
+            if (!repricePegs(state) && !moved && state.triggeredAt == null) break;
         }
         OrderBook book = state.book;
         BigDecimal bid = book.displayedBestPrice(Side.BUY);
