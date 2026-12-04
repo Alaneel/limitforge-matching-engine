@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -14,6 +15,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import quickfix.Application;
 import quickfix.DefaultMessageFactory;
 import quickfix.FieldNotFound;
+import quickfix.Group;
 import quickfix.MemoryStoreFactory;
 import quickfix.Message;
 import quickfix.SLF4JLogFactory;
@@ -366,7 +369,8 @@ public class GatewayEndToEndTest {
              {"sell": {"id": "S3", "by": "MM", "symbol": "DEMO", "qty": 70,  "price": "100.20"}},
              {"sell": {"id": "S4", "by": "MM", "symbol": "DEMO", "qty": 10,  "price": "100.30"}}]""");
         Message book = null;
-        for (int i = 0; i < 4; i++) book = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        // S4 is a third level, outside depth 2: it changes nothing this subscriber sees, so no update.
+        for (int i = 0; i < 3; i++) book = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
         List<String> offers = entries(book, '1');
         assertEquals(List.of("100.10x150/2", "100.20x70/1"), offers, "depth 2, aggregated, with order counts");
 
@@ -398,14 +402,101 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void incrementalUpdatesRebuildTheSameBookAsFullRefreshes() throws Exception {
+        FixClient full = connect("FULL");
+        FixClient inc = connect("INC");
+        full.send(marketDataRequest("F", '1', 3, "01245789B"));
+        Message incremental = marketDataRequest("I", '1', 3, "01245789B");
+        incremental.setInt(265, 1);
+        inc.send(incremental);
+        Map<String, String> fullBook = snapshot(full.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH));
+        Map<String, String> incBook = snapshot(inc.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH));
+        assertEquals(fullBook, incBook);
+
+        java.util.Random random = new java.util.Random(7);
+        StringBuilder steps = new StringBuilder("[");
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 150; i++) {
+            if (i > 0) steps.append(',');
+            if (!ids.isEmpty() && random.nextInt(4) == 0) {
+                steps.append("{\"cancel\": {\"id\": \"").append(ids.remove(random.nextInt(ids.size())))
+                    .append("\", \"by\": \"R\"}}");
+                continue;
+            }
+            String id = "R" + i;
+            ids.add(id);
+            String price = new BigDecimal("99.90").add(new BigDecimal(random.nextInt(21)).movePointLeft(2)).toPlainString();
+            steps.append("{\"").append(random.nextBoolean() ? "buy" : "sell").append("\": {\"id\": \"").append(id)
+                .append("\", \"by\": \"R\", \"symbol\": \"DEMO\", \"qty\": ").append(1 + random.nextInt(50))
+                .append(", \"price\": \"").append(price).append("\"}}");
+        }
+        steps.append(']');
+        // One command per order over HTTP would be slow; one /steps call still publishes after every step.
+        assertTrue(post("/steps", steps.toString()).get("ok").asBoolean());
+
+        int updates = 0;
+        for (Message message; (message = full.inbox.poll(500, TimeUnit.MILLISECONDS)) != null; ) fullBook = snapshot(message);
+        for (Message message; (message = inc.inbox.poll(500, TimeUnit.MILLISECONDS)) != null; updates++) {
+            assertEquals(MsgType.MARKET_DATA_INCREMENTAL_REFRESH, message.getHeader().getString(MsgType.FIELD));
+            apply(incBook, message);
+        }
+        assertTrue(updates > 50, "updates: " + updates);
+        assertTrue(fullBook.keySet().stream().anyMatch(k -> k.startsWith("2")) || fullBook.containsKey("B"), fullBook.toString());
+        fullBook.keySet().removeIf(k -> k.startsWith("2"));                  // trades are events, not state
+        incBook.keySet().removeIf(k -> k.startsWith("2"));
+        assertEquals(fullBook, incBook);
+    }
+
+    /** A subscriber's view: book levels keyed by side and price, other entries by type. */
+    private static Map<String, String> snapshot(Message message) throws FieldNotFound {
+        Map<String, String> book = new java.util.TreeMap<>();
+        for (int i = 1; i <= message.getGroupCount(268); i++) {
+            Group entry = message.getGroup(i, 268);
+            book.put(key(entry), value(entry));
+        }
+        return book;
+    }
+
+    private static void apply(Map<String, String> book, Message message) throws FieldNotFound {
+        for (int i = 1; i <= message.getGroupCount(268); i++) {
+            Group entry = message.getGroup(i, 268);
+            assertEquals("DEMO", entry.getString(55));
+            char action = entry.getChar(279);
+            String key = key(entry);
+            if (action == '2') {
+                assertNotNull(book.remove(key), "delete of an entry the client does not have: " + key);
+            } else if (action == '1') {
+                assertNotNull(book.put(key, value(entry)), "change of an entry the client does not have: " + key);
+            } else if (entry.getChar(269) == '2') {
+                book.put("2" + i + "@" + message.getHeader().getInt(34), value(entry));
+            } else {
+                assertNull(book.put(key, value(entry)), "new entry the client already has: " + key);
+            }
+        }
+    }
+
+    private static String key(Group entry) throws FieldNotFound {
+        char type = entry.getChar(269);
+        return type == '0' || type == '1' || type == '2' ? type + entry.getString(270) : String.valueOf(type);
+    }
+
+    private static String value(Group entry) throws FieldNotFound {
+        return field(entry, 270) + "x" + field(entry, 271) + "/" + field(entry, 346);
+    }
+
+    private static String field(Group entry, int tag) throws FieldNotFound {
+        return entry.isSetField(tag) ? entry.getString(tag) : "-";
+    }
+
+    @Test
     void unsupportedMarketDataRequestsAreRejected() throws Exception {
         FixClient client = connect("MDCLIENT");
-        Message incremental = marketDataRequest("R1", '1', 0, "0");
-        incremental.setInt(265, 1);
-        client.send(incremental);
+        client.send(marketDataRequest("R1", '1', 0, "0"));
+        client.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        client.send(marketDataRequest("R1", '1', 0, "0"));
         Message reject = client.next(MsgType.MARKET_DATA_REQUEST_REJECT);
         assertEquals("R1", reject.getString(262));
-        assertEquals('6', reject.getChar(281));
+        assertEquals('1', reject.getChar(281), "duplicate MDReqID");
 
         Message unknown = marketDataRequest("R2", '1', 0, "0");
         unknown.getGroup(1, 146).setString(55, "NOPE");

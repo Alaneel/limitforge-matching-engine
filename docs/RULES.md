@@ -145,13 +145,18 @@ Mass cancels are journaled as `cancelAll` steps with reason `MASS_CANCEL`.
 
 MarketDataRequest (V) with SubscriptionRequestType 0 (snapshot) or 1 (snapshot + updates), any
 MarketDepth (0 = full book), and MDEntryTypes from 0 bid, 1 offer, 2 trade, 4 opening price,
-5 closing price, 7 high, 8 low, 9 VWAP, A imbalance, B volume. Updates are full refreshes (W):
+5 closing price, 7 high, 8 low, 9 VWAP, A imbalance, B volume. A subscription starts with a full
+refresh (W). Updates are full refreshes too, or incremental refreshes (X) with MDUpdateType(265)=1:
 one per command that changed the instrument, and only if what the subscriber asked for changed.
+Incremental entries carry MDUpdateAction (279: 0 new, 1 change, 2 delete) and Symbol; book levels
+are identified by side and price (no MDEntryPositionNo), every other entry by its type, and trades
+are always new entries. A level that moves out of the requested depth is deleted, one that moves
+in is new. After a venue reset, subscribers get a full refresh again.
 Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
 snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)
 and, in Text (58), the paired quantity and surplus side. Every entry carries TradingSessionSubID
-(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted. Incremental refresh
-(MDUpdateType 1) and other entry types are refused with MarketDataRequestReject (Y) and the
+(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted. Other entry types, a
+negative depth or a duplicate MDReqID are refused with MarketDataRequestReject (Y) and the
 matching MDReqRejReason. Market data goes through the same per-participant queue as execution
 reports, so fault-injected delays apply to it too.
 
