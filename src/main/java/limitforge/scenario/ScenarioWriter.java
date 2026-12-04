@@ -128,6 +128,8 @@ public final class ScenarioWriter {
             node.put("halt", halt.symbol());
         } else if (command instanceof Command.Resume resume) {
             node.put("resume", resume.symbol());
+        } else if (command instanceof Command.NextDay) {
+            node.put("nextDay", true);
         } else if (command instanceof Command.Bust bust) {
             node.put("bust", bust.tradeId());
         } else if (command instanceof Command.FailNext fail) {

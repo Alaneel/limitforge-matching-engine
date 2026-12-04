@@ -13,6 +13,9 @@ public final class EventText {
     }
 
     public static String describe(Event event) {
+        if (event instanceof Event.DayStarted e) {
+            return "──── day " + e.day() + " ────";
+        }
         if (event instanceof Event.PhaseChanged e) {
             return e.symbol() + " phase → " + e.phase();
         }

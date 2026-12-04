@@ -28,7 +28,7 @@ import limitforge.core.VenueConfig;
 /** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
 public final class ScenarioParser {
     private static final Set<String> ACTIONS = Set.of(
-        "buy", "sell", "cancel", "amend", "halt", "resume", "bust", "failNext", "cancelAll", "expect");
+        "buy", "sell", "cancel", "amend", "halt", "resume", "bust", "nextDay", "failNext", "cancelAll", "expect");
 
     private ScenarioParser() {
     }
@@ -207,8 +207,9 @@ public final class ScenarioParser {
                 if (key.equals("at")) continue;
                 if (!ACTIONS.contains(key)) {
                     throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
-                        Map.of("buy", 1, "sell", 1, "cancel", 1, "amend", 1, "halt", 1, "resume", 1, "bust", 1,
-                            "failNext", 1, "cancelAll", 1, "expect", 1)).keySet()));
+                        Map.ofEntries(Map.entry("buy", 1), Map.entry("sell", 1), Map.entry("cancel", 1), Map.entry("amend", 1),
+                            Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("bust", 1), Map.entry("nextDay", 1),
+                            Map.entry("failNext", 1), Map.entry("cancelAll", 1), Map.entry("expect", 1))).keySet()));
                 }
                 if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
                 action = key;
@@ -274,6 +275,13 @@ public final class ScenarioParser {
             }
             case "resume" -> {
                 return new Command.Resume(symbolOf(node, path, onlySymbol));
+            }
+            case "nextDay" -> {
+                // nextDay: true (or {} / null); 'at' on the same step moves the clock first, on the current day.
+                if (!(node == null || node.isNull() || (node.isBoolean() && node.asBoolean()) || (node.isObject() && node.isEmpty()))) {
+                    throw new ScenarioException(path + ": write nextDay: true");
+                }
+                return new Command.NextDay();
             }
             case "bust" -> {
                 // bust: 3, or bust: {trade: 3}; the trade id is shown on each TRADE line ("trade 3").

@@ -90,6 +90,7 @@ steps:
 | `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
 | `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
+| `nextDay` | `true` | Ends the day (running the close if it has not happened) and starts the next at the venue's start time; `at` times start again from there. GTC orders carry over, GTD orders expire. See [RULES.md](RULES.md#trading-day). |
 | `bust` | trade id, or `{trade: id}` | The venue cancels the trade (an erroneous trade). Trade ids are shown on each `TRADE` line. Positions and statistics drop it; the orders' cum quantity drops, but nothing goes back on the book. See [RULES.md](RULES.md#trade-busts). |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |

@@ -29,6 +29,10 @@ public sealed interface Command {
     record Resume(String symbol) implements Command {
     }
 
+    /** Ends the trading day (through the close) and starts the next one. */
+    record NextDay() implements Command {
+    }
+
     /** Venue-initiated cancel of a trade, by its trade id. */
     record Bust(long tradeId) implements Command {
     }

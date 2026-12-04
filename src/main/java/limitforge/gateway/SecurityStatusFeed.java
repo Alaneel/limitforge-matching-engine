@@ -26,7 +26,6 @@ import quickfix.SessionID;
  */
 final class SecurityStatusFeed {
     private final FixGateway gateway;
-    private final LocalDate sessionDate;
     /** key participant + '\0' + SecurityStatusReqID */
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
     private final Map<String, Phase> lastPhase = new HashMap<>();
@@ -34,9 +33,8 @@ final class SecurityStatusFeed {
     private record Subscription(String participant, SessionID sessionId, String reqId, String symbol) {
     }
 
-    SecurityStatusFeed(FixGateway gateway, LocalDate sessionDate) {
+    SecurityStatusFeed(FixGateway gateway) {
         this.gateway = gateway;
-        this.sessionDate = sessionDate;
     }
 
     void request(Message request, String participant, SessionID sessionId, Venue venue) throws FieldNotFound {
@@ -114,7 +112,7 @@ final class SecurityStatusFeed {
         status.setString(324, reqId);
         status.setString(55, symbol);
         status.setBoolean(325, false); // UnsolicitedIndicator N: sent because of the request
-        status.setUtcTimeStamp(60, LocalDateTime.of(sessionDate, time), true);
+        status.setUtcTimeStamp(60, LocalDateTime.of(gateway.tradeDate(), time), true);
         return status;
     }
 }

@@ -107,6 +107,10 @@ public final class LiveVenue implements AutoCloseable {
                     error = "step " + step.number() + ": the clock is realtime; remove 'at'";
                     break;
                 }
+                if (options.realtime && step.command() instanceof Command.NextDay) {
+                    error = "step " + step.number() + ": nextDay needs the manual clock";
+                    break;
+                }
                 try {
                     syncClock();
                     failures.addAll(session.execute(step));
@@ -194,7 +198,10 @@ public final class LiveVenue implements AutoCloseable {
             List<Step> steps = new ArrayList<>(journal);
             LocalTime now = session.venue().now();
             LocalTime lastAt = null;
-            for (Step step : steps) if (step.at() != null) lastAt = step.at();
+            for (Step step : steps) {
+                if (step.command() instanceof Command.NextDay) lastAt = null; // times start again on a new day
+                if (step.at() != null) lastAt = step.at();
+            }
             if (lastAt == null || now.isAfter(lastAt)) steps.add(new Step(steps.size() + 1, now, null));
             return ScenarioWriter.write("Recorded session " + LocalDateTime.now().withNano(0),
                 "Commands received by a live LimitForge venue, with the virtual time each was applied. "
@@ -263,7 +270,8 @@ public final class LiveVenue implements AutoCloseable {
 
     private void record(Step step) {
         if (step.command() instanceof Command.Expect) return;
-        LocalTime at = session.venue().now();
+        // nextDay moves the clock itself (to the next day's start), so it is journaled without a time.
+        LocalTime at = step.command() instanceof Command.NextDay ? null : session.venue().now();
         journal.add(new Step(journal.size() + 1, at, step.command()));
     }
 

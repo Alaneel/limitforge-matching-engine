@@ -547,6 +547,37 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aGtcOrderLivesIntoTheNextDayWhoseDateTheReportsCarry() throws Exception {
+        FixClient client = connect("OVERNIGHT");
+        Message gtc = newOrder("G1", '1', 10, "99.00");
+        gtc.setChar(59, '1');
+        client.send(gtc);
+        Message ack = client.next(MsgType.EXECUTION_REPORT);
+        client.send(newOrder("D1", '1', 10, "98.00"));
+        client.next(MsgType.EXECUTION_REPORT);
+
+        assertTrue(post("/steps", "{\"nextDay\": true}").get("ok").asBoolean());
+        Message expired = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("D1", expired.getString(11));
+        assertEquals('C', expired.getChar(150), "the day order expired at the close");
+        assertTrue(post("/steps", "{\"expect\": {\"orders\": {\"OVERNIGHT/G1\": \"NEW\"}, \"phase\": {\"DEMO\": \"OPENING_CALL\"}}}")
+            .get("ok").asBoolean(), "the GTC order carried over into day 2's opening call");
+
+        client.send(newOrder("G2", '1', 10, "99.00"));
+        Message dayTwo = client.next(MsgType.EXECUTION_REPORT);
+        java.time.LocalDate first = ack.getUtcTimeStamp(60).toLocalDate();
+        assertEquals(first.plusDays(1), dayTwo.getUtcTimeStamp(60).toLocalDate(), "TransactTime is on the next date");
+        assertEquals(java.time.LocalTime.of(8, 0), dayTwo.getUtcTimeStamp(60).toLocalTime());
+
+        // The journal replays across the day boundary to the same events.
+        Scenario replay = ScenarioParser.parse(text("/journal"), null);
+        ScenarioRunner.Result replayed = ScenarioRunner.run(replay);
+        assertTrue(replayed.passed(), replayed.failures() + " " + replayed.error());
+        List<String> liveEvents = live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList());
+        assertEquals(liveEvents, replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList());
+    }
+
+    @Test
     void aStopOrderIsRestatedWhenTriggeredAndThenFills() throws Exception {
         post("/steps", "[{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}},"
             + "{\"sell\": {\"id\": \"A2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.20\"}}]");
