@@ -488,8 +488,9 @@ final class FixGateway implements Application {
             if (order == null) order = venue.order(participant, clOrdId);
             Message er;
             if (order == null) {
-                er = report("NONE", clOrdId, null, 'I', '8', symbol, side == '2' ? Side.SELL : Side.BUY, 0, 0,
+                er = report("NONE", clOrdId, null, 'I', '8', symbol, side == '1' ? Side.BUY : Side.SELL, 0, 0,
                     BigDecimal.ZERO, venue.now());
+                if (side == '5' || side == '6') er.setChar(54, side); // echo a short sale marking as sent
                 er.setString(58, "Unknown order " + (orderIdText != null ? orderIdText : clOrdId));
             } else {
                 er = executionReport(order, 'I', order.clOrdId(), null, venue.now());
@@ -513,7 +514,7 @@ final class FixGateway implements Application {
         char type = message.getChar(585);
         String symbol = message.isSetField(55) ? message.getString(55) : null;
         Side side = !message.isSetField(54) ? null : message.getChar(54) == '1' ? Side.BUY
-            : message.getChar(54) == '2' ? Side.SELL : null;
+            : message.getChar(54) == '2' ? Side.SELL : null; // 5 and 6 would mean only short sales: not supported
         String problem = type != '1' && type != '7' ? "MassStatusReqType(585) must be 1 (one instrument) or 7 (all orders)"
             : type == '1' && symbol == null ? "MassStatusReqType(585)=1 needs Symbol(55)"
             : message.isSetField(54) && side == null ? "Side(54) must be 1 or 2"
@@ -576,7 +577,7 @@ final class FixGateway implements Application {
         char type = message.getChar(530);
         String symbol = message.isSetField(55) ? message.getString(55) : null;
         Side side = !message.isSetField(54) ? null : message.getChar(54) == '1' ? Side.BUY
-            : message.getChar(54) == '2' ? Side.SELL : null;
+            : message.getChar(54) == '2' ? Side.SELL : null; // 5 and 6 would mean only short sales: not supported
         String problem = null;
         String rejectReason = "0"; // 0 = mass cancel not supported
         if (type != '1' && type != '7') {

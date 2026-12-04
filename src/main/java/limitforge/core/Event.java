@@ -48,10 +48,6 @@ public sealed interface Event {
     }
 
     /**
-     * A stop order's stop price was reached by a trade at {@code tradePrice}: it now enters the book
-     * as an incoming market or limit order with a new time priority.
-     */
-    /**
      * The short sale price test (US Regulation SHO Rule 201) applies to the symbol until the end of
      * trading day {@code throughDay}: triggered by a trade at {@code price}, at least 10% below the
      * previous close {@code previousClose}, or by the operator (both null).
@@ -71,6 +67,10 @@ public sealed interface Event {
     ) implements Event {
     }
 
+    /**
+     * A stop order's stop price was reached by a trade at {@code tradePrice}: it now enters the book
+     * as an incoming market or limit order with a new time priority.
+     */
     record OrderTriggered(
         long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol, Side side,
         BigDecimal stopPrice, BigDecimal tradePrice
