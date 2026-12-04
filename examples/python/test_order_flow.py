@@ -79,6 +79,23 @@ class OrderFlowTest(unittest.TestCase):
         self.assertEqual(position, 20)
         self.venue.expect(positions={"PY-ALGO": {"DEMO": 20}})
 
+    def test_a_resent_report_is_recognised_by_exec_id(self):
+        """After a failover a venue may send a report again (PossResend=Y): count each ExecID once."""
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 40, "price": "100.10"}})
+        self.venue.faults("PY-ALGO", duplicateNext=2)
+        self.fix.buy("B1", "DEMO", 40, "100.10")
+        seen, position = set(), 0
+        reports = [self.fix.receive() for _ in range(4)]   # ack, ack again, fill, fill again
+        for report in reports:
+            if report[17] in seen:
+                self.assertEqual(report.get(97), "Y", "only a resend may repeat an ExecID")
+                continue
+            seen.add(report[17])
+            if report[150] == "F":
+                position += int(report[32])
+        self.assertEqual(position, 40)
+        self.assertEqual([r[150] for r in reports], ["0", "0", "F", "F"])
+
     def test_a_lost_ack_is_recovered_with_a_status_request(self):
         self.venue.faults("PY-ALGO", dropNext=1)
         self.fix.buy("B1", "DEMO", 10, "99.00")
