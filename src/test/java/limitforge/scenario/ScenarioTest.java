@@ -583,6 +583,34 @@ class ScenarioTest {
     }
 
     @Test
+    void anAmendIntoBustedQuantityEndsTheOrderWithoutCallingItFilled() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+              - buy: {id: OTHER, by: MM, qty: 10, price: "49.00"}
+              - expect: {orders: {OTHER: {busted: 0}}}      # never busted: 0, not missing
+              - sell: {id: HIT, by: FUND, qty: 30, price: "50.00"}
+              - sell: {id: HIT2, by: FUND, qty: 10, price: "50.00"}
+              - bust: 1
+              # cum 10, busted 30: an amend to 20 leaves nothing to fill, but only 10 was filled.
+              - amend: {id: BID, by: MM, qty: 20, as: BID2}
+              - expect:
+                  orders: {BID2: {status: CANCELLED, quantity: 20, cum: 10, leaves: 0, busted: 30}}
+                  events: [{type: OrderReplaced, clOrdId: BID2, status: CANCELLED, leavesQty: 0}]
+                  book: {bids: [["49.00", 10]]}
+              # Down to the filled quantity, the matrix rule still applies: Filled.
+              - buy: {id: B3, by: MM, qty: 50, price: "50.00"}
+              - sell: {id: HIT3, by: FUND, qty: 20, price: "50.00"}
+              - amend: {id: B3, by: MM, qty: 10, as: B3b}
+              - expect: {orders: {B3b: {status: FILLED, quantity: 20, cum: 20}}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
     void anInterruptionMustBeShorterThanADay() {
         ScenarioException tooLong = assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
             instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: 2, interruption: 1440m}]

@@ -2,6 +2,7 @@ package limitforge.gateway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -636,6 +637,18 @@ public class GatewayEndToEndTest {
         assertEquals('2', oldCancel.getChar(150), "ExecType is the order's status");
         assertEquals(oldFill.getString(17), oldCancel.getString(19));
         assertEquals(0, oldCancel.getInt(14));
+
+        // After a venue reset trade ids start again, but ExecIDs in the same FIX session must not repeat.
+        post("/reset", "{}");
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        post("/steps", "{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}}");
+        client.send(newOrder("BB2", '1', 10, "100.10"));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message fillAfterReset = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("T1", fillAfterReset.getString(527), "trade ids restart with the venue");
+        assertNotEquals(fill.getString(17), fillAfterReset.getString(17), "ExecIDs do not");
+        post("/steps", "{\"bust\": 1}");
+        assertEquals(fillAfterReset.getString(17), client.next(MsgType.EXECUTION_REPORT).getString(19));
 
         JsonNode again = post("/steps", "{\"bust\": " + trade + "}");
         assertFalse(again.get("ok").asBoolean());

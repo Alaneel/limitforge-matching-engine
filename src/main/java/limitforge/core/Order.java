@@ -121,6 +121,6 @@ final class Order {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice == null ? null : stopPrice.setScale(Math.max(priceScale, 0)),
-            type.isStop() ? !waiting : null, bustedQty == 0 ? null : bustedQty);
+            type.isStop() ? !waiting : null, bustedQty);
     }
 }

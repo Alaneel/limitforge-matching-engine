@@ -67,7 +67,7 @@ public final class Explainer {
         }
         lines.add("  now: " + order.status() + ", filled " + order.cumQty() + ", leaves " + order.leavesQty()
             + (order.avgPrice() == null ? "" : ", avg " + order.avgPrice().toPlainString())
-            + (order.bustedQty() == null ? "" : ", busted " + order.bustedQty()));
+            + (order.bustedQty() == 0 ? "" : ", busted " + order.bustedQty()));
         if (!order.status().isDone()) lines.addAll(whyResting(venue, order));
         return lines;
     }
