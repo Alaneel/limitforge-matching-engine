@@ -46,6 +46,12 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Dropped connection | The connection closes without a Logout. Your working orders are cancelled (cancel-on-disconnect), but no report reaches you, since you were not connected | Reconnect, then reconcile: OrderMassStatusRequest (AF) lists what is still working (nothing, after cancel-on-disconnect); OrderStatusRequest gives 39=4 for each cancelled order | `POST /faults {"by": "MY-ALGO", "disconnect": true}` |
 | Too many messages | 150=8 or OrderCancelReject with Text `THROTTLED: …` | Back off; the window is one second of venue time | Configure `maxMessagesPerSecond` for the participant ([example](../examples/message-throttle.yaml)) |
 
+## Reference data
+
+| Situation | What the venue sends | What your system must do | How to make it happen |
+| --- | --- | --- | --- |
+| Instruments at startup | SecurityList (y): per instrument Symbol, Currency, RoundLot (561) = lot size, Text `tick <size>` | Take lot and tick sizes from the venue rather than hard-coding them; a configuration change then needs no code change | SecurityListRequest (x) with 559=4 ([Python example](../examples/python/limitforge_client.py)) |
+
 ## Market phases
 
 | Situation | What the venue sends | What your system must do | How to make it happen |

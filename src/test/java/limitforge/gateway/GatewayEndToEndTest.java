@@ -1230,6 +1230,63 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aSecurityListRequestListsTheInstruments() throws Exception {
+        FixClient client = connect("REFDATA");
+        Message all = new quickfix.fix44.SecurityListRequest();
+        all.setString(320, "ALL");
+        all.setInt(559, 4);
+        client.send(all);
+        Message list = client.next(MsgType.SECURITY_LIST);   // arrives only if valid FIX 4.4
+        assertEquals("ALL", list.getString(320));
+        assertEquals(0, list.getInt(560));
+        assertEquals(2, list.getInt(393));
+        assertTrue(list.getBoolean(893), "LastFragment");
+        Group demo = list.getGroup(1, 146);
+        assertEquals("DEMO", demo.getString(55));
+        assertEquals("tick 0.01", demo.getString(58));
+        assertEquals("VOLA", list.getGroup(2, 146).getString(55));
+
+        Message one = new quickfix.fix44.SecurityListRequest();
+        one.setString(320, "ONE");
+        one.setInt(559, 0);
+        one.setString(55, "VOLA");
+        client.send(one);
+        Message vola = client.next(MsgType.SECURITY_LIST);
+        assertEquals(1, vola.getGroupCount(146));
+        assertEquals("1", vola.getGroup(1, 146).getString(561), "RoundLot is the lot size");
+
+        Message unknown = new quickfix.fix44.SecurityListRequest();
+        unknown.setString(320, "NOPE");
+        unknown.setInt(559, 0);
+        unknown.setString(55, "NOPE");
+        client.send(unknown);
+        Message none = client.next(MsgType.SECURITY_LIST);
+        assertEquals(2, none.getInt(560), "no instruments found");
+        assertEquals(0, none.getInt(393));
+        assertFalse(none.hasGroup(146));
+
+        Message subscribe = new quickfix.fix44.SecurityListRequest();
+        subscribe.setString(320, "SUB");
+        subscribe.setInt(559, 4);
+        subscribe.setChar(263, '1');
+        client.send(subscribe);
+        Message refused = client.next(MsgType.SECURITY_LIST);
+        assertEquals(1, refused.getInt(560), "invalid or unsupported request");
+        assertEquals(0, refused.getInt(393));
+
+        // FIX 4.2 has no SecurityList: the request is rejected at the session level.
+        FixClient old = new FixClient("REFDATA-42", live.fixPort(), "FIX.4.2");
+        clients.add(old);
+        Message request = new quickfix.fix44.SecurityListRequest();
+        request.setString(320, "OLD");
+        request.setInt(559, 4);
+        old.send(request);
+        long until = System.currentTimeMillis() + 5000;
+        while (!old.admin.contains("in 3") && System.currentTimeMillis() < until) Thread.sleep(20);
+        assertTrue(old.admin.contains("in 3"), "session Reject: " + old.admin);
+    }
+
+    @Test
     void minQtyOnAnImmediateOrCancelOrderOverFix44And42() throws Exception {
         post("/clock", "{\"to\": \"09:31:00\"}");
         post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");

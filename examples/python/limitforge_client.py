@@ -27,13 +27,34 @@ def encode(msg_type: str, sender: str, target: str, seq: int, fields: list) -> b
 
 
 def decode(raw: bytes) -> dict:
-    """Parses one FIX message into {tag: value}; repeated tags keep their last value."""
-    fields = {}
+    """Parses one FIX message into {tag: value}; repeated tags keep their last value. All fields in
+    order are under "pairs", for repeating groups (see entries)."""
+    fields = {"pairs": []}
     for part in raw.decode().split(SOH):
         if "=" in part:
             tag, value = part.split("=", 1)
             fields[int(tag)] = value
+            fields["pairs"].append((int(tag), value))
     return fields
+
+
+def entries(message: dict, count_tag: int, first_tag: int) -> list:
+    """The repeating group counted by count_tag as a list of {tag: value}; each entry starts with
+    first_tag, the group's first field."""
+    groups, inside = [], False
+    for tag, value in message["pairs"]:
+        if tag == count_tag:
+            inside = True
+            continue
+        if not inside:
+            continue
+        if tag == first_tag:
+            groups.append({})
+        if groups:
+            groups[-1][tag] = value
+    if len(groups) != int(message.get(count_tag, "0")):
+        raise ValueError(f"group {count_tag}: expected {message.get(count_tag)} entries, found {len(groups)}")
+    return groups
 
 
 class FixSession:
@@ -125,6 +146,15 @@ class FixSession:
                 orders[report[11]] = report
             if report[912] == "Y":
                 return orders
+
+    def instruments(self, request_id):
+        """SecurityListRequest for every instrument: {symbol: {"lot": RoundLot, "tick": tick, ...}}."""
+        self.send("x", [(320, request_id), (559, "4")])
+        answer = self.receive()
+        if answer.get(35) != "y" or answer.get(560) != "0":
+            raise RuntimeError(f"security list refused: {answer}")
+        return {entry[55]: {"lot": int(entry[561]), "tick": entry[58].removeprefix("tick "), "currency": entry.get(15)}
+                for entry in entries(answer, 146, 55)}
 
     def mass_cancel(self, cl_ord_id, symbol=None):
         """OrderMassCancelRequest for one instrument, or for all orders if symbol is None."""
