@@ -416,6 +416,18 @@ final class FixGateway implements Application {
         Character ordType = message.isSetField(40) ? message.getChar(40) : null;
         Character tif = message.isSetField(59) ? message.getChar(59) : null;
         String maxFloor = message.isSetField(111) ? message.getString(111) : null;
+        Boolean postOnly = null; // absent: unchanged, as for MaxFloor
+        if (message.isSetField(18)) {
+            postOnly = false;
+            for (String value : message.getString(18).trim().split(" +")) {
+                if (!value.equals("6")) {
+                    sendReplaceReject(sessionId, participant, orig, clOrdId,
+                        "ExecInst(18) " + value + " is not supported; only 6 (post-only)");
+                    return;
+                }
+                postOnly = true;
+            }
+        }
         Object expiry = expiry(message);
         if (expiry instanceof String problem) {
             sendReplaceReject(sessionId, participant, orig, clOrdId, problem);
@@ -433,6 +445,7 @@ final class FixGateway implements Application {
                 : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
+                : postOnly != null && postOnly != current.postOnly() ? "ExecInst(18) cannot be changed by a replace"
                 // Resending the same expiry is fine, including ExpireDate alone for an order with an ExpireTime.
                 : expires != null && !(java.util.Objects.equals(expires.day(), current.expireDay())
                     && (expires.time() == null || expires.time().equals(current.expireTime())))
@@ -1081,7 +1094,7 @@ final class FixGateway implements Application {
         describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
             order.timeInForce(), order.expireDay(), order.expireTime());
         if (order.minQty() != null) er.setString(110, Long.toString(order.minQty()));
-        if (order.postOnly() != null) er.setString(18, "6");
+        if (order.postOnly()) er.setString(18, "6");
         return er;
     }
 

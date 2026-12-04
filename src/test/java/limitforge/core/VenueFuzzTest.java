@@ -311,8 +311,8 @@ class VenueFuzzTest {
                 tally[5] += trade.quantity();
                 assertTrue(trade.quantity() > 0, where + ": zero-quantity trade " + trade);
                 // Post-only orders only ever trade passively, and never in an auction.
-                boolean buyPostOnly = venue.order(trade.buyOrderId()).postOnly() != null;
-                boolean sellPostOnly = venue.order(trade.sellOrderId()).postOnly() != null;
+                boolean buyPostOnly = venue.order(trade.buyOrderId()).postOnly();
+                boolean sellPostOnly = venue.order(trade.sellOrderId()).postOnly();
                 if (trade.auction() != null ? buyPostOnly || sellPostOnly
                     : trade.aggressor() == Side.BUY ? buyPostOnly : sellPostOnly) {
                     fail(where + ": post-only order traded actively " + trade);

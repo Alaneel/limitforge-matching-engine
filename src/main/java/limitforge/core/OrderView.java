@@ -18,7 +18,7 @@ import java.util.List;
  * @param expireDay  the trading day on which a GTD order expires (at expireTime, or at that day's
  *                   close when expireTime is null), or null
  * @param minQty     an immediate-or-cancel order's minimum quantity, or null
- * @param postOnly   true for a book-or-cancel order, otherwise null
+ * @param postOnly   whether it is a book-or-cancel order
  */
 public record OrderView(
     long orderId,
@@ -44,6 +44,6 @@ public record OrderView(
     long bustedQty,
     Integer expireDay,
     Long minQty,
-    Boolean postOnly
+    boolean postOnly
 ) {
 }
