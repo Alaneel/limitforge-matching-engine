@@ -28,8 +28,16 @@ public enum CancelReason {
      */
     POST_ONLY_CALL_PHASE,
     /**
+     * Midpoint peg still working when continuous trading stopped (an auction call, a volatility
+     * interruption or a halt): pegging is only available during market hours (Nasdaq Rule 4703(d)).
+     */
+    PEG_OUTSIDE_CONTINUOUS,
+    /** Immediate-or-cancel or fill-or-kill midpoint peg that arrived when one side of the book was empty. */
+    NO_MIDPOINT,
+    /**
      * Immediate-or-cancel or fill-or-kill sell marked short, while the short sale price test
-     * applies, that could only have traded at or below the best bid.
+     * applies, that could only have traded at or below the best bid; or a midpoint peg marked short
+     * when the test started.
      */
     SHORT_SALE_PRICE_TEST,
     /** Day order (or other non-GTC order) still open when the market closed. */

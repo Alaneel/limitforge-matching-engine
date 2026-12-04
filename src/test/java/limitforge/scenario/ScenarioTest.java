@@ -646,6 +646,111 @@ class ScenarioTest {
     }
 
     @Test
+    void aMidpointPegTradesHiddenAtTheMidpointAndFollowsIt() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              # No quotes, no midpoint: it waits off the book; an IOC one has nothing to trade at.
+              - buy: {id: PEG, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - buy: {id: IOC, by: FUND, qty: 10, type: MIDPOINT_PEG, tif: IOC}
+              - expect:
+                  orders: {PEG: {status: NEW}}
+                  events: [{type: OrderCancelled, id: IOC, reason: NO_MIDPOINT}]
+              - sell: {id: ASK, by: MM, qty: 100, price: "50.10"}
+              - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+              - expect:
+                  orders: {PEG: {price: "50.05"}}
+                  events: [{type: OrderRepriced, id: PEG, price: "50.05"}]
+                  book: {bids: [["50.00", 100]], asks: [["50.10", 100]]}
+              # Two pegs meet at the midpoint.
+              - sell: {id: DARK, by: OTHER, qty: 4, type: MIDPOINT_PEG}
+              - expect: {trades: [{price: "50.05", qty: 4}], orders: {DARK: FILLED, PEG: {cum: 4}}}
+              # The bid moves up: the midpoint is between ticks, and the peg follows it.
+              - buy: {id: BID2, by: MM, qty: 10, price: "50.01"}
+              - expect: {orders: {PEG: {price: "50.055"}}, book: {bids: [["50.01", 10], ["50.00", 100]]}}
+              # An incoming sell meets the hidden peg first: it bids more than the displayed bid.
+              - sell: {id: HIT, by: SELLER, qty: 10}
+              - expect: {trades: [{price: "50.055", qty: 6}, {price: "50.01", qty: 4}], orders: {PEG: FILLED}}
+              # With a limit below the midpoint it rests at its limit.
+              - buy: {id: LIM, by: FUND, qty: 10, type: MIDPOINT_PEG, price: "49.90"}
+              - expect: {orders: {LIM: {price: "49.90", pegLimit: "49.90"}}}
+              # Amending the limit to above the midpoint pegs it at the midpoint again, behind other orders.
+              - amend: {id: LIM, by: FUND, as: LIM2, price: "50.50"}
+              - expect: {orders: {LIM2: {price: "50.055", pegLimit: "50.50"}}}
+              # A post-only order that would meet it is refused without showing its price.
+              - sell: {id: PO, by: MM, qty: 10, price: "50.02", postOnly: true}
+              - expect: {events: [{type: OrderRejected, code: WOULD_TAKE_LIQUIDITY}]}
+              # The offer goes away: no midpoint, so the peg leaves the book until there is one.
+              - cancel: {id: ASK, by: MM}
+              - expect: {events: [{type: OrderRepriced, id: LIM2}]}
+              - sell: {id: ASK2, by: MM, qty: 100, price: "50.03"}
+              - expect: {orders: {LIM2: {price: "50.02"}}}
+              # A halt ends continuous trading: pegs are cancelled, and none are accepted until it resumes.
+              - halt: XYZ
+              - expect: {events: [{type: OrderCancelled, id: LIM2, reason: PEG_OUTSIDE_CONTINUOUS}]}
+              - buy: {id: HALTED, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - expect: {events: [{type: OrderRejected, code: TIF_NOT_ALLOWED_IN_PHASE}]}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        String text = result.venue().events().stream().filter(e -> e instanceof Event.OrderRejected)
+            .map(e -> ((Event.OrderRejected) e).text()).filter(t -> t.startsWith("Post-only")).findFirst().orElse("");
+        assertTrue(text.endsWith("would trade against hidden liquidity"), text);
+        String explained = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "PEG")));
+        assertTrue(explained.contains("midpoint peg (not displayed)"), explained);
+        assertTrue(explained.contains("re-pegged 50.05 → 50.055"), explained);
+        Scenario original = ScenarioParser.parse(yaml, null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("type: \"MIDPOINT_PEG\""), written);
+        ScenarioRunner.Result rerun = ScenarioRunner.run(ScenarioParser.parse(written, null));
+        assertTrue(rerun.passed(), "the written scenario runs the same: " + rerun.failures() + " " + rerun.error() + "\n" + written);
+
+        String base = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+            """;
+        for (String[] bad : new String[][] {
+            {"buy: {id: B, by: F, qty: 10, type: MIDPOINT_PEG, tif: GTC}", "INVALID_TIME_IN_FORCE"},
+            {"buy: {id: B, by: F, qty: 10, type: MIDPOINT_PEG, display: 5}", "INVALID_DISPLAY_QTY"},
+            {"buy: {id: B, by: F, qty: 10, type: MIDPOINT_PEG, postOnly: true}", "INVALID_POST_ONLY"},
+            {"buy: {id: B, by: F, qty: 10, type: MIDPOINT_PEG, price: \"50.001\"}", "INVALID_TICK"}}) {
+            ScenarioRunner.Result rejected = ScenarioRunner.run(ScenarioParser.parse(base + "  - " + bad[0]
+                + "\n  - expect: {events: [{type: OrderRejected, code: " + bad[1] + "}]}\n", null));
+            assertTrue(rejected.passed(), bad[0] + ": " + rejected.failures() + " " + rejected.error());
+        }
+    }
+
+    @Test
+    void underTheShortSalePriceTestShortSalesStayAboveHiddenPegBids() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: ASK, by: MM, qty: 100, price: "50.10"}
+              - buy: {id: BPEG, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - sell: {id: SPEG, by: FUND, qty: 10, type: MIDPOINT_PEG, price: "50.09", short: true}
+              - sell: {id: XPEG, by: FUND, qty: 10, type: MIDPOINT_PEG, price: "50.09", short: exempt}
+              - restrictShortSales: XYZ
+              - expect:
+                  events: [{type: OrderCancelled, id: SPEG, reason: SHORT_SALE_PRICE_TEST}]
+                  orders: {XPEG: NEW, BPEG: {price: "50.05"}}
+              - sell: {id: NEWPEG, by: FUND, qty: 10, type: MIDPOINT_PEG, short: true}
+              - expect: {events: [{type: OrderRejected, code: SHORT_SALE_PRICE_TEST}]}
+              # A short sale rests on the first tick above the best bid, the hidden peg's included. As
+              # the best offer it moves the midpoint, and the peg with it, until both settle.
+              - sell: {id: SS, by: SHORTER, qty: 10, price: "50.00", short: true}
+              - expect:
+                  noTrades: true
+                  orders: {SS: {price: "50.02"}, BPEG: {price: "50.01"}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
     void aPostOnlyOrderOnlyRestsAndLeavesTheBookWhenACallPhaseStarts() {
         String yaml = """
             venue: {start: "09:00:00"}

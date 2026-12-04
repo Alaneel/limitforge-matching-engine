@@ -20,6 +20,8 @@ import java.util.List;
  * @param minQty     an immediate-or-cancel order's minimum quantity, or null
  * @param postOnly   whether it is a book-or-cancel order
  * @param shortSale  a sell's short sale marking, or null for a long sale or a buy
+ * @param pegLimit   a midpoint peg's limit price, or null; its {@code price} is where it is pegged
+ *                   now, null while one side of the book is empty
  */
 public record OrderView(
     long orderId,
@@ -46,6 +48,7 @@ public record OrderView(
     Integer expireDay,
     Long minQty,
     boolean postOnly,
-    ShortSale shortSale
+    ShortSale shortSale,
+    BigDecimal pegLimit
 ) {
 }

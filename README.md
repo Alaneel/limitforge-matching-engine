@@ -61,7 +61,7 @@ LimitForge is built for the test, not the exchange:
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
-| Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
+| Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | Venue-initiated trade busts (ExecType H with ExecRefID; positions and stats corrected) | ✅ | ✗ | varies |
 | Trade price corrections (ExecType G with ExecRefID; average price and stats re-priced) | ✅ | ✗ | varies |
@@ -236,6 +236,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [multi-day](examples/multi-day.yaml) | GTC orders and stops carried into a second day, DAY expiry, GTD expiry today and on a later day, the next opening priced from the previous close |
 | [trade-bust](examples/trade-bust.yaml) | an erroneous trade busted after the fact: cum quantity drops, nothing reinstated, positions and stats corrected |
 | [post-only](examples/post-only.yaml) | post-only (book-or-cancel) orders: rejected if they would trade, amends refused, deleted when a halt starts |
+| [midpoint-peg](examples/midpoint-peg.yaml) | hidden midpoint pegs: pegged between ticks, crossing at the midpoint, following the quotes, off the book with no midpoint, cancelled at a halt |
 | [short-sale-price-test](examples/short-sale-price-test.yaml) | short sale marking (Side 5/6) and the Regulation SHO price test: re-pricing above the bid, following it down, IOC and market short sales |
 | [trade-correction](examples/trade-correction.yaml) | a trade corrected to another price: average prices and stats re-priced, quantities kept; an IOC with a minimum quantity |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |

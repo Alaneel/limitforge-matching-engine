@@ -1,0 +1,50 @@
+name: Midpoint peg orders
+description: >
+  A midpoint peg (Nasdaq Rule 4703(d); FIX OrdType P with ExecInst M) is never displayed. It is
+  priced at the midpoint of the best displayed bid and offer, between ticks if need be, or at its
+  optional limit when that is less aggressive, and moves with the midpoint, each time with a new
+  place in the queue. Two pegs on opposite sides trade at the midpoint: price improvement for both.
+  With one side of the book empty there is no midpoint, and a peg waits off the book. Pegging only
+  works in continuous trading: auction calls, volatility interruptions and halts cancel pegs.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+  - sell: {id: ASK, by: MM, qty: 100, price: "50.10"}
+
+  # Pegged at 50.05, the midpoint. The displayed book does not show it.
+  - buy: {id: PEG, by: FUND, qty: 30, type: MIDPOINT_PEG}
+  - expect:
+      orders: {PEG: {status: NEW, price: "50.05"}}
+      book: {XYZ: {bids: [["50.00", 100]], asks: [["50.10", 100]]}}
+
+  # A sell peg meets it at the midpoint: both improve on the displayed quotes by 0.05.
+  - sell: {id: DARK, by: OTHER, qty: 10, type: MIDPOINT_PEG}
+  - expect: {trades: [{price: "50.05", qty: 10}], orders: {PEG: {cum: 10}, DARK: FILLED}}
+
+  # A better bid moves the midpoint to 50.055, between ticks; the peg follows.
+  - buy: {id: BID2, by: MM, qty: 10, price: "50.01"}
+  - expect:
+      events: [{type: OrderRepriced, id: PEG, oldPrice: "50.05", price: "50.055"}]
+      orders: {PEG: {price: "50.055"}}
+
+  # An incoming sell meets the hidden peg before the displayed bid.
+  - sell: {id: HIT, by: SELLER, qty: 25}
+  - expect:
+      trades: [{price: "50.055", qty: 20}, {price: "50.01", qty: 5}]
+      orders: {PEG: FILLED}
+
+  # With a limit below the midpoint it rests at its limit.
+  - buy: {id: LIMIT, by: FUND, qty: 10, type: MIDPOINT_PEG, price: "49.95"}
+  - expect: {orders: {LIMIT: {price: "49.95", pegLimit: "49.95"}}}
+
+  # The offer leaves: no midpoint, so the peg leaves the book until there is one again.
+  - cancel: {id: ASK, by: MM}
+  - expect: {events: [{type: OrderRepriced, id: LIMIT, oldPrice: "49.95"}]}
+  - sell: {id: ASK2, by: MM, qty: 100, price: "50.03"}
+  - expect: {orders: {LIMIT: {price: "49.95"}}}
+
+  # A halt ends continuous trading: the peg is cancelled.
+  - halt: XYZ
+  - expect: {events: [{type: OrderCancelled, id: LIMIT, reason: PEG_OUTSIDE_CONTINUOUS}]}

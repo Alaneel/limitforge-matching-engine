@@ -5,7 +5,14 @@ public enum OrderType {
     /** Stop market: waits off the book until a trade reaches the stop price, then enters as a market order. */
     STOP,
     /** Stop limit: waits off the book until a trade reaches the stop price, then enters as a limit order. */
-    STOP_LIMIT;
+    STOP_LIMIT,
+    /**
+     * Midpoint peg (Nasdaq Rule 4703(d) Midpoint Pegging, managed form): never displayed, priced at
+     * the midpoint of the best displayed bid and offer (sub-penny if need be), or at its optional
+     * limit price when that is less aggressive, and re-pegged with a new time priority whenever the
+     * midpoint moves. Works only in continuous trading.
+     */
+    MIDPOINT_PEG;
 
     public boolean isStop() {
         return this == STOP || this == STOP_LIMIT;

@@ -429,15 +429,17 @@ final class FixGateway implements Application {
         Character tif = message.isSetField(59) ? message.getChar(59) : null;
         String maxFloor = message.isSetField(111) ? message.getString(111) : null;
         Boolean postOnly = null; // absent: unchanged, as for MaxFloor
+        Boolean midpoint = null;
         if (message.isSetField(18)) {
             postOnly = false;
+            midpoint = false;
             for (String value : message.getString(18).trim().split(" +")) {
-                if (!value.equals("6")) {
-                    sendReplaceReject(sessionId, participant, orig, clOrdId,
-                        "ExecInst(18) " + value + " is not supported; only 6 (post-only)");
+                if (!value.equals("6") && !value.equals("M")) {
+                    sendReplaceReject(sessionId, participant, orig, clOrdId, unsupportedExecInst(value));
                     return;
                 }
-                postOnly = true;
+                postOnly |= value.equals("6");
+                midpoint |= value.equals("M");
             }
         }
         Object expiry = expiry(message);
@@ -457,7 +459,8 @@ final class FixGateway implements Application {
                 : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
-                : postOnly != null && postOnly != current.postOnly() ? "ExecInst(18) cannot be changed by a replace"
+                : postOnly != null && (postOnly != current.postOnly()
+                    || midpoint != (current.orderType() == OrderType.MIDPOINT_PEG)) ? "ExecInst(18) cannot be changed by a replace"
                 // Resending the same expiry is fine, including ExpireDate alone for an order with an ExpireTime.
                 : expires != null && !(java.util.Objects.equals(expires.day(), current.expireDay())
                     && (expires.time() == null || expires.time().equals(current.expireTime())))
@@ -656,19 +659,23 @@ final class FixGateway implements Application {
         boolean onClose = ordType == '5' || ordType == 'B';
         OrderType type = ordType == '1' || ordType == '5' ? OrderType.MARKET
             : ordType == '2' || ordType == 'B' ? OrderType.LIMIT
-            : ordType == '3' ? OrderType.STOP : ordType == '4' ? OrderType.STOP_LIMIT : null;
+            : ordType == '3' ? OrderType.STOP : ordType == '4' ? OrderType.STOP_LIMIT
+            : ordType == 'P' ? OrderType.MIDPOINT_PEG : null; // pegged: ExecInst must say midpoint
         TimeInForce tif = onClose ? TimeInForce.AT_THE_CLOSE
             : message.isSetField(59) ? tif(message.getChar(59)) : TimeInForce.DAY;
         Long quantity = wholeQuantity(message.getString(38));
         if (side == null || type == null || tif == null || quantity == null) {
             String problem = side == null ? "Side(54) must be 1 (buy), 2 (sell), 5 (sell short) or 6 (sell short exempt)"
-                : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 3 (stop), 4 (stop limit), 5 (market on close) or B (limit on close)"
+                : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 3 (stop), 4 (stop limit), 5 (market on close), "
+                    + "B (limit on close) or P (pegged, with ExecInst M)"
                 : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4, 6 or 7"
                 : "OrderQty(38) must be a whole number";
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
             return;
         }
-        BigDecimal price = type.hasLimit() && message.isSetField(44) ? new BigDecimal(message.getString(44)) : null;
+        // A midpoint peg's Price is its optional limit.
+        BigDecimal price = (type.hasLimit() || type == OrderType.MIDPOINT_PEG) && message.isSetField(44)
+            ? new BigDecimal(message.getString(44)) : null;
         // StopPx (99) goes to the venue as sent: on an order that is not a stop it is rejected, not ignored.
         BigDecimal stopPrice = message.isSetField(99) ? new BigDecimal(message.getString(99)) : null;
         Long maxFloor = message.isSetField(111) ? wholeQuantity(message.getString(111)) : Long.valueOf(0);
@@ -682,16 +689,23 @@ final class FixGateway implements Application {
             return;
         }
         boolean postOnly = false;
+        boolean midpoint = false;
         if (message.isSetField(18)) {
-            // ExecInst is a list of values; 6 (participate don't initiate) is the only one supported.
+            // ExecInst is a list of values; 6 (participate don't initiate) and M (mid-price peg) are supported.
             for (String value : message.getString(18).trim().split(" +")) {
-                if (!value.equals("6")) {
-                    sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode,
-                        "ExecInst(18) " + value + " is not supported; only 6 (post-only)");
+                if (!value.equals("6") && !value.equals("M")) {
+                    sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, unsupportedExecInst(value));
                     return;
                 }
-                postOnly = true;
+                postOnly |= value.equals("6");
+                midpoint |= value.equals("M");
             }
+        }
+        if (midpoint != (type == OrderType.MIDPOINT_PEG)) {
+            sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, midpoint
+                ? "ExecInst(18) M (mid-price peg) needs OrdType(40) P (pegged)"
+                : "OrdType(40) P (pegged) needs ExecInst(18) M: only midpoint pegs are supported, not primary or market pegs");
+            return;
         }
         Object expiry = expiry(message);
         if (expiry instanceof String problem) {
@@ -836,6 +850,7 @@ final class FixGateway implements Application {
             order.expireTime());
         if (order.minQty() != 0) er.setString(110, Long.toString(order.minQty()));
         if (order.postOnly()) er.setString(18, "6");
+        if (order.orderType() == OrderType.MIDPOINT_PEG) er.setString(18, "M");
         if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
         return er;
     }
@@ -1081,10 +1096,10 @@ final class FixGateway implements Application {
         }
         if (event instanceof Event.OrderRepriced e) {
             // Restated by the venue: ExecRestatementReason 3, repricing of order.
-            Message er = executionReport(venue.order(e.orderId()), 'D', e.clOrdId(), null, event);
+            OrderView order = venue.order(e.orderId());
+            Message er = executionReport(order, 'D', e.clOrdId(), null, event);
             er.setInt(378, 3);
-            er.setString(58, "REPRICED " + e.oldPrice().toPlainString() + " -> " + e.price().toPlainString()
-                + (e.price().compareTo(e.limit()) == 0 ? " (own limit)" : " (short sale price test; own limit " + e.limit().toPlainString() + ")"));
+            er.setString(58, repricedText(e, order.orderType() == OrderType.MIDPOINT_PEG));
             return er;
         }
         if (event instanceof Event.CancelRejected e) {
@@ -1120,7 +1135,25 @@ final class FixGateway implements Application {
             case LIMIT -> '2';
             case STOP -> '3';
             case STOP_LIMIT -> '4';
+            case MIDPOINT_PEG -> 'P';
         };
+    }
+
+    /** Text (58) of a restatement for a re-priced order: a short sale under the price test, or a midpoint peg. */
+    static String repricedText(Event.OrderRepriced e, boolean peg) {
+        String from = e.oldPrice() == null ? "none" : e.oldPrice().toPlainString();
+        if (peg) {
+            String limit = e.limit() == null ? "" : "; limit " + e.limit().toPlainString();
+            return e.price() == null
+                ? "REPRICED " + from + " -> none (midpoint peg" + limit + "; no midpoint: off the book until both sides are quoted)"
+                : "REPRICED " + from + " -> " + e.price().toPlainString() + " (midpoint peg" + limit + ")";
+        }
+        return "REPRICED " + from + " -> " + e.price().toPlainString()
+            + (e.price().compareTo(e.limit()) == 0 ? " (own limit)" : " (short sale price test; own limit " + e.limit().toPlainString() + ")");
+    }
+
+    private static String unsupportedExecInst(String value) {
+        return "ExecInst(18) " + value + " is not supported; only 6 (post-only) and M (mid-price peg)";
     }
 
     private Message executionReport(OrderView order, char execType, String clOrdId, String origClOrdId, Event event) {
@@ -1132,10 +1165,16 @@ final class FixGateway implements Application {
         Message er = report(Long.toString(order.orderId()), clOrdId, origClOrdId, execType, status(order.status()),
             order.symbol(), order.side(), order.cumQty(), order.leavesQty(),
             order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), time);
-        describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
-            order.timeInForce(), order.expireDay(), order.expireTime());
+        boolean peg = order.orderType() == OrderType.MIDPOINT_PEG;
+        // A midpoint peg: Price is its limit, PeggedPrice (839) where it is pegged now (FIX 4.4 only).
+        describe(er, order.quantity(), order.displayQty(), order.orderType(), peg ? order.pegLimit() : order.price(),
+            order.stopPrice(), order.timeInForce(), order.expireDay(), order.expireTime());
         if (order.minQty() != null) er.setString(110, Long.toString(order.minQty()));
         if (order.postOnly()) er.setString(18, "6");
+        if (peg) {
+            er.setString(18, "M");
+            if (order.price() != null) er.setString(839, order.price().toPlainString());
+        }
         if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
         return er;
     }

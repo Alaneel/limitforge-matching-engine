@@ -187,6 +187,20 @@ class OrderFlowTest(unittest.TestCase):
         self.assertEqual((restated[150], restated[378], restated[44], restated[54]), ("D", "3", "100.01", "5"))
         self.venue.expect(orders={"PY-ALGO/S1": {"status": "NEW", "price": "100.01", "shortSale": "SHORT"}})
 
+    def test_a_midpoint_peg_follows_the_midpoint(self):
+        """A midpoint peg is restated each time the midpoint moves: track PeggedPrice (839), not Price."""
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.10"}},
+                         {"buy": {"id": "B1", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.00"}})
+        self.fix.midpoint_peg("M1", "DEMO", "1", 10)
+        ack = self.fix.receive()
+        self.assertEqual((ack[150], ack[40], ack[18], ack[839]), ("0", "P", "M", "100.05"))
+        self.venue.steps({"buy": {"id": "B2", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.01"}})
+        restated = self.fix.receive()
+        self.assertEqual((restated[150], restated[378], restated[839]), ("D", "3", "100.055"))
+        self.venue.steps({"sell": {"id": "S2", "by": "MM", "symbol": "DEMO", "qty": 4}})
+        fill = self.fix.receive()
+        self.assertEqual((fill[150], fill[31], fill[32]), ("F", "100.055", "4"))
+
     def test_the_session_status_drives_end_of_day(self):
         """Pre-close and closed come from the venue, with today's close time: no hard-coded clock."""
         status = self.fix.subscribe_session("S1")

@@ -35,6 +35,7 @@ class VenueFuzzTest {
                     key += ":" + rejected.code();
                 }
                 if (event instanceof Event.VolatilityInterruption vi) key += ":" + (vi.endsAt() == null ? "EXTENDED" : vi.auction());
+                if (event instanceof Event.OrderRepriced repriced && repriced.price() == null) key += ":OFF_BOOK";
                 seen.merge(key, 1, Integer::sum);
             }
         }
@@ -46,7 +47,8 @@ class VenueFuzzTest {
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
             "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted",
             "OrderRejected:WOULD_TAKE_LIQUIDITY", "OrderCancelled:POST_ONLY_CALL_PHASE",
-            "ShortSaleRestricted", "OrderRepriced", "OrderRejected:SHORT_SALE_PRICE_TEST", "OrderCancelled:SHORT_SALE_PRICE_TEST")) {
+            "ShortSaleRestricted", "OrderRepriced", "OrderRejected:SHORT_SALE_PRICE_TEST", "OrderCancelled:SHORT_SALE_PRICE_TEST",
+            "OrderCancelled:PEG_OUTSIDE_CONTINUOUS", "OrderCancelled:NO_MIDPOINT", "OrderRepriced:OFF_BOOK")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -151,6 +153,9 @@ class VenueFuzzTest {
                 int ticks = corrections.nextInt(3) + 1;
                 BigDecimal price = trade.price().add(tick.multiply(BigDecimal.valueOf(corrections.nextBoolean() ? ticks : -ticks)));
                 if (price.signum() <= 0) price = trade.price().add(tick);
+                // Onto the tick grid: a midpoint peg's trade can be between ticks, a correction cannot.
+                price = price.divide(tick, 0, java.math.RoundingMode.FLOOR).multiply(tick);
+                if (price.signum() <= 0) price = tick;
                 venue.correct(id, price);
             }
             // The operator starts the short sale price test (no random draw): AAA on day 1, BBB on day 2.
@@ -230,8 +235,15 @@ class VenueFuzzTest {
             case 1 -> ShortSale.SHORT_EXEMPT;
             default -> null;
         };
-        return new NewOrder(who, id, symbol, side, type, tif, qty,
-            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay, minQty,
+        BigDecimal price = market ? null : price(random, symbol);
+        BigDecimal stopPrice = stop ? price(random, symbol) : null;
+        // Some other limit orders are midpoint pegs, half of them without a limit (no random draw either).
+        if (type == OrderType.LIMIT && !postOnly && display == 0 && Math.floorMod(id.hashCode() / 7, 6) == 0
+            && (tif == TimeInForce.DAY || tif == TimeInForce.IOC || tif == TimeInForce.FOK || tif == TimeInForce.GTC)) {
+            type = OrderType.MIDPOINT_PEG; // GTC ones are rejected
+            if (Math.floorMod(id.hashCode() / 3, 2) == 0) price = null;
+        }
+        return new NewOrder(who, id, symbol, side, type, tif, qty, price, null, display, expire, stopPrice, expireDay, minQty,
             postOnly, mark);
     }
 
@@ -307,6 +319,19 @@ class VenueFuzzTest {
                 assertTrue(bid == null || order.price().compareTo(bid.price()) > 0,
                     where + ": short sale resting at or below the bid " + bid + " under the price test " + order);
             }
+            if (order.orderType() == OrderType.MIDPOINT_PEG && !order.status().isDone()) {
+                assertEquals(Phase.CONTINUOUS, venue.phase(order.symbol()), where + ": midpoint peg working outside continuous trading " + order);
+                BookLevel bid = venue.depth(order.symbol(), Side.BUY).stream().findFirst().orElse(null);
+                BookLevel ask = venue.depth(order.symbol(), Side.SELL).stream().findFirst().orElse(null);
+                BigDecimal expected = null;
+                if (bid != null && ask != null) {
+                    BigDecimal mid = bid.price().add(ask.price()).divide(BigDecimal.valueOf(2));
+                    BigDecimal limit = order.pegLimit();
+                    expected = limit == null ? mid : order.side() == Side.BUY ? limit.min(mid) : limit.max(mid);
+                }
+                assertTrue(expected == null ? order.price() == null : order.price() != null && order.price().compareTo(expected) == 0,
+                    where + ": midpoint peg at " + order.price() + ", expected " + expected + " (" + bid + " / " + ask + ") " + order);
+            }
             if (order.minQty() != null && order.bustedQty() == 0 && order.cumQty() > 0) {
                 assertTrue(order.cumQty() >= order.minQty(), where + ": traded less than its minimum " + order);
             }
@@ -349,6 +374,10 @@ class VenueFuzzTest {
                 if (trade.auction() != null ? buyPostOnly || sellPostOnly
                     : trade.aggressor() == Side.BUY ? buyPostOnly : sellPostOnly) {
                     fail(where + ": post-only order traded actively " + trade);
+                }
+                if (trade.auction() != null && (venue.order(trade.buyOrderId()).orderType() == OrderType.MIDPOINT_PEG
+                    || venue.order(trade.sellOrderId()).orderType() == OrderType.MIDPOINT_PEG)) {
+                    fail(where + ": midpoint peg traded in an auction " + trade);
                 }
             }
             // Track every waiting stop's trade range since entry; none may still wait once a trade reached it.

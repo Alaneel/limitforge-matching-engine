@@ -88,8 +88,9 @@ public final class EventText {
                 : ": trade at " + price(e.price()) + " is 10% or more below the previous close " + price(e.previousClose()));
         }
         if (event instanceof Event.OrderRepriced e) {
-            return e.participant() + " " + e.clOrdId() + " re-priced " + price(e.oldPrice()) + " → " + price(e.price())
-                + " (own limit " + price(e.limit()) + ")";
+            String what = e.participant() + " " + e.clOrdId() + " re-priced " + (e.oldPrice() == null ? "off the book" : price(e.oldPrice()));
+            if (e.price() == null) return what + " → off the book (no midpoint)";
+            return what + " → " + price(e.price()) + (e.limit() == null ? " (midpoint peg)" : " (own limit " + price(e.limit()) + ")");
         }
         if (event instanceof Event.AuctionCompleted e) {
             return e.symbol() + " " + e.auction() + " auction " + (e.price() == null ? "did not uncross"

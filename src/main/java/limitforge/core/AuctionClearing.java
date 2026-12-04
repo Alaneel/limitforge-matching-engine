@@ -46,6 +46,10 @@ public final class AuctionClearing {
     public static Result determine(
         List<Interest> buys, List<Interest> sells, BigDecimal reference, BigDecimal tick
     ) {
+        // A midpoint execution can leave the last price between ticks; an auction price cannot be.
+        if (reference != null && reference.remainder(tick).signum() != 0) {
+            reference = reference.divide(tick, 0, java.math.RoundingMode.HALF_UP).multiply(tick);
+        }
         long marketBuys = 0;
         long marketSells = 0;
         TreeMap<BigDecimal, long[]> levels = new TreeMap<>(); // [buyQty, sellQty] at each limit

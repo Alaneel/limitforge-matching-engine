@@ -110,13 +110,20 @@ class FixSession:
         side = {None: "2", "short": "5", "exempt": "6"}[short]
         self._order(cl_ord_id, symbol, side, qty, price, tif, post_only)
 
-    def _order(self, cl_ord_id, symbol, side, qty, price, tif, post_only=False):
-        fields = [(11, cl_ord_id), (55, symbol), (54, side), (60, _now()), (38, qty), (40, "2" if price else "1")]
+    def midpoint_peg(self, cl_ord_id, symbol, side, qty, limit=None, tif="0"):
+        """Hidden order pegged to the midpoint of the best bid and offer; side "1" buy or "2" sell."""
+        self._order(cl_ord_id, symbol, side, qty, limit, tif, peg=True)
+
+    def _order(self, cl_ord_id, symbol, side, qty, price, tif, post_only=False, peg=False):
+        order_type = "P" if peg else "2" if price else "1"
+        fields = [(11, cl_ord_id), (55, symbol), (54, side), (60, _now()), (38, qty), (40, order_type)]
         if price:
-            fields.append((44, price))
+            fields.append((44, price))  # for a peg: its limit
         fields.append((59, tif))
         if post_only:
             fields.append((18, "6"))  # ExecInst: participate, don't initiate
+        if peg:
+            fields.append((18, "M"))  # ExecInst: mid-price peg
         self.send("D", fields)
 
     def cancel(self, orig_cl_ord_id, cl_ord_id, symbol, side="1"):

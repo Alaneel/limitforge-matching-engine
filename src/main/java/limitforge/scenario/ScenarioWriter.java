@@ -122,7 +122,9 @@ public final class ScenarioWriter {
             if (order.expireTime() != null) body.put("expire", Json.time(order.expireTime()));
             if (order.expireDay() != null) body.put("expireDay", order.expireDay());
             if (order.stopPrice() != null) body.put("stop", order.stopPrice());
-            if (order.orderType().isStop() != (order.stopPrice() != null)
+            if (order.orderType() == OrderType.MIDPOINT_PEG) {
+                body.put("type", order.orderType().name());
+            } else if (order.orderType().isStop() != (order.stopPrice() != null)
                 || (order.orderType() == OrderType.STOP_LIMIT && order.price() == null)
                 || (order.orderType() == OrderType.STOP && order.price() != null)) {
                 body.put("type", order.orderType().name()); // only when it differs from what the fields imply
