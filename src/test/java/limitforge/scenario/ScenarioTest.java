@@ -800,14 +800,15 @@ class ScenarioTest {
               - expect: {noTrades: true, orders: {S: {price: "80.01"}}}
             """, null));
         assertTrue(trigger.passed(), trigger.failures() + " " + trigger.error());
-        // However wide the spread, a short sale and a buy peg settle in one update.
+        // However wide the spread, a short sale re-priced above the displayed bid meets a buy peg
+        // above it, at the peg's price: above the best bid, so allowed.
         ScenarioRunner.Result wide = ScenarioRunner.run(ScenarioParser.parse(head + """
               - restrictShortSales: XYZ
               - buy: {id: BID, by: MM, qty: 100, price: "1.00"}
               - sell: {id: ASK, by: MM, qty: 100, price: "2000.00"}
               - buy: {id: A, by: FUND, qty: 10, type: MIDPOINT_PEG}
               - sell: {id: S, by: SHORTY, qty: 10, price: "1.00", short: true}
-              - expect: {orders: {S: {price: "1.02"}, A: {price: "1.01"}}}
+              - expect: {trades: [{price: "1000.50", qty: 10}], orders: {S: FILLED, A: FILLED}}
             """, null));
         assertTrue(wide.passed(), wide.failures() + " " + wide.error());
         // Displayed orders come before hidden pegs at the same price, whatever their time.
@@ -843,15 +844,74 @@ class ScenarioTest {
                   orders: {XPEG: NEW, BPEG: {price: "50.05"}}
               - sell: {id: NEWPEG, by: FUND, qty: 10, type: MIDPOINT_PEG, short: true}
               - expect: {events: [{type: OrderRejected, code: SHORT_SALE_PRICE_TEST}]}
-              # A short sale rests on the first tick above the best bid, the hidden peg's included. As
-              # the best offer it moves the midpoint, and the peg with it, until both settle.
+              # A short sale is re-priced one tick above the best displayed bid, not above the hidden
+              # peg: it trades with the peg at the midpoint, above the best bid.
               - sell: {id: SS, by: SHORTER, qty: 10, price: "50.00", short: true}
               - expect:
-                  noTrades: true
-                  orders: {SS: {price: "50.02"}, BPEG: {price: "50.01"}}
+                  trades: [{price: "50.05", qty: 10}]
+                  orders: {SS: FILLED, BPEG: FILLED}
             """;
         ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
         assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
+    void hiddenOrderCasesFromTheReview() {
+        String head = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            participants: [{id: DESK1, stpGroup: FIRM}, {id: DESK2, stpGroup: FIRM}]
+            steps:
+            """;
+        // The price test's floor is the displayed bid: a short sale's price does not show a hidden
+        // bid, and it may trade with one above the best bid, new or re-priced down to it.
+        ScenarioRunner.Result floor = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - restrictShortSales: XYZ
+              - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: ASK, by: MM, qty: 100, price: "50.10"}
+              - buy: {id: DARK, by: FUND, qty: 100, price: "50.05", hidden: true}
+              - sell: {id: SH, by: HEDGE, qty: 10, price: "50.06", short: true}
+              - sell: {id: SH2, by: HEDGE, qty: 10, price: "49.00", short: true}
+              - expect:
+                  trades: [{price: "50.05", qty: 10, buyer: FUND}]
+                  orders: {SH: NEW, SH2: FILLED}
+              - sell: {id: SI, by: HEDGE, qty: 10, price: "50.05", tif: IOC, short: true}
+              - expect: {trades: [{price: "50.05", qty: 10}], orders: {SI: FILLED}}
+              - cancel: {id: DARK, by: FUND}
+              - sell: {id: SH3, by: HEDGE, qty: 10, price: "49.00", short: true}
+              - expect:
+                  noTrades: true
+                  orders: {SH3: {price: "50.01"}}
+                  book: {XYZ: {bids: [["50.00", 100]], asks: [["50.01", 10], ["50.06", 10], ["50.10", 100]]}}
+            """, null));
+        assertTrue(floor.passed(), floor.failures() + " " + floor.error());
+        // The bid falls: a re-priced short sale follows it down and trades with a hidden bid on the way.
+        ScenarioRunner.Result follow = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - restrictShortSales: XYZ
+              - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+              - buy: {id: BID2, by: MM, qty: 100, price: "50.05"}
+              - sell: {id: ASK, by: MM, qty: 100, price: "50.10"}
+              - sell: {id: SH, by: HEDGE, qty: 10, price: "49.00", short: true}
+              - buy: {id: DARK, by: FUND, qty: 10, price: "50.03", hidden: true}
+              - expect: {noTrades: true, orders: {SH: {price: "50.06"}}}
+              - cancel: {id: BID2, by: MM}
+              - expect:
+                  events: [{type: OrderRepriced, id: SH, oldPrice: "50.06", price: "50.01"}]
+                  trades: [{price: "50.03", qty: 10, buyer: FUND, seller: HEDGE}]
+                  orders: {SH: FILLED, DARK: FILLED}
+            """, null));
+        assertTrue(follow.passed(), follow.failures() + " " + follow.error());
+        // Fill-or-kill counts an iceberg's reserve before hidden orders at its price: they come after it.
+        ScenarioRunner.Result fok = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - sell: {id: ICE, by: MM, qty: 100, price: "50.00", display: 10}
+              - sell: {id: H, by: FUND, qty: 50, price: "50.00", hidden: true}
+              - sell: {id: OWN, by: DESK1, qty: 10, price: "50.00", hidden: true}
+              - buy: {id: FOK, by: DESK2, qty: 150, price: "50.00", tif: FOK, stp: CANCEL_TAKER}
+              - expect: {orders: {FOK: FILLED, ICE: FILLED, H: FILLED, OWN: NEW}}
+              - buy: {id: PEG, by: FUND, qty: 10, type: MIDPOINT_PEG, hidden: true}
+              - expect: {orders: {PEG: {status: NEW, hidden: false}}}
+            """, null));
+        assertTrue(fok.passed(), fok.failures() + " " + fok.error());
     }
 
     @Test

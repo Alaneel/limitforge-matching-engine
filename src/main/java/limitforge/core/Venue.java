@@ -284,7 +284,8 @@ public final class Venue {
                     ? "Immediate-or-cancel and fill-or-kill orders cannot be icebergs" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
         }
-        if (request.hidden()) {
+        // A midpoint peg is never displayed anyway: hidden says nothing more about it.
+        if (request.hidden() && request.orderType() != OrderType.MIDPOINT_PEG) {
             String problem = request.orderType() != OrderType.LIMIT ? "Only limit orders can be hidden"
                 : request.displayQty() != 0 ? "A hidden order displays nothing: it takes no display quantity"
                 : switch (request.timeInForce()) {
@@ -374,7 +375,7 @@ public final class Venue {
             order.price = pegPrice(state, order.side, price); // the acknowledgement shows where it is pegged
             order.prioritySeq = hiddenPriority();
         }
-        if (request.hidden()) {
+        if (request.hidden() && !order.isPeg()) {
             order.hidden = true;
             order.prioritySeq = hiddenPriority();
         }
@@ -436,9 +437,9 @@ public final class Venue {
         }
         if (order.shortSale == ShortSale.SHORT && restricted(state)
             && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
-            BigDecimal bid = state.book.bestPrice(Side.BUY);
+            BigDecimal bid = state.book.displayedBestPrice(Side.BUY);
             if (bid != null && order.price.compareTo(bid) <= 0) {
-                // Every bid is at or below the best bid: nothing here may trade, and it is not re-priced.
+                // Only at or below the best bid could it trade: nothing here may, and it is not re-priced.
                 terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
                 return;
             }
@@ -1457,10 +1458,12 @@ public final class Venue {
 
     /**
      * The lowest price a short sale may rest at under the price test: the first tick above the best
-     * bid, a hidden midpoint peg's included (it may be between ticks); null if there is no bid.
+     * displayed bid (Rule 201 is about the national best bid, which is displayed); null if there is
+     * no bid. Hidden bids above it are not a floor: a short sale may trade with them, above the
+     * best bid, and a floor at them would show where they are.
      */
     private BigDecimal shortSaleFloor(InstrumentState state) {
-        BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.bestPrice(Side.BUY)
+        BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.displayedBestPrice(Side.BUY)
             : state.phase.isCall() ? state.lastContinuousBid : null;
         if (bid == null) return null;
         return state.instrument.tickAbove(bid);
@@ -1513,6 +1516,20 @@ public final class Venue {
                 emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                     order.side, old, target, limit));
             }
+            // A move down can reach hidden bids above the best displayed bid: it trades with them, as
+            // a new order at that price would.
+            boolean traded = false;
+            for (Order order : moves) {
+                if (state.phase != Phase.CONTINUOUS) break; // an interruption stopped continuous trading
+                if (!order.isWorking() || !state.book.contains(order)) continue;
+                state.book.remove(order);
+                long before = order.leavesQty;
+                Breach breach = matchAggressor(state, order);
+                traded |= order.leavesQty != before;
+                if (order.isWorking()) state.book.add(order);
+                if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+            }
+            if (traded) triggerStops(state);
         } finally {
             state.repricing = false;
         }
@@ -1689,7 +1706,9 @@ public final class Venue {
      * fill-or-kill, its minimum quantity for an immediate-or-cancel). Icebergs' hidden quantity at
      * a price is only reached after their refreshed peaks go to the back of the level, so it counts
      * only once the whole level is passed: if an order the FOK may not trade with (STP) sits at that
-     * price, matching stops there first. With {@code withinRanges}, only prices inside the
+     * price, matching stops there first. Hidden orders rank behind every displayed peak, refreshed
+     * ones included, so reaching the first hidden order at a price means the icebergs there are used
+     * up. With {@code withinRanges}, only prices inside the
      * instrument's price ranges count.
      */
     private boolean fillable(InstrumentState state, Order order, boolean withinRanges, long needed) {
@@ -1704,6 +1723,11 @@ public final class Venue {
                 available += hiddenAtLevel; // the previous level was passed completely
                 hiddenAtLevel = 0;
                 level = resting.price;
+                if (available >= needed) return true;
+            }
+            if (resting.isHidden() && hiddenAtLevel > 0) {
+                available += hiddenAtLevel; // every displayed order here, icebergs' reserves included, came first
+                hiddenAtLevel = 0;
                 if (available >= needed) return true;
             }
             if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
@@ -1795,10 +1819,9 @@ public final class Venue {
     }
 
     private void publishTop(InstrumentState state) {
-        // Short sales follow the bid (midpoint pegs included) and pegs the displayed quotes, which
-        // re-priced short sales may be: repeat until both settle. Each step leaves the book
-        // uncrossed, and each round halves the distance to where they settle (a short sale one tick
-        // above a buy peg, the peg at the midpoint below it), so this ends; the cap is a safeguard.
+        // Short sales follow the displayed bid and pegs the displayed quotes, which re-priced short
+        // sales may be: repeat until both settle. Each step leaves the book uncrossed (a move that
+        // reaches a hidden bid trades with it), so this ends; the cap is a safeguard.
         // A peg trade can start the price test, so that is checked every round.
         for (int round = 0; round < 200; round++) {
             if (state.triggeredAt != null) {
