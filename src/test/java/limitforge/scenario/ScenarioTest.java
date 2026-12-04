@@ -226,12 +226,17 @@ class ScenarioTest {
               - sell: {id: S1, by: MM, qty: 100, price: "1"}
               - buy: {id: BAD, by: FUND, qty: 100, price: "1.005"}
               - sell: {id: STOP, by: FUND, qty: 100, stop: "0.99985"}
+              - sell: {id: S2, by: MM, qty: 100, price: "1.01"}
+              - cancel: {id: S1, by: MM}
+              - buy: {id: PEG, by: FUND, qty: 10, type: MIDPOINT_PEG}
             """, null));
         assertTrue(result.error() == null, result.error());
         limitforge.core.Venue venue = result.venue();
         // Each price is written with the decimals of its own band.
         assertEquals("0.9999", venue.order("MM", "B1").price().toPlainString());
         assertEquals("1.00", venue.order("MM", "S1").price().toPlainString());
+        // A midpoint across the band edge is exact: 0.9999 / 1.01 gives 1.00495.
+        assertEquals("1.00495", venue.order("FUND", "PEG").price().toPlainString());
         List<String> rejects = venue.events().stream()
             .filter(e -> e instanceof limitforge.core.Event.OrderRejected)
             .map(e -> ((limitforge.core.Event.OrderRejected) e).text()).toList();

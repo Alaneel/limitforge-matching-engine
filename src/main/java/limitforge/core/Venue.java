@@ -972,7 +972,7 @@ public final class Venue {
         if (price == null || price.signum() <= 0 || !state.instrument.isOnTick(price)) {
             throw new IllegalArgumentException("Corrected price " + (price == null ? null : price.toPlainString())
                 + " must be positive and a multiple of the tick "
-                + (price == null ? state.instrument.tickText() : state.instrument.tickTextAt(price)));
+                + (price == null || price.signum() <= 0 ? state.instrument.tickText() : state.instrument.tickTextAt(price)));
         }
         price = state.instrument.normalise(price);
         if (price.compareTo(trade.price) == 0) throw new IllegalArgumentException("Trade " + tradeId + " is already at " + price.toPlainString());
@@ -1521,7 +1521,8 @@ public final class Venue {
         if (instrument.isOnTick(mid)) {
             mid = instrument.normalise(mid);
         } else {
-            // One decimal more than the tick at the midpoint, the same as for a single tick.
+            // The exact midpoint: one decimal more than the tick when both quotes are in one band,
+            // more when they are in bands with different ticks (0.9999 / 1.01 gives 1.00495).
             int scale = Math.max(instrument.floorToTick(mid).scale() + 1, mid.stripTrailingZeros().scale());
             mid = mid.setScale(scale, RoundingMode.UNNECESSARY);
         }

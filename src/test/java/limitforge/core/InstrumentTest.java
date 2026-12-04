@@ -95,5 +95,24 @@ class InstrumentTest {
             () -> TABLE.withReferencePrice("1.005"));
         assertTrue(reference.getMessage().contains("tick 0.01 at that price"), reference.getMessage());
         assertEquals("0.9995", plain(TABLE.withReferencePrice("0.9995").referencePrice()));
+        // 1 and 1.00 start the same band: refused, not merged with whichever comes last.
+        Map<BigDecimal, BigDecimal> twice = new java.util.LinkedHashMap<>();
+        twice.put(d("0"), d("0.0001"));
+        twice.put(d("1"), d("0.01"));
+        twice.put(d("1.00"), d("0.05"));
+        IllegalArgumentException duplicate = assertThrows(IllegalArgumentException.class, () -> base.withTickTable(twice));
+        assertTrue(duplicate.getMessage().contains("two tick bands start at 1"), duplicate.getMessage());
+        Map<BigDecimal, BigDecimal> nullStart = new java.util.HashMap<>();
+        nullStart.put(null, d("0.01"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> base.withTickTable(nullStart)).getMessage()
+            .contains("each tick band needs"));
+    }
+
+    @Test
+    void tablesWrittenWithOtherDecimalsAreEqual() {
+        Instrument a = Instrument.of("XYZ", "0.01", 1).withTickTable(Map.of(d("0"), d("0.0001"), d("1"), d("0.01")));
+        Instrument b = Instrument.of("XYZ", "0.01", 1).withTickTable(Map.of(d("0.00"), d("0.00010"), d("1.00"), d("0.010")));
+        assertEquals(a, b);
+        assertEquals("0.0001 from 0, 0.01 from 1", b.tickText());
     }
 }

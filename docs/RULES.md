@@ -131,8 +131,9 @@ special days.
   (0.9999, 1.00). Everything that steps along the grid uses the same table: auction candidates
   and the rounding of a reference price between ticks, the short sale price test's "one tick above
   the bid", background flows (spread, levels and moves count ticks, so a flow's spread in money
-  changes as it crosses a band), and trade corrections. A midpoint between ticks gets one decimal
-  more than the tick at the midpoint.
+  changes as it crosses a band), and trade corrections. Midpoint pegs and their trades are the
+  exception: they are at the exact midpoint, one decimal more than the tick when both quotes are
+  in one band, more across a band edge (0.9999 / 1.01 gives 1.00495).
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price; a peg's limit is optional), currency permitted, maximum order quantity,

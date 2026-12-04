@@ -105,7 +105,8 @@ public record Instrument(
             if (from == null || tick == null || from.signum() < 0 || tick.signum() <= 0) {
                 throw new IllegalArgumentException(symbol + ": each tick band needs a price from 0 up and a positive tick");
             }
-            if (sorted.put(from.stripTrailingZeros(), tick) != null) {
+            // Stripped, so 1 and 1.00 are one band and equal tables are equal however they are written.
+            if (sorted.put(from.stripTrailingZeros(), tick.stripTrailingZeros()) != null) {
                 throw new IllegalArgumentException(symbol + ": two tick bands start at " + from.toPlainString());
             }
         }
@@ -165,7 +166,7 @@ public record Instrument(
     /** Price-dependent ticks: band start price → tick, the first band starting at 0. */
     public Instrument withTickTable(Map<BigDecimal, BigDecimal> table) {
         return new Instrument(symbol, null, lotSize, currency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, new TreeMap<>(table));
+            dynamicRangePercent, staticRangePercent, interruption, checkedTable(symbol, table));
     }
 
     /** The most decimals any tick of the instrument has. */
