@@ -306,6 +306,48 @@ class ScenarioTest {
     }
 
     @Test
+    void anIcebergRepricedThroughTheSpreadRestsWithAFreshPeak() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", lot: 100, reference: "32.00"}]
+            steps:
+              - sell: {id: S, by: S, qty: 300, price: "32.10"}
+              - buy: {id: A, by: A, qty: 1000, price: "32.00", display: 200}
+              - amend: {id: A, by: A, price: "32.10"}         # trades 300, more than its peak
+              - expect:
+                  book: {bids: [["32.10", 200]]}
+              - sell: {id: C, by: C, qty: 100, price: "32.10"}
+              - expect:
+                  trades: [{qty: 100, buyer: A, seller: C}]
+                  orders: {C: FILLED}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), String.valueOf(result.failures()));
+        assertTrue(result.venue().events().stream().noneMatch(e -> e instanceof Event.Trade t && t.quantity() == 0));
+    }
+
+    @Test
+    void fillOrKillDoesNotCountHiddenQuantityBehindItsOwnOrder() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", lot: 100, reference: "32.00"}]
+            steps:
+              - sell: {id: X, by: X, qty: 300, price: "32.00", display: 100}
+              - sell: {id: P1, by: P, qty: 100, price: "32.00"}
+              - buy: {id: P2, by: P, qty: 300, price: "32.00", tif: FOK, stp: CANCEL_TAKER}
+              - expect:
+                  noTrades: true
+                  orders: {P2: {status: CANCELLED, cum: 0}}
+              # Without its own order in the way, the FOK reaches the hidden quantity and fills.
+              - buy: {id: Q, by: Q, qty: 300, price: "32.00", tif: FOK}
+              - expect:
+                  orders: {Q: FILLED, X: {cum: 200}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), String.valueOf(result.failures()));
+    }
+
+    @Test
     void twoFlowsCannotShareAParticipant() {
         String yaml = """
             venue: {start: "09:31:00"}

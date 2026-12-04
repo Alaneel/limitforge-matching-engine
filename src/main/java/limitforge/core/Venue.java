@@ -395,7 +395,10 @@ public final class Venue {
         if (order.held) {
             state.heldForClose.put(order.prioritySeq, order);
         } else if (inBook) {
-            if (state.phase == Phase.CONTINUOUS && priceChanged) matchAggressor(state, order);
+            if (state.phase == Phase.CONTINUOUS && priceChanged) {
+                matchAggressor(state, order);
+                order.showPeak(); // as for a new order: whatever rests after trading shows a fresh peak
+            }
             if (order.isWorking()) state.book.add(order);
         }
         publishMarketData(state);
@@ -700,6 +703,10 @@ public final class Venue {
                     default -> throw new IllegalStateException("unexpected STP mode " + order.stpMode);
                 }
             }
+            if (resting.displayed() == 0) { // defensive: a resting iceberg must always show a peak
+                refreshPeak(state, resting);
+                continue;
+            }
             long qty = Math.min(order.leavesQty, resting.displayed());
             if (order.side == Side.BUY) trade(state, order, resting, levelPrice, qty, Side.BUY, null);
             else trade(state, resting, order, levelPrice, qty, Side.SELL, null);
@@ -708,18 +715,33 @@ public final class Venue {
     }
 
     /** Whether a fill-or-kill order can be filled completely right now. */
+    /**
+     * Whether a fill-or-kill order can be filled completely right now. Icebergs' hidden quantity at
+     * a price is only reached after their refreshed peaks go to the back of the level, so it counts
+     * only once the whole level is passed: if an order the FOK may not trade with (STP) sits at that
+     * price, matching stops there first.
+     */
     private boolean fillable(InstrumentState state, Order order) {
         long available = 0;
+        long hiddenAtLevel = 0;
+        BigDecimal level = null;
         for (Order resting : state.book.limitOrdersInPriority(order.side.opposite())) {
             if (!order.isMarket() && !crosses(order.side, order.price, resting.price)) break;
+            if (level == null || resting.price.compareTo(level) != 0) {
+                available += hiddenAtLevel; // the previous level was passed completely
+                hiddenAtLevel = 0;
+                level = resting.price;
+                if (available >= order.leavesQty) return true;
+            }
             if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
                 if (order.stpMode == StpMode.CANCEL_MAKER) continue;
                 return false; // the order itself would be cancelled on reaching its own resting order
             }
-            available += resting.leavesQty;
+            available += resting.displayed();
+            hiddenAtLevel += resting.leavesQty - resting.displayed();
             if (available >= order.leavesQty) return true;
         }
-        return false;
+        return available + hiddenAtLevel >= order.leavesQty;
     }
 
     private static boolean crosses(Side side, BigDecimal limit, BigDecimal contraPrice) {

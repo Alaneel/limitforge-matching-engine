@@ -51,7 +51,9 @@ its peak:
 - In continuous trading an incoming order trades with the peak in time priority. When the peak
   is used up, a new peak is shown at the back of the queue at that price (event `PeakRefreshed`)
   and the incoming order carries on, so a large order alternates between the iceberg and the
-  orders behind it. A FOK counts the hidden quantity, since it can reach it this way.
+  orders behind it. A FOK counts an iceberg's hidden quantity only if nothing stops matching at
+  that price first: an order the FOK may not trade with (self-trade prevention) behind the
+  iceberg would be reached before the refreshed peaks.
 - An incoming iceberg trades its full quantity; whatever rests shows a fresh peak.
 - An amend that keeps priority keeps the current peak (capped at the new remaining quantity);
   one that loses priority shows a fresh peak.
