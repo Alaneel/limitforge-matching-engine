@@ -746,6 +746,57 @@ class ScenarioTest {
     }
 
     @Test
+    void anExpiryBeforeTheNextDaysStartEndsTheOrderAtTheRoll() {
+        for (String start : List.of("08:00:00", "10:00:00")) { // the second starts in continuous trading
+            String yaml = """
+                venue: {start: "%s", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+                instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+                steps:
+                  - buy: {id: G, by: FUND, qty: 100, price: "49.50", tif: GTD, expire: "07:00:00", expireDay: 2}
+                  - buy: {id: K, by: FUND, qty: 100, price: "49.40", tif: GTD, expire: "11:00:00", expireDay: 2}
+                  - nextDay: true
+                  - expect:
+                      events:
+                        - {type: OrderCancelled, clOrdId: G, reason: EXPIRED, time: "16:05:00"}
+                        - {type: DayStarted, day: 2}
+                      orders: {G: EXPIRED, K: NEW}
+                  - sell: {id: S, by: ARB, qty: 100, price: "49.50"}
+                  - at: "10:30:00"
+                  - expect: {noTrades: true}
+                """.formatted(start);
+            ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+            assertTrue(result.passed(), start + ": " + result.failures() + " " + result.error());
+            LocalTime last = LocalTime.MIN;
+            for (Event event : result.venue().events()) {
+                if (event instanceof Event.DayStarted) last = LocalTime.MIN;
+                assertFalse(event.time().isBefore(last), "time went back: " + event);
+                last = event.time();
+            }
+        }
+    }
+
+    @Test
+    void anExplanationOfAReusedClOrdIdLeavesOutTheEarlierOrder() {
+        String yaml = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - at: "10:00:00"
+              - buy: {id: A, by: FUND, qty: 100, price: "49.50"}
+              - cancel: {id: A, by: FUND}
+              - cancel: {id: A, by: FUND}        # rejected: too late
+              - nextDay: true
+              - at: "10:00:00"
+              - buy: {id: A, by: FUND, qty: 100, price: "49.60"}
+              - expect: {day: "2", orders: {A: NEW}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        List<String> lines = Explainer.explain(result.venue(), result.venue().order("FUND", "A"));
+        assertTrue(lines.stream().noneMatch(line -> line.contains("cancel")), lines.toString());
+    }
+
+    @Test
     void goodTillDateOrdersCanExpireOnALaterDay() {
         String yaml = """
             venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}

@@ -56,8 +56,9 @@ there are no holidays or weekends.
   time; orders expiring together go in order of entry. One that expires after the close survives
   the close, like GTC. It may name a later trading day (`expireDay`, numbered from 1), with or
   without a time; without one it is good until the end of that day's session and expires at its
-  close, like a DAY order on that day. The expiry must be later than now, and only GTD orders
-  take one (`INVALID_EXPIRE_TIME`).
+  close, like a DAY order on that day. One whose time on its day comes at or before the session
+  starts expires at the end of the previous day. The expiry must be later than now, and only GTD
+  orders take one (`INVALID_EXPIRE_TIME`).
 - A market order that finds no liquidity in continuous trading is cancelled (`NO_LIQUIDITY`); an
   IOC remainder is cancelled (`IOC_REMAINDER`); a FOK that cannot fill completely is cancelled
   without trading (`FOK_UNFILLED`).
@@ -300,7 +301,7 @@ follows those venues; J.1 is followed for the message itself.
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
-| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day (consecutive dates from the first day); ExpireDate means the end of that day's session. Both may be sent if they name the same day. Expiry is ExecType C; neither can be changed by a replace |
+| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day (consecutive dates from the first day); ExpireDate means the end of that day's session. Both may be sent if they name the same day; a date before the first trading day is refused by the gateway. Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |

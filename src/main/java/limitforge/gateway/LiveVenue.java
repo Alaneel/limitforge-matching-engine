@@ -124,7 +124,9 @@ public final class LiveVenue implements AutoCloseable {
                         session.venue().closeDay();
                         publishMarketData();
                     }
-                    failures.addAll(session.execute(step));
+                    // The clock has already been through the step's time if it was a nextDay.
+                    Step run = step.command() instanceof Command.NextDay ? new Step(step.number(), null, step.command()) : step;
+                    failures.addAll(session.execute(run));
                     record(step);
                 } catch (RuntimeException e) {
                     error = "step " + step.number() + ": " + e.getMessage();
