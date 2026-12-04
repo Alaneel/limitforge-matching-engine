@@ -26,6 +26,11 @@ public final class Venue {
     private final Map<String, InstrumentState> states = new LinkedHashMap<>();
     private final Map<String, Participant> participants = new LinkedHashMap<>();
     private final Map<String, Map<String, Order>> ordersByClOrdId = new HashMap<>();
+    /**
+     * ClOrdIDs of orders finished on an earlier day: free for reuse (FIX requires uniqueness within
+     * a trading day), but still found when nothing today has the same id.
+     */
+    private final Map<String, Map<String, Order>> earlierClOrdIds = new HashMap<>();
     private final Map<Long, Order> ordersById = new LinkedHashMap<>();
     private final Map<String, TreeMap<String, Long>> positions = new TreeMap<>();
     private final Map<String, Map<String, Long>> reservedSells = new HashMap<>();
@@ -80,7 +85,7 @@ public final class Venue {
             if (!instrument.isOnTick(mid)) throw new IllegalArgumentException("flow " + flow.symbol() + ": mid is not on tick");
             register(Participant.of(flow.maker()));
             register(Participant.of(flow.taker()));
-            flows.add(new FlowState(flow, instrument.normalise(mid), now.plus(flow.every())));
+            flows.add(new FlowState(flow, instrument.normalise(mid), firstTick(flow)));
         }
     }
 
@@ -594,26 +599,62 @@ public final class Venue {
     }
 
     /**
-     * Ends the trading day and starts the next one at the venue's start time. The clock first moves
-     * through today's close (running the closing auction), so DAY orders have expired. GTD orders
-     * due today that are still working (an expire time after the close) expire now. GTC orders,
-     * stops and GTD orders for a later day carry over with their priority. Each instrument's reference price (for auctions and the static
-     * price range) is its last price of the day, normally the closing auction price; statistics
-     * and message rate windows start afresh, and trades of earlier days can no longer be busted.
-     * Positions carry over.
+     * Ends today's trading: moves the clock through the close (running the closing call and auction)
+     * and through a closing volatility interruption, then expires GTD orders due today that are
+     * still working (their expire time was after the close). Does nothing more when called again.
+     * {@link #nextDay()} starts with this; calling it first lets a caller see the day's final state.
+     *
+     * @throws IllegalStateException if an instrument's closing auction is in an extended volatility
+     *                               interruption (the clock has moved through the close by then)
      */
-    public void nextDay() {
+    public void closeDay() {
         if (schedulePhase != Phase.CLOSED) advanceTo(config.schedule().close());
+        // A closing auction in a volatility interruption closes when the interruption ends.
+        while (true) {
+            LocalTime ends = null;
+            for (InstrumentState state : states.values()) {
+                if (state.phase != Phase.CLOSED && state.interruptionEnds != null
+                    && (ends == null || state.interruptionEnds.isAfter(ends))) {
+                    ends = state.interruptionEnds;
+                }
+            }
+            if (ends == null) break;
+            advanceTo(ends);
+        }
         for (InstrumentState state : states.values()) {
             if (state.phase != Phase.CLOSED) {
                 throw new IllegalStateException(state.instrument.symbol() + " has not closed (" + state.phase
                     + "): its closing auction is in an extended volatility interruption; resume it first");
             }
         }
+        java.util.Set<InstrumentState> changed = new java.util.LinkedHashSet<>();
         for (Order order : new ArrayList<>(ordersById.values())) {
             if (order.isWorking() && order.tif == TimeInForce.GTD && order.expireDay <= day) {
                 terminate(order, CancelReason.EXPIRED, null);
+                changed.add(states.get(order.symbol));
             }
+        }
+        changed.forEach(this::publishMarketData);
+    }
+
+    /**
+     * Ends the trading day and starts the next one at the venue's start time. It first ends today with
+     * {@link #closeDay()}: DAY orders have expired at the close, GTD orders due today now. GTC
+     * orders, stops and GTD orders for a later day carry over with their priority. Each
+     * instrument's reference price (for auctions and the static price range) is its last price of
+     * the day, normally the closing auction price; statistics and message rate windows start
+     * afresh, and trades of earlier days can no longer be busted. Positions carry over.
+     */
+    public void nextDay() {
+        closeDay();
+        // The ClOrdIDs of finished orders may be used again tomorrow; working orders keep theirs.
+        for (Map.Entry<String, Map<String, Order>> byParticipant : ordersByClOrdId.entrySet()) {
+            Map<String, Order> earlier = earlierClOrdIds.computeIfAbsent(byParticipant.getKey(), id -> new HashMap<>());
+            byParticipant.getValue().entrySet().removeIf(entry -> {
+                if (entry.getValue().isWorking()) return false;
+                earlier.put(entry.getKey(), entry.getValue());
+                return true;
+            });
         }
         day++;
         now = config.startTime();
@@ -638,7 +679,13 @@ public final class Venue {
             changePhase(state, schedulePhase);
             publishMarketData(state);
         }
-        for (FlowState flow : flows) flow.next = now.plus(flow.spec.every());
+        for (FlowState flow : flows) flow.next = firstTick(flow.spec);
+    }
+
+    /** A flow's first tick of the day, one interval after the start; null if that is past midnight. */
+    private LocalTime firstTick(Flow flow) {
+        LocalTime next = now.plus(flow.every());
+        return next.isAfter(now) ? next : null;
     }
 
     /** The trading day: 1 until {@link #nextDay()} is called. */
@@ -1474,8 +1521,9 @@ public final class Venue {
     }
 
     private Order find(String participant, String clOrdId) {
-        Map<String, Order> used = ordersByClOrdId.get(participant);
-        return used == null || clOrdId == null ? null : used.get(clOrdId);
+        if (clOrdId == null) return null;
+        Order today = ordersByClOrdId.getOrDefault(participant, Map.of()).get(clOrdId);
+        return today != null ? today : earlierClOrdIds.getOrDefault(participant, Map.of()).get(clOrdId);
     }
 
     private void adoptClOrdId(Order order, String clOrdId) {

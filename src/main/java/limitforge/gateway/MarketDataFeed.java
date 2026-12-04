@@ -1,7 +1,6 @@
 package limitforge.gateway;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -178,7 +177,6 @@ final class MarketDataFeed {
             ? fullRefresh(sub, symbol, current, tradeEntries, session)
             : incrementalRefresh(sub, symbol, previous, current, tradeEntries, session);
         if (message == null) return;
-        message.getHeader().setUtcTimeStamp(52, LocalDateTime.of(gateway.tradeDate(), venue.now()), true);
         gateway.deliver(sub.participant(), sub.sessionId(), message);
     }
 
@@ -254,7 +252,7 @@ final class MarketDataFeed {
         return count == 0 ? null : refresh;
     }
 
-    private static Group incremental(String symbol, Entry entry, char action, String session) {
+    private Group incremental(String symbol, Entry entry, char action, String session) {
         Group group = new quickfix.fix44.MarketDataIncrementalRefresh.NoMDEntries();
         group.setChar(279, action);
         group.setChar(269, entry.type());
@@ -268,11 +266,14 @@ final class MarketDataFeed {
         return group;
     }
 
-    private static void fill(Group group, Entry entry, String session, boolean withPosition) {
+    private void fill(Group group, Entry entry, String session, boolean withPosition) {
         if (!group.isSetField(269)) group.setChar(269, entry.type());
         if (entry.price() != null) group.setString(270, entry.price().toPlainString());
         if (entry.size() != null) group.setString(271, Long.toString(entry.size()));
-        if (entry.time() != null) group.setUtcTimeOnly(273, entry.time());
+        if (entry.time() != null) {
+            group.setUtcDateOnly(272, gateway.tradeDate()); // MDEntryDate: the trading day
+            group.setUtcTimeOnly(273, entry.time());
+        }
         group.setString(625, session);
         if (entry.orders() != null) group.setInt(346, entry.orders());
         if (withPosition && entry.position() != null) group.setInt(290, entry.position());

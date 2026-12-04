@@ -34,8 +34,9 @@ public record Flow(
     public Flow {
         Objects.requireNonNull(symbol, "symbol");
         every = every == null ? Duration.ofSeconds(5) : every;
-        if (every.isZero() || every.isNegative() || every.compareTo(Duration.ofMillis(100)) < 0) {
-            throw new IllegalArgumentException("flow " + symbol + ": 'every' must be at least 100 ms");
+        if (every.isZero() || every.isNegative() || every.compareTo(Duration.ofMillis(100)) < 0
+            || every.compareTo(Duration.ofDays(1)) >= 0) {
+            throw new IllegalArgumentException("flow " + symbol + ": 'every' must be at least 100 ms and less than a day");
         }
         if (levels < 1 || levels > 50) throw new IllegalArgumentException("flow " + symbol + ": levels must be 1–50");
         if (spreadTicks < 1) throw new IllegalArgumentException("flow " + symbol + ": spread must be at least 1 tick");

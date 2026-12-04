@@ -43,7 +43,14 @@ public final class Explainer {
         Map<Long, Event.Trade> trades = new HashMap<>();
         boolean done = false;
         boolean waiting = order.stopPrice() != null; // a stop order is off the book until triggered
+        int day = 1;
         for (Event event : venue.events()) {
+            // Several days: mark the day the order was entered and each day it lives into.
+            if (event instanceof Event.DayStarted started) {
+                day = started.day();
+                if (started.seq() > acceptedSeq && acceptedSeq > 0 && !done) lines.add("  ──── day " + day + " ────");
+            }
+            if (event.seq() == acceptedSeq && venue.day() > 1) lines.add("  ──── day " + day + " ────");
             // After the order is done only a busted fill can still change it.
             if (done && !(event instanceof Event.FillBusted b && b.orderId() == order.orderId())) continue;
             if (event instanceof Event.Trade trade) trades.put(trade.tradeId(), trade);
@@ -125,6 +132,8 @@ public final class Explainer {
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
                 case EXPIRED -> order.timeInForce() != limitforge.core.TimeInForce.GTD ? "day order expired at the close"
                     : order.expireTime() == null ? "good till the end of day " + order.expireDay() + ", which has closed"
+                    : e.time().isBefore(order.expireTime()) ? "its expire time " + Json.time(order.expireTime())
+                        + " was after the close, so it expired when the day ended"
                     : "reached its expire time";
                 case ADMIN -> "cancelled by the venue operator";
                 case CANCEL_ON_DISCONNECT -> "owner's session disconnected";

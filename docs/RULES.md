@@ -29,9 +29,19 @@ moves through it, running the closing call and auction.
 - Statistics, message rate windows and the indicative price start afresh. Positions carry over.
 - Only the current day's trades can be busted.
 - Event times restart from the start time, and a `DayStarted` event marks the boundary. FIX
-  timestamps (TransactTime, ExpireTime, market data SendingTime) move to the next date.
-- An instrument whose closing auction is in an extended volatility interruption has not closed.
-  `nextDay` refuses until it is resumed.
+  dates (TransactTime, ExpireTime, market data MDEntryDate) move to the next date. SendingTime
+  (52) is the FIX engine's wall-clock time.
+- A closing auction in a volatility interruption closes when the interruption ends, so `nextDay`
+  first moves the clock through it. One whose interruption is extended (its price still outside
+  the static range at the end) has not closed: `nextDay` refuses until it is resumed, after the
+  clock has moved through the close.
+- ClOrdIDs need only be unique within a day: those of orders finished on an earlier day may be
+  used again (FIX requires uniqueness within a trading day). Working orders keep theirs. Lookups
+  by an id find today's order, or else the latest earlier one.
+- A flow's first tick of a day is one interval after the start time; it does not tick past
+  midnight, and its interval must be less than a day.
+- The live server sends subscribers the day's close (prices, statistics, the closed session)
+  before the roll, then the new day.
 
 Simplifications: call phases end exactly on schedule (Xetra ends them at a random point after a
 minimum duration — LimitForge does not, to stay deterministic). Every day has the same schedule;
