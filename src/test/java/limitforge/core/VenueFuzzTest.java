@@ -31,7 +31,9 @@ class VenueFuzzTest {
                 if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
                 if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
                 if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED
-                    || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY)) key += ":" + rejected.code();
+                    || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY || rejected.code() == RejectCode.SHORT_SALE_PRICE_TEST)) {
+                    key += ":" + rejected.code();
+                }
                 if (event instanceof Event.VolatilityInterruption vi) key += ":" + (vi.endsAt() == null ? "EXTENDED" : vi.auction());
                 seen.merge(key, 1, Integer::sum);
             }
@@ -43,7 +45,8 @@ class VenueFuzzTest {
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
             "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted",
-            "OrderRejected:WOULD_TAKE_LIQUIDITY", "OrderCancelled:POST_ONLY_CALL_PHASE")) {
+            "OrderRejected:WOULD_TAKE_LIQUIDITY", "OrderCancelled:POST_ONLY_CALL_PHASE",
+            "ShortSaleRestricted", "OrderRepriced", "OrderRejected:SHORT_SALE_PRICE_TEST", "OrderCancelled:SHORT_SALE_PRICE_TEST")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -84,7 +87,20 @@ class VenueFuzzTest {
         List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
         Map<Long, TradeAt> standing = new HashMap<>(); // every trade not busted, at its current price
         int[] today = {1};
+        // The short sale price test: restricted through which day, per symbol; breaches found by the listener.
+        Map<String, Integer> restrictedThrough = new HashMap<>();
+        List<String> breaches = new ArrayList<>();
         venue.addListener(event -> {
+            if (event instanceof Event.ShortSaleRestricted restricted) {
+                restrictedThrough.put(restricted.symbol(), restricted.throughDay());
+            }
+            // Under the test a short sale (not exempt) may not trade at or below the best bid, so it is
+            // never the aggressor in continuous trading: it would hit bids.
+            if (event instanceof Event.Trade trade && trade.auction() == null && trade.aggressor() == Side.SELL
+                && venue.order(trade.sellOrderId()).shortSale() == ShortSale.SHORT
+                && restrictedThrough.getOrDefault(trade.symbol(), 0) >= today[0]) {
+                breaches.add("short sale hit the bid under the price test: " + trade);
+            }
             if (event instanceof Event.Trade trade) {
                 trades.add(trade.tradeId());
                 standing.put(trade.tradeId(), new TradeAt(trade.symbol(), trade.price(), trade.quantity(), trade.buyOrderId(),
@@ -137,6 +153,9 @@ class VenueFuzzTest {
                 if (price.signum() <= 0) price = trade.price().add(tick);
                 venue.correct(id, price);
             }
+            // The operator starts the short sale price test (no random draw): AAA on day 1, BBB on day 2.
+            if (step == 300) venue.restrictShortSales("AAA");
+            if (step == 1800) venue.restrictShortSales("BBB");
             List<String> mine = ids.computeIfAbsent(who, k -> new ArrayList<>());
             if (action < 70 || mine.isEmpty()) {
                 String id = "o" + nextId++;
@@ -159,6 +178,7 @@ class VenueFuzzTest {
                 venue.resume(symbol);
             }
             if (check) {
+                assertTrue(breaches.isEmpty(), "seed " + seed + " step " + step + ": " + breaches);
                 checkInvariants(venue, seed, step, tally, stops);
                 if (step % 100 == 0) checkPrices(venue, standing, today[0], "seed " + seed + " step " + step);
             }
@@ -204,9 +224,15 @@ class VenueFuzzTest {
         // A fifth of resting limit orders are post-only, again without a random draw.
         boolean postOnly = type == OrderType.LIMIT && Math.floorMod(id.hashCode(), 5) == 0
             && (tif == TimeInForce.DAY || tif == TimeInForce.GTC || tif == TimeInForce.GTD);
+        // A third of sells are marked short or short exempt (not p4's: its position check is for long sales).
+        ShortSale mark = side != Side.SELL || who.equals("p4") ? null : switch (Math.floorMod(id.hashCode() / 5, 6)) {
+            case 0 -> ShortSale.SHORT;
+            case 1 -> ShortSale.SHORT_EXEMPT;
+            default -> null;
+        };
         return new NewOrder(who, id, symbol, side, type, tif, qty,
             market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay, minQty,
-            postOnly);
+            postOnly, mark);
     }
 
     private static BigDecimal price(Random random, String symbol) {
@@ -274,6 +300,13 @@ class VenueFuzzTest {
         }
         boolean fullCheck = step % 25 == 0 || step < 0; // order snapshots are costly; sample them
         for (OrderView order : fullCheck ? venue.orders() : List.<OrderView>of()) {
+            if (order.shortSale() == ShortSale.SHORT && !order.status().isDone() && order.price() != null
+                && venue.shortSalesRestricted(order.symbol()) && venue.phase(order.symbol()) == Phase.CONTINUOUS
+                && order.triggered() != Boolean.FALSE && order.timeInForce() != TimeInForce.AT_THE_CLOSE) { // not held off the book
+                BookLevel bid = venue.depth(order.symbol(), Side.BUY).stream().findFirst().orElse(null);
+                assertTrue(bid == null || order.price().compareTo(bid.price()) > 0,
+                    where + ": short sale resting at or below the bid " + bid + " under the price test " + order);
+            }
             if (order.minQty() != null && order.bustedQty() == 0 && order.cumQty() > 0) {
                 assertTrue(order.cumQty() >= order.minQty(), where + ": traded less than its minimum " + order);
             }

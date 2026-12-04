@@ -213,6 +213,7 @@ final class HttpApi {
             ObjectNode item = symbols.putObject(symbol);
             item.put("phase", venue.phase(symbol).name());
             item.set("referencePrice", Json.toNode(venue.referencePrice(symbol)));
+            item.put("shortSaleRestricted", venue.shortSalesRestricted(symbol));
         }
         ArrayNode participants = node.putArray("participants");
         venue.participantIds().forEach(participants::add);

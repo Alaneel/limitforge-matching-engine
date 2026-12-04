@@ -29,6 +29,10 @@ public sealed interface Command {
     record Resume(String symbol) implements Command {
     }
 
+    /** The operator starts the short sale price test for the symbol: today and the next trading day. */
+    record RestrictShortSales(String symbol) implements Command {
+    }
+
     /** Ends the trading day (through the close) and starts the next one. */
     record NextDay() implements Command {
     }

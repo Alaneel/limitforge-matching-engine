@@ -90,7 +90,18 @@ public final class Explainer {
 
     private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades, int day) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
-            return order.displayQty() == null ? "accepted" : "accepted as an iceberg showing " + order.displayQty() + " at a time";
+            String marks = (order.postOnly() ? ", post-only" : "")
+                + (order.shortSale() == limitforge.core.ShortSale.SHORT ? ", marked short"
+                    : order.shortSale() == limitforge.core.ShortSale.SHORT_EXEMPT ? ", marked short exempt" : "");
+            return (order.displayQty() == null ? "accepted" : "accepted as an iceberg showing " + order.displayQty() + " at a time")
+                + marks;
+        }
+        if (event instanceof Event.OrderRepriced e && e.orderId() == order.orderId()) {
+            return e.price().compareTo(e.limit()) == 0
+                ? "re-priced back to its own limit " + e.price().toPlainString() + " (the short sale price test no longer holds it up)"
+                : "re-priced " + e.oldPrice().toPlainString() + " → " + e.price().toPlainString() + ": under the short sale price test"
+                    + " a short sale may not trade at or below the best bid, so it rests one tick above it (own limit "
+                    + e.limit().toPlainString() + "); a new price is a new place in the queue";
         }
         if (event instanceof Event.OrderTriggered e && e.orderId() == order.orderId()) {
             return "triggered: a trade at " + e.tradePrice().toPlainString() + " reached the stop price "
@@ -137,6 +148,8 @@ public final class Explainer {
                     + " (immediate-or-cancel and fill-or-kill orders do not start a volatility interruption)";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
+                case SHORT_SALE_PRICE_TEST -> "short sale under the price test: it could only have traded at or below"
+                    + " the best bid, which the test forbids (immediate-or-cancel orders are not re-priced)";
                 case POST_ONLY_CALL_PHASE -> "post-only orders leave the book when a call phase starts"
                     + " (auction, volatility interruption or halt): nothing traded there is passive";
                 case EXPIRED -> order.timeInForce() != limitforge.core.TimeInForce.GTD ? "day order expired at the close"

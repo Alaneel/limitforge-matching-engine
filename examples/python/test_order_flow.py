@@ -176,6 +176,17 @@ class OrderFlowTest(unittest.TestCase):
         cancelled = self.fix.receive()
         self.assertEqual((cancelled[150], cancelled[58]), ("4", "POST_ONLY_CALL_PHASE"))
 
+    def test_a_short_sale_is_repriced_above_the_bid(self):
+        """Under the price test a short sale at the bid is restated one tick above it: track the new price."""
+        self.venue.steps({"restrictShortSales": "DEMO"},
+                         {"buy": {"id": "B1", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.00"}})
+        self.fix.sell("S1", "DEMO", 10, "100.00", short="short")
+        ack = self.fix.receive()
+        self.assertEqual((ack[150], ack[54]), ("0", "5"))
+        restated = self.fix.receive()
+        self.assertEqual((restated[150], restated[378], restated[44], restated[54]), ("D", "3", "100.01", "5"))
+        self.venue.expect(orders={"PY-ALGO/S1": {"status": "NEW", "price": "100.01", "shortSale": "SHORT"}})
+
     def test_a_failed_expectation_explains_the_order(self):
         self.fix.buy("B1", "DEMO", 10, "99.00")
         self.fix.receive()

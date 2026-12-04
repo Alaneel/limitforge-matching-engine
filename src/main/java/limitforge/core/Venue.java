@@ -206,6 +206,9 @@ public final class Venue {
         if (request.side() == null) {
             return reject(request, RejectCode.INVALID_SIDE, "Side is required");
         }
+        if (request.shortSale() != null && request.side() != Side.SELL) {
+            return reject(request, RejectCode.INVALID_SIDE, "Only sells can be marked short");
+        }
         InjectedRejects injected = injectedRejects.get(who);
         if (injected != null && injected.remaining > 0) {
             injected.remaining--;
@@ -302,7 +305,11 @@ public final class Venue {
                     + " would trade against the best " + (request.side() == Side.BUY ? "offer " : "bid ") + contra.toPlainString());
             }
         }
-        if (request.side() == Side.SELL && participant.positionCheck()) {
+        if (request.shortSale() == ShortSale.SHORT && request.orderType() == OrderType.MARKET && restricted(state)) {
+            return reject(request, RejectCode.SHORT_SALE_PRICE_TEST,
+                "Market orders marked short are not accepted while the short sale price test applies; send a limit order");
+        }
+        if (request.side() == Side.SELL && request.shortSale() == null && participant.positionCheck()) {
             long available = available(who, request.symbol());
             if (request.quantity() > available) {
                 return reject(request, RejectCode.INSUFFICIENT_POSITION,
@@ -317,10 +324,11 @@ public final class Venue {
             now, nextPriority++, request.displayQty(), expireDay, request.expireTime(), stopPrice);
         order.minQty = request.minQty();
         order.postOnly = request.postOnly();
+        order.shortSale = request.shortSale();
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
-        if (order.side == Side.SELL && participant.positionCheck()) reserve(order, order.leavesQty);
+        if (reserves(order)) reserve(order, order.leavesQty);
         emit(new Event.OrderAccepted(seq(), now, order.orderId, who, order.clOrdId, order.symbol, order.side,
             order.type, order.tif, order.price, order.quantity, order.stopPrice));
 
@@ -340,10 +348,34 @@ public final class Venue {
 
     /** An incoming order (new, or a stop just triggered) meets the book. */
     private void enter(InstrumentState state, Order order) {
+        if (order.shortSale == ShortSale.SHORT && restricted(state) && order.tif != TimeInForce.IOC
+            && order.tif != TimeInForce.FOK) {
+            if (order.isMarket()) { // a triggered stop: a market short sale has no price to re-price
+                terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+                return;
+            }
+            BigDecimal floor = shortSaleFloor(state);
+            if (floor != null && order.price.compareTo(floor) < 0) {
+                BigDecimal limit = order.price;
+                order.price = floor;
+                order.ownLimit = limit;
+                emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
+                    order.side, limit, floor, limit));
+            }
+        }
         if (state.phase.isCall()) {
             state.book.add(order);
             publishMarketData(state);
             return;
+        }
+        if (order.shortSale == ShortSale.SHORT && restricted(state)
+            && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
+            BigDecimal bid = state.book.bestPrice(Side.BUY);
+            if (bid != null && order.price.compareTo(bid) <= 0) {
+                // Every bid is at or below the best bid: nothing here may trade, and it is not re-priced.
+                terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+                return;
+            }
         }
         // Fill-or-kill must fill completely on arrival, an IOC with a minimum quantity at least that much.
         long needed = order.tif == TimeInForce.FOK ? order.leavesQty : order.minQty;
@@ -546,6 +578,14 @@ public final class Venue {
             }
             newPrice = state.instrument.normalise(price);
         }
+        BigDecimal newOwnLimit = price == null ? order.ownLimit : null;
+        if (price != null && order.shortSale == ShortSale.SHORT && !order.waiting && restricted(state)) {
+            BigDecimal floor = shortSaleFloor(state);
+            if (floor != null && newPrice.compareTo(floor) < 0) {
+                newOwnLimit = newPrice; // accepted at one tick above the best bid, as a new order would be
+                newPrice = floor;
+            }
+        }
         if (order.postOnly && state.phase == Phase.CONTINUOUS && newPrice.compareTo(order.price) != 0) {
             BigDecimal contra = state.book.bestPrice(order.side.opposite());
             if (contra != null && crosses(order.side, newPrice, contra)) {
@@ -563,7 +603,7 @@ public final class Venue {
         }
         long newLeaves = Math.max(0, newQuantity - order.usedQty());
         long extra = newLeaves - order.leavesQty;
-        if (order.side == Side.SELL && owner.positionCheck() && extra > 0 && extra > available(participant, order.symbol)) {
+        if (reserves(order) && extra > 0 && extra > available(participant, order.symbol)) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INSUFFICIENT_POSITION,
                 "Increase of " + extra + " exceeds available position " + available(participant, order.symbol));
             return;
@@ -571,7 +611,7 @@ public final class Venue {
 
         if (order.waiting) {
             // Off the book: nothing to re-queue; the order gets its time priority when triggered.
-            if (order.side == Side.SELL && owner.positionCheck()) reserve(order, extra);
+            if (reserves(order)) reserve(order, extra);
             String previous = order.clOrdId;
             adoptClOrdId(order, newClOrdId);
             order.price = newPrice;
@@ -592,10 +632,11 @@ public final class Venue {
         boolean inBook = state.book.contains(order);
         if (inBook) state.book.remove(order);
         if (order.held) state.heldForClose.remove(order.prioritySeq);
-        if (order.side == Side.SELL && owner.positionCheck()) reserve(order, extra);
+        if (reserves(order)) reserve(order, extra);
         String previous = order.clOrdId;
         adoptClOrdId(order, newClOrdId);
         order.price = newPrice;
+        order.ownLimit = newOwnLimit;
         if (newQuantity <= order.usedQty()) {
             endByAmend(order, newQuantity);
             emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
@@ -709,6 +750,8 @@ public final class Venue {
         firstTradeToday = nextTradeId;
         emit(new Event.DayStarted(seq(), now, day));
         for (InstrumentState state : states.values()) {
+            BigDecimal close = state.closePrice != null ? state.closePrice : state.last;
+            if (close != null) state.previousClose = close;
             state.staticReference = state.referencePrice;
             state.openPrice = null;
             state.closePrice = null;
@@ -1215,8 +1258,98 @@ public final class Venue {
         return out;
     }
 
+    /** Whether the order's open quantity is held against the seller's position (a long sale under position checks). */
+    private boolean reserves(Order order) {
+        return order.side == Side.SELL && order.shortSale == null && participants.get(order.participant).positionCheck();
+    }
+
+    private boolean restricted(InstrumentState state) {
+        return state.shortSaleTestThrough >= day;
+    }
+
+    /**
+     * US Regulation SHO Rule 201: a trade at least 10% below the previous close starts the short
+     * sale price test for the rest of the day and the next trading day.
+     */
+    private void checkShortSaleTrigger(InstrumentState state, BigDecimal price) {
+        if (state.previousClose == null || state.shortSaleTestThrough > day) return;
+        if (price.compareTo(state.previousClose.multiply(new BigDecimal("0.9"))) > 0) return;
+        startShortSaleTest(state, price);
+    }
+
+    private void startShortSaleTest(InstrumentState state, BigDecimal price) {
+        state.shortSaleTestThrough = day + 1;
+        emit(new Event.ShortSaleRestricted(seq(), now, state.instrument.symbol(), price,
+            price == null ? null : state.previousClose, state.shortSaleTestThrough));
+        // A market short sale waiting for an auction has no price to keep above the bid.
+        for (Order order : state.book.marketOrders(Side.SELL)) {
+            if (order.shortSale == ShortSale.SHORT) terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+        }
+    }
+
+    /** The lowest price a short sale may rest at under the price test: one tick above the bid; null if there is no bid. */
+    private BigDecimal shortSaleFloor(InstrumentState state) {
+        BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.bestPrice(Side.BUY)
+            : state.phase.isCall() ? state.lastContinuousBid : null;
+        return bid == null ? null : bid.add(state.instrument.tickSize());
+    }
+
+    /** The operator starts the short sale price test, as the listing market would: today and the next trading day. */
+    public void restrictShortSales(String symbol) {
+        InstrumentState state = state(symbol);
+        startShortSaleTest(state, null);
+        publishMarketData(state);
+    }
+
+    /** Whether the short sale price test applies to the symbol today. */
+    public boolean shortSalesRestricted(String symbol) {
+        return restricted(state(symbol));
+    }
+
+    /**
+     * Keeps every resting short sale (not exempt) above the best bid while the price test applies,
+     * as Nasdaq does: priced at or below it, an order rests one tick above; when the bid falls, it
+     * follows down to its own limit. With no bid at all, orders stay where they are. In a call
+     * phase the bid is the last one of continuous trading,
+     * so short sales cannot trade at or below it in the auction. When the test no longer applies,
+     * orders go back to their own limit. Each move is a new price, so a new place in the queue.
+     */
+    private void repriceShortSales(InstrumentState state) {
+        if (state.repricing) return;
+        boolean restricted = restricted(state);
+        BigDecimal floor = restricted ? shortSaleFloor(state) : null;
+        if (restricted && floor == null) return; // no bid to keep above: orders stay where they are
+        List<Order> moves = new ArrayList<>();
+        for (Order order : state.book.limitOrders(Side.SELL)) {
+            if (order.shortSale != ShortSale.SHORT) continue;
+            BigDecimal limit = order.ownLimit != null ? order.ownLimit : order.price;
+            BigDecimal target = floor != null && limit.compareTo(floor) < 0 ? floor : limit;
+            if (target.compareTo(order.price) != 0) moves.add(order);
+        }
+        if (moves.isEmpty()) return;
+        state.repricing = true;
+        try {
+            for (Order order : moves) {
+                BigDecimal limit = order.ownLimit != null ? order.ownLimit : order.price;
+                BigDecimal target = floor != null && limit.compareTo(floor) < 0 ? floor : limit;
+                BigDecimal old = order.price;
+                state.book.remove(order);
+                order.price = target;
+                order.ownLimit = target.compareTo(limit) == 0 ? null : limit;
+                order.prioritySeq = nextPriority++;
+                order.showPeak();
+                state.book.add(order);
+                emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
+                    order.side, old, target, limit));
+            }
+        } finally {
+            state.repricing = false;
+        }
+    }
+
     private void changePhase(InstrumentState state, Phase phase) {
         if (state.phase == phase) return;
+        if (state.phase == Phase.CONTINUOUS) state.lastContinuousBid = state.book.bestPrice(Side.BUY);
         state.phase = phase;
         emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
         if (phase.isCall()) {
@@ -1332,8 +1465,9 @@ public final class Venue {
         String symbol = state.instrument.symbol();
         positions.computeIfAbsent(buy.participant, id -> new TreeMap<>()).merge(symbol, qty, Long::sum);
         positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
-        if (participants.get(sell.participant).positionCheck()) reserve(sell, -qty);
+        if (reserves(sell)) reserve(sell, -qty);
         state.recordTrade(price, qty);
+        checkShortSaleTrigger(state, price);
         trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell));
         emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
             sell.participant, aggressor, auction));
@@ -1373,7 +1507,7 @@ public final class Venue {
             order.held = false;
         }
         long cancelled = order.leavesQty;
-        if (order.side == Side.SELL && participants.get(order.participant).positionCheck()) reserve(order, -cancelled);
+        if (reserves(order)) reserve(order, -cancelled);
         order.leavesQty = 0;
         order.status = reason == CancelReason.EXPIRED ? OrderStatus.EXPIRED : OrderStatus.CANCELLED;
         emit(new Event.OrderCancelled(seq(), now, order.orderId, order.participant, order.clOrdId,
@@ -1389,6 +1523,7 @@ public final class Venue {
     }
 
     private void publishTop(InstrumentState state) {
+        repriceShortSales(state);
         OrderBook book = state.book;
         BigDecimal bid = book.bestPrice(Side.BUY);
         BigDecimal ask = book.bestPrice(Side.SELL);
@@ -1697,6 +1832,13 @@ public final class Venue {
         Phase phase;
         boolean halted;
         BigDecimal referencePrice;
+        /** The previous day's closing price (on the first day, the instrument's reference price): the price test's base. */
+        BigDecimal previousClose;
+        /** The short sale price test applies until the end of this trading day; 0 if it never has. */
+        int shortSaleTestThrough;
+        /** The best bid when continuous trading last ended: re-pricing short sales in a call phase. */
+        BigDecimal lastContinuousBid;
+        boolean repricing;
         /** Reference for the static price range: the last auction price of the day, else the instrument's reference. */
         BigDecimal staticReference;
         /** The auction a volatility interruption extends (VOLATILITY if it interrupted continuous trading). */
@@ -1724,6 +1866,7 @@ public final class Venue {
             this.phase = phase;
             this.referencePrice = instrument.referencePrice();
             this.staticReference = instrument.referencePrice();
+            this.previousClose = instrument.referencePrice();
         }
 
         void recordTrade(BigDecimal price, long qty) {

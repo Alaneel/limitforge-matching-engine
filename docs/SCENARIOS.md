@@ -88,10 +88,11 @@ steps:
 
 | Action | Fields | Notes |
 | --- | --- | --- |
-| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `expireDay`, `stop`, `minQty`, `postOnly` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `minQty` (IOC only): cancelled without trading unless at least that much can trade on arrival. `postOnly: true` (limit DAY/GTC/GTD, continuous trading only): rejected if it would trade on arrival, cancelled when a call phase starts. `tif: GTD` needs `expire` (a time today), `expireDay` (a trading day, 1 the first: good until that day's close) or both. `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `expireDay`, `stop`, `minQty`, `postOnly`, `short` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `minQty` (IOC only): cancelled without trading unless at least that much can trade on arrival. `postOnly: true` (limit DAY/GTC/GTD, continuous trading only): rejected if it would trade on arrival, cancelled when a call phase starts. `short: true` or `short: exempt` (sells only) marks a short sale; see the short sale price test in RULES.md. `tif: GTD` needs `expire` (a time today), `expireDay` (a trading day, 1 the first: good until that day's close) or both. `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
 | `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
+| `restrictShortSales` | symbol | Starts the short sale price test for today and the next trading day, as the listing market would. |
 | `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
 | `nextDay` | `true` | Ends the day (running the close if it has not happened) and starts the next at the venue's start time; `at` times start again from there. GTC orders and GTD orders for a later day carry over; GTD orders due today expire. See [RULES.md](RULES.md#trading-day). |
 | `bust` | trade id, or `{trade: id}` | The venue cancels the trade (an erroneous trade). Trade ids are shown on each `TRADE` line. Positions and statistics drop it; the orders' cum quantity drops, but nothing goes back on the book. See [RULES.md](RULES.md#trade-busts). |
@@ -136,7 +137,7 @@ With several instruments, key `book`, `phase`, `auction`, `indication` and `stat
 Objects match when every field you wrote matches; fields you leave out are not checked. Write
 `none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
 `cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (displayed quantity ahead in the
-queue at the same price), `display` (iceberg peak size), `min` (minimum quantity), `postOnly`, `stop`, `busted` (quantity of busted
+queue at the same price), `display` (iceberg peak size), `min` (minimum quantity), `postOnly`, `shortSale` (`SHORT`, `SHORT_EXEMPT` or none), `stop`, `busted` (quantity of busted
 trades), `trade` (trade id), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
 reasons, …) ignore case and accept spaces or hyphens for underscores (`partially filled`); ids
 and participant names must match exactly. Run `limitforge run FILE --json` to see every field of every

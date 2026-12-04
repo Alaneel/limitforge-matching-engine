@@ -19,6 +19,7 @@ import java.util.List;
  *                   close when expireTime is null), or null
  * @param minQty     an immediate-or-cancel order's minimum quantity, or null
  * @param postOnly   whether it is a book-or-cancel order
+ * @param shortSale  a sell's short sale marking, or null for a long sale or a buy
  */
 public record OrderView(
     long orderId,
@@ -44,6 +45,7 @@ public record OrderView(
     long bustedQty,
     Integer expireDay,
     Long minQty,
-    boolean postOnly
+    boolean postOnly,
+    ShortSale shortSale
 ) {
 }

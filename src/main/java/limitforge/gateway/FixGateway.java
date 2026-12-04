@@ -19,6 +19,7 @@ import limitforge.core.OrderStatus;
 import limitforge.core.OrderType;
 import limitforge.core.OrderView;
 import limitforge.core.RejectCode;
+import limitforge.core.ShortSale;
 import limitforge.core.Side;
 import limitforge.core.TimeInForce;
 import limitforge.core.Venue;
@@ -61,6 +62,8 @@ final class FixGateway implements Application {
     private final java.util.Set<String> pendingStates = ConcurrentHashMap.newKeySet();
     /** Event-loop thread: the new order whose acceptance or rejection gets a Pending New first. */
     private NewOrder pendingNew;
+    /** Event-loop thread: the new order being applied, so its reject can echo a short sale Side (5 or 6). */
+    private NewOrder submitting;
     private final Map<String, java.util.ArrayDeque<Pending>> pending = new java.util.HashMap<>();
     private final ScheduledExecutorService outbound = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "limitforge-fix-out");
@@ -636,7 +639,9 @@ final class FixGateway implements Application {
         String symbol = message.getString(55);
         char sideCode = message.getChar(54);
         char ordType = message.getChar(40);
-        Side side = sideCode == '1' ? Side.BUY : sideCode == '2' ? Side.SELL : null;
+        Side side = sideCode == '1' ? Side.BUY : sideCode == '2' || sideCode == '5' || sideCode == '6' ? Side.SELL : null;
+        // Side 5 sell short, 6 sell short exempt (Regulation SHO marking).
+        ShortSale shortSale = sideCode == '5' ? ShortSale.SHORT : sideCode == '6' ? ShortSale.SHORT_EXEMPT : null;
         // OrdType 5 (market on close) and B (limit on close) are the FIX 4.2 way to send at-the-close orders.
         boolean onClose = ordType == '5' || ordType == 'B';
         OrderType type = ordType == '1' || ordType == '5' ? OrderType.MARKET
@@ -646,7 +651,7 @@ final class FixGateway implements Application {
             : message.isSetField(59) ? tif(message.getChar(59)) : TimeInForce.DAY;
         Long quantity = wholeQuantity(message.getString(38));
         if (side == null || type == null || tif == null || quantity == null) {
-            String problem = side == null ? "Side(54) must be 1 or 2"
+            String problem = side == null ? "Side(54) must be 1 (buy), 2 (sell), 5 (sell short) or 6 (sell short exempt)"
                 : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 3 (stop), 4 (stop limit), 5 (market on close) or B (limit on close)"
                 : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4, 6 or 7"
                 : "OrderQty(38) must be a whole number";
@@ -686,8 +691,11 @@ final class FixGateway implements Application {
         Expiry expires = (Expiry) expiry;
         NewOrder order = new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
             maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day(), minQty,
-            postOnly);
-        live.applyFromFix(new Command.Submit(order), venue -> pendingNew = pendingStates.contains(participant) ? order : null, null);
+            postOnly, shortSale);
+        live.applyFromFix(new Command.Submit(order), venue -> {
+            submitting = order;
+            pendingNew = pendingStates.contains(participant) ? order : null;
+        }, null);
     }
 
     /** A GTD order's expiry from ExpireTime (126) or ExpireDate (432): trading day and time of day. */
@@ -785,6 +793,7 @@ final class FixGateway implements Application {
     /** Event-loop thread: a FIX command has been applied, or failed. */
     void commandDone() {
         pendingNew = null;
+        submitting = null;
     }
 
     /** Sends to the participant's session, if connected, and copies to drop copy sessions. Event-loop thread. */
@@ -812,6 +821,7 @@ final class FixGateway implements Application {
             order.expireTime());
         if (order.minQty() != 0) er.setString(110, Long.toString(order.minQty()));
         if (order.postOnly()) er.setString(18, "6");
+        if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
         return er;
     }
 
@@ -968,6 +978,7 @@ final class FixGateway implements Application {
         if (event instanceof Event.OrderCancelled e) return e.participant();
         if (event instanceof Event.OrderReplaced e) return e.participant();
         if (event instanceof Event.OrderTriggered e) return e.participant();
+        if (event instanceof Event.OrderRepriced e) return e.participant();
         if (event instanceof Event.FillBusted e) return e.participant();
         if (event instanceof Event.FillCorrected e) return e.participant();
         if (event instanceof Event.CancelRejected e) return e.participant();
@@ -981,6 +992,11 @@ final class FixGateway implements Application {
         }
         if (event instanceof Event.OrderRejected e) {
             Message er = report("NONE", e.clOrdId(), null, '8', '8', e.symbol(), e.side(), 0, 0, BigDecimal.ZERO, event);
+            NewOrder sent = submitting;
+            if (sent != null && sent.shortSale() != null && sent.clOrdId().equals(e.clOrdId())
+                && sent.participant().equals(e.participant())) {
+                er.setChar(54, sideCode(sent.shortSale()));
+            }
             er.setInt(103, ordRejReason(e.code()));
             er.setString(58, e.code() + ": " + e.text());
             return er;
@@ -1046,6 +1062,14 @@ final class FixGateway implements Application {
             er.setString(58, "TRIGGERED at " + e.tradePrice().toPlainString());
             return er;
         }
+        if (event instanceof Event.OrderRepriced e) {
+            // Restated by the venue: ExecRestatementReason 3, repricing of order.
+            Message er = executionReport(venue.order(e.orderId()), 'D', e.clOrdId(), null, event);
+            er.setInt(378, 3);
+            er.setString(58, "REPRICED " + e.oldPrice().toPlainString() + " -> " + e.price().toPlainString()
+                + (e.price().compareTo(e.limit()) == 0 ? " (own limit)" : " (short sale price test; own limit " + e.limit().toPlainString() + ")"));
+            return er;
+        }
         if (event instanceof Event.CancelRejected e) {
             Message reject = new quickfix.fix44.OrderCancelReject();
             OrderView order = e.origClOrdId() == null ? null : venue.order(e.participant(), e.origClOrdId());
@@ -1095,7 +1119,12 @@ final class FixGateway implements Application {
             order.timeInForce(), order.expireDay(), order.expireTime());
         if (order.minQty() != null) er.setString(110, Long.toString(order.minQty()));
         if (order.postOnly()) er.setString(18, "6");
+        if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
         return er;
+    }
+
+    private static char sideCode(ShortSale mark) {
+        return mark == ShortSale.SHORT ? '5' : '6';
     }
 
     /** The order's own fields: quantity, peak, type, prices, time in force and expiry. */

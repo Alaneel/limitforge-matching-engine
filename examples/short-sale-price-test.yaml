@@ -1,0 +1,57 @@
+name: Short sales and the price test
+description: >
+  US Regulation SHO: sells are marked long, short (FIX Side 5) or short exempt (Side 6). A trade 10%
+  or more below the previous close starts the short sale price test (Rule 201) for the rest of the
+  day and the next trading day. While it applies, a short sale may not trade at or below the best
+  bid: like Nasdaq, the venue re-prices one priced at or below it to one tick above, and moves it
+  back down towards its own limit as the bid falls. IOC short sales are not re-priced and market
+  short sales are refused. Short exempt and long sales are not affected.
+venue: {start: "09:30:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "20.00"}
+participants:
+  - {id: LONG-ONLY, positionCheck: true}
+steps:
+  # Position checks apply to long sales; a short sale is the broker's to locate.
+  - sell: {id: L1, by: LONG-ONLY, qty: 100, price: "21.00"}
+  - expect: {events: [{type: OrderRejected, code: INSUFFICIENT_POSITION}]}
+  - sell: {id: SH1, by: LONG-ONLY, qty: 100, price: "21.00", short: true}
+  - expect: {orders: {SH1: {status: NEW, shortSale: SHORT}}}
+
+  # The previous close is 20.00 (on the first day, the reference price): a trade at 18.00 is 10% below.
+  - buy: {id: B1, by: MM, qty: 100, price: "18.00"}
+  - sell: {id: S1, by: FUND, qty: 100, price: "18.00"}
+  - expect:
+      events: [{type: ShortSaleRestricted, symbol: XYZ, price: "18.00", previousClose: "20.00", throughDay: 2}]
+
+  - buy: {id: B2, by: MM, qty: 300, price: "17.95"}
+  # A short sale at the bid would hit it: it rests one tick above instead.
+  - sell: {id: SH2, by: HEDGE, qty: 100, price: "17.90", short: true}
+  - expect:
+      events: [{type: OrderRepriced, id: SH2, oldPrice: "17.90", price: "17.96", limit: "17.90"}]
+      orders: {SH2: {status: NEW, price: "17.96"}, B2: {cum: 0}}
+  # Marked short exempt, it trades at the bid.
+  - sell: {id: SX, by: HEDGE, qty: 100, price: "17.95", short: exempt}
+  - expect: {orders: {SX: FILLED}}
+  # An IOC short sale at the bid is cancelled, not re-priced; a market short sale is refused.
+  - sell: {id: SI, by: HEDGE, qty: 100, price: "17.95", tif: IOC, short: true}
+  - expect: {events: [{type: OrderCancelled, id: SI, reason: SHORT_SALE_PRICE_TEST}]}
+  - sell: {id: SM, by: HEDGE, qty: 100, short: true}
+  - expect: {events: [{type: OrderRejected, id: SM, code: SHORT_SALE_PRICE_TEST}]}
+
+  # The bid drops to 17.92: the short sale follows it down to 17.93.
+  - cancel: {id: B2, by: MM}
+  - buy: {id: B3, by: MM, qty: 100, price: "17.92"}
+  - expect:
+      events: [{type: OrderRepriced, id: SH2, oldPrice: "17.96", price: "17.93"}]
+  # A buyer lifts it above the bid: allowed.
+  - buy: {id: LIFT, by: FUND, qty: 100, price: "17.93"}
+  - expect: {orders: {SH2: {status: FILLED, avgPx: "17.93"}}}
+
+  # The test still applies on day 2 and has ended by day 3.
+  - nextDay: true
+  - sell: {id: SM2, by: HEDGE, qty: 100, short: true}
+  - expect: {events: [{type: OrderRejected, id: SM2, code: SHORT_SALE_PRICE_TEST}]}
+  - nextDay: true
+  - sell: {id: SM3, by: HEDGE, qty: 100, short: true}
+  - expect: {events: [{type: OrderAccepted, id: SM3}]}

@@ -83,6 +83,14 @@ public final class EventText {
         if (event instanceof Event.VolatilityInterruption e) {
             return interruption(e);
         }
+        if (event instanceof Event.ShortSaleRestricted e) {
+            return e.symbol() + " short sale price test through day " + e.throughDay() + (e.price() == null ? " (operator)"
+                : ": trade at " + price(e.price()) + " is 10% or more below the previous close " + price(e.previousClose()));
+        }
+        if (event instanceof Event.OrderRepriced e) {
+            return e.participant() + " " + e.clOrdId() + " re-priced " + price(e.oldPrice()) + " → " + price(e.price())
+                + " (own limit " + price(e.limit()) + ")";
+        }
         if (event instanceof Event.AuctionCompleted e) {
             return e.symbol() + " " + e.auction() + " auction " + (e.price() == null ? "did not uncross"
                 : "uncrossed at " + price(e.price()) + " for " + e.volume()) + " [" + e.rule() + "]";
