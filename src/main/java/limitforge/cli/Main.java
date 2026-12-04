@@ -29,7 +29,9 @@ import limitforge.scenario.ScenarioRunner;
 
 /** Command-line entry point: {@code limitforge test|run|explain|serve}. */
 public final class Main {
-    public static final String VERSION = "2.0.0-SNAPSHOT";
+    /** From the jar manifest (the Maven project version); "dev" when run from classes. */
+    public static final String VERSION = java.util.Objects.requireNonNullElse(
+        Main.class.getPackage().getImplementationVersion(), "dev");
     private static final String USAGE = """
         LimitForge %s — a deterministic exchange for testing trading software
 

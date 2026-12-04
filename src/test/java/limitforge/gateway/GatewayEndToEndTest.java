@@ -39,7 +39,7 @@ import quickfix.SocketInitiator;
 import quickfix.field.MsgType;
 
 /** Drives a served venue the way a trading system under test would: FIX order entry plus HTTP control. */
-class GatewayEndToEndTest {
+public class GatewayEndToEndTest {
     private LiveVenue live;
     private final List<FixClient> clients = new ArrayList<>();
     private final HttpClient http = HttpClient.newHttpClient();
@@ -255,6 +255,99 @@ class GatewayEndToEndTest {
         assertEquals("D2", client.next(MsgType.EXECUTION_REPORT).getString(11));
     }
 
+    @Test
+    void marketDataSnapshotsFollowTheBook() throws Exception {
+        FixClient watcher = connect("WATCHER");
+        watcher.send(marketDataRequest("MD1", '1', 2, "012A"));
+        Message empty = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        assertEquals("MD1", empty.getString(262));
+        assertEquals(0, empty.getInt(268), "empty book");
+
+        post("/steps", """
+            [{"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 100, "price": "100.10"}},
+             {"sell": {"id": "S2", "by": "MM", "symbol": "DEMO", "qty": 50,  "price": "100.10"}},
+             {"sell": {"id": "S3", "by": "MM", "symbol": "DEMO", "qty": 70,  "price": "100.20"}},
+             {"sell": {"id": "S4", "by": "MM", "symbol": "DEMO", "qty": 10,  "price": "100.30"}}]""");
+        Message book = null;
+        for (int i = 0; i < 4; i++) book = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        List<String> offers = entries(book, '1');
+        assertEquals(List.of("100.10x150/2", "100.20x70/1"), offers, "depth 2, aggregated, with order counts");
+
+        post("/steps", "{\"buy\": {\"id\": \"B1\", \"by\": \"TAKER\", \"symbol\": \"DEMO\", \"qty\": 120, \"price\": \"100.10\"}}");
+        Message afterTrade = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        assertEquals(List.of("100.10x100", "100.10x20"), entries(afterTrade, '2'), "both trades, once per command");
+        assertEquals(List.of("100.10x30/1", "100.20x70/1"), entries(afterTrade, '1'));
+
+        // Unchanged content is not re-sent; unsubscribe stops updates.
+        post("/steps", "{\"buy\": {\"id\": \"X1\", \"by\": \"TAKER\", \"symbol\": \"DEMO\", \"qty\": 1, \"price\": \"99.00\"}}");
+        assertEquals(List.of("99.00x1/1"), entries(watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH), '0'));
+        post("/steps", "{\"failNext\": {\"by\": \"TAKER\", \"count\": 1}}");
+        post("/steps", "{\"buy\": {\"id\": \"X2\", \"by\": \"TAKER\", \"symbol\": \"DEMO\", \"qty\": 1, \"price\": \"99.00\"}}");
+        watcher.send(marketDataRequest("MD1", '2', 2, "0"));
+        post("/steps", "{\"cancel\": {\"id\": \"X1\", \"by\": \"TAKER\"}}");
+        assertTrue(watcher.inbox.poll(500, TimeUnit.MILLISECONDS) == null, "no update for a rejected order or after unsubscribing");
+
+        // Imbalance during a halt.
+        watcher.send(marketDataRequest("MD2", '1', 1, "A"));
+        assertEquals(0, watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH).getInt(268));
+        post("/steps", """
+            [{"halt": "DEMO"},
+             {"buy": {"id": "B2", "by": "TAKER", "symbol": "DEMO", "qty": 200, "price": "100.50"}}]""");
+        // The halt alone leaves this subscription's content (no imbalance) unchanged, so nothing is sent for it.
+        Message imbalance = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        assertEquals(List.of("100.50x90"), entries(imbalance, 'A'), "indicative price and surplus");
+        assertTrue(imbalance.getGroup(1, 268).getString(58).contains("paired 110, surplus BUY"));
+        assertEquals("7", imbalance.getGroup(1, 268).getString(625), "halted: quiescent");
+    }
+
+    @Test
+    void unsupportedMarketDataRequestsAreRejected() throws Exception {
+        FixClient client = connect("MDCLIENT");
+        Message incremental = marketDataRequest("R1", '1', 0, "0");
+        incremental.setInt(265, 1);
+        client.send(incremental);
+        Message reject = client.next(MsgType.MARKET_DATA_REQUEST_REJECT);
+        assertEquals("R1", reject.getString(262));
+        assertEquals('6', reject.getChar(281));
+
+        Message unknown = marketDataRequest("R2", '1', 0, "0");
+        unknown.getGroup(1, 146).setString(55, "NOPE");
+        client.send(unknown);
+        assertEquals('0', client.next(MsgType.MARKET_DATA_REQUEST_REJECT).getChar(281));
+
+        client.send(marketDataRequest("R3", '1', 0, "6"));
+        assertEquals('8', client.next(MsgType.MARKET_DATA_REQUEST_REJECT).getChar(281));
+    }
+
+    private static Message marketDataRequest(String id, char subscription, int depth, String types) {
+        quickfix.fix44.MarketDataRequest request = new quickfix.fix44.MarketDataRequest();
+        request.setString(262, id);
+        request.setChar(263, subscription);
+        request.setInt(264, depth);
+        for (char type : types.toCharArray()) {
+            quickfix.fix44.MarketDataRequest.NoMDEntryTypes group = new quickfix.fix44.MarketDataRequest.NoMDEntryTypes();
+            group.setChar(269, type);
+            request.addGroup(group);
+        }
+        quickfix.fix44.MarketDataRequest.NoRelatedSym symbol = new quickfix.fix44.MarketDataRequest.NoRelatedSym();
+        symbol.setString(55, "DEMO");
+        request.addGroup(symbol);
+        return request;
+    }
+
+    /** Entries of one type as "price x size" (plus "/orders" for book levels). */
+    private static List<String> entries(Message snapshot, char type) throws Exception {
+        List<String> out = new ArrayList<>();
+        for (int i = 1; i <= snapshot.getGroupCount(268); i++) {
+            quickfix.Group entry = snapshot.getGroup(i, 268);
+            if (entry.getChar(269) != type) continue;
+            String text = entry.getString(270) + "x" + entry.getString(271);
+            if (entry.isSetField(346)) text += "/" + entry.getInt(346);
+            out.add(text);
+        }
+        return out;
+    }
+
     private static Message replace(String orig, String clOrdId, String qty, String price) {
         quickfix.fix44.OrderCancelReplaceRequest replace = new quickfix.fix44.OrderCancelReplaceRequest();
         replace.setString(41, orig);
@@ -314,10 +407,14 @@ class GatewayEndToEndTest {
         return builder.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
-    private static Message newOrder(String clOrdId, char side, long qty, String price) {
+    public static Message newOrder(String clOrdId, char side, long qty, String price) {
+        return newOrder("DEMO", clOrdId, side, qty, price);
+    }
+
+    public static Message newOrder(String symbol, String clOrdId, char side, long qty, String price) {
         quickfix.fix44.NewOrderSingle order = new quickfix.fix44.NewOrderSingle();
         order.setString(11, clOrdId);
-        order.setString(55, "DEMO");
+        order.setString(55, symbol);
         order.setChar(54, side);
         order.setChar(40, '2');
         order.setString(38, Long.toString(qty));
@@ -344,13 +441,13 @@ class GatewayEndToEndTest {
     }
 
     /** A minimal FIX 4.4 initiator that queues every application message it receives. */
-    static final class FixClient implements Application {
-        private final BlockingQueue<Message> inbox = new LinkedBlockingQueue<>();
+    public static final class FixClient implements Application {
+        final BlockingQueue<Message> inbox = new LinkedBlockingQueue<>();
         private final CountDownLatch loggedOn = new CountDownLatch(1);
         private final SocketInitiator initiator;
         private volatile SessionID session;
 
-        FixClient(String participant, int port) throws Exception {
+        public FixClient(String participant, int port) throws Exception {
             SessionSettings settings = new SessionSettings();
             SessionID id = new SessionID("FIX.4.4", participant, "LIMITFORGE");
             settings.setString(id, "ConnectionType", "initiator");
@@ -369,18 +466,18 @@ class GatewayEndToEndTest {
             if (!loggedOn.await(10, TimeUnit.SECONDS)) throw new AssertionError(participant + " did not log on");
         }
 
-        void send(Message message) throws Exception {
+        public void send(Message message) throws Exception {
             assertTrue(Session.sendToTarget(message, session));
         }
 
-        Message next(String msgType) throws Exception {
+        public Message next(String msgType) throws Exception {
             Message message = inbox.poll(5, TimeUnit.SECONDS);
             assertNotNull(message, "no " + msgType + " within 5s");
             assertEquals(msgType, message.getHeader().getString(MsgType.FIELD), message.toString());
             return message;
         }
 
-        void close() {
+        public void close() {
             initiator.stop(true);
         }
 

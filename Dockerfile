@@ -1,6 +1,11 @@
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /workspace
 COPY pom.xml ./
+# Release builds pass the tag's version; local builds keep the pom's.
+ARG VERSION=
+RUN if [ -n "$VERSION" ]; then \
+      mvn --batch-mode --no-transfer-progress versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false; \
+    fi
 RUN mvn --batch-mode --no-transfer-progress dependency:go-offline
 COPY src ./src
 RUN mvn --batch-mode --no-transfer-progress package -DskipTests

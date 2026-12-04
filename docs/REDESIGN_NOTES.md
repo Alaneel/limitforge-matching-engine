@@ -130,6 +130,13 @@
 - 竞价规则 4：代码与 RULES.md 不一致。回查 Xetra 14.1 原文（§11.1.1："the lowest limit with an ask surplus or the highest limit with a bid surplus is chosen"），**代码正确，文档漏了这一步**，改的是文档，并补了测试。
 - `stpGroup` 单独设置不生效（需要 STP 模式）：保留行为，改正文档的错误说法。
 
+**第二轮迭代**（PR 打开后）：
+
+- **FIX 行情订阅**：此前算法类客户端只收得到自己的回报、看不到盘口。现在支持 V → W/Y：深度（含委托笔数）、成交、开收高低/VWAP/成交量、竞价阶段的指示价与不平衡；每条命令最多发一次、内容不变不重发，与回报走同一 FIFO，故障注入的延迟同样生效。
+- **实时时钟**补了测试，并发现一个问题：虚拟时间从对象构造时就开始走，FIX/HTTP 监听器启动的耗时被算进了虚拟时间。改为监听器就绪后才起算。
+- **嵌入式 API** `limitforge.TestVenue`：Java 团队可在 JUnit 里直接启动（随机端口、手动时钟），用场景语法下单和断言，失败抛 `AssertionError` 并附订单经过。
+- **发布流程**：推 `v*` 标签即发布 GitHub Release（jar）和 `ghcr.io/<owner>/limitforge` 镜像；版本号从标签写入 jar 清单，`limitforge version` 可见。本地已验证版本号从 pom 一路传到 CLI 和镜像；工作流本身尚未在 GitHub 上跑过。
+
 ## 8. 仍未验证
 
 - 没有真实用户试用过；"用户愿意用场景文件写交易所侧测试"仍是假设。

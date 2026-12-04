@@ -42,7 +42,8 @@ public final class LiveVenue implements AutoCloseable {
     private final CountDownLatch closed = new CountDownLatch(1);
     private final List<Step> journal = new ArrayList<>();
     private final Map<String, Integer> amendments = new HashMap<>();
-    private final long wallStart = System.nanoTime();
+    /** Wall-clock instant that corresponds to the venue's start time; set once the gateways listen. */
+    private volatile long wallStart = System.nanoTime();
     private final LocalTime virtualStart;
     private ScenarioSession session;
     private FixGateway fix;
@@ -79,6 +80,11 @@ public final class LiveVenue implements AutoCloseable {
             throw e;
         }
         if (options.realtime) {
+            // Virtual time starts when clients can connect, not while the listeners are starting.
+            live.call(() -> {
+                live.wallStart = System.nanoTime();
+                return null;
+            });
             live.ticker.scheduleAtFixedRate(() -> live.call(() -> {
                 live.syncClock();
                 return null;
@@ -108,6 +114,8 @@ public final class LiveVenue implements AutoCloseable {
                 } catch (RuntimeException e) {
                     error = "step " + step.number() + ": " + e.getMessage();
                     break;
+                } finally {
+                    publishMarketData();
                 }
             }
             return new StepsResult(failures, error, session.venue().eventsAfter(before));
@@ -119,8 +127,12 @@ public final class LiveVenue implements AutoCloseable {
         submit(() -> {
             syncClock();
             Step step = new Step(0, null, command);
-            session.execute(step);
-            record(step);
+            try {
+                session.execute(step);
+                record(step);
+            } finally {
+                publishMarketData();
+            }
             return null;
         });
     }
@@ -137,6 +149,10 @@ public final class LiveVenue implements AutoCloseable {
     }
 
     void disconnected(String participant) {
+        submit(() -> {
+            if (fix != null) fix.marketDataDisconnected(participant);
+            return null;
+        });
         if (!options.cancelOnDisconnect) return;
         applyFromFix(new Command.CancelAll(participant, CancelReason.CANCEL_ON_DISCONNECT));
     }
@@ -152,6 +168,7 @@ public final class LiveVenue implements AutoCloseable {
     public void reset() {
         call(() -> {
             newSession();
+            if (fix != null) fix.marketDataReset(session.venue());
             return null;
         });
     }
@@ -240,7 +257,14 @@ public final class LiveVenue implements AutoCloseable {
     private void syncClock() {
         if (!options.realtime) return;
         LocalTime target = currentVirtualTime();
-        if (target.isAfter(session.venue().now())) session.venue().advanceTo(target);
+        if (target.isAfter(session.venue().now())) {
+            session.venue().advanceTo(target);
+            publishMarketData();
+        }
+    }
+
+    private void publishMarketData() {
+        if (fix != null) fix.flushMarketData(session.venue());
     }
 
     private LocalTime currentVirtualTime() {
@@ -273,7 +297,11 @@ public final class LiveVenue implements AutoCloseable {
     }
 
     private <T> Future<T> submit(Callable<T> task) {
-        return loop.submit(task);
+        try {
+            return loop.submit(task);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            throw new IllegalStateException("the venue is shutting down", e);
+        }
     }
 
     /** Outcome of posted steps: expectation failures, an execution error, and the events they produced. */
