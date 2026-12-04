@@ -31,6 +31,7 @@ public final class ScenarioWriter {
             ArrayNode holidays = venue.putArray("holidays");
             config.calendar().holidays().stream().sorted().forEach(date -> holidays.add(date.toString()));
         }
+        if (config.circuitBreakerIndex() != null) venue.putObject("circuitBreaker").put("index", config.circuitBreakerIndex());
         if (!config.calendar().earlyCloses().isEmpty()) {
             ObjectNode early = venue.putObject("earlyCloses");
             config.calendar().earlyCloses().forEach((date, close) -> early.put(date.toString(), Json.time(close)));
@@ -155,6 +156,8 @@ public final class ScenarioWriter {
             node.put("resume", resume.symbol());
         } else if (command instanceof Command.RestrictShortSales restrict) {
             node.put("restrictShortSales", restrict.symbol());
+        } else if (command instanceof Command.MarketWideHalt halt) {
+            node.put("marketWideHalt", halt.level());
         } else if (command instanceof Command.NextDay) {
             node.put("nextDay", true);
         } else if (command instanceof Command.Bust bust) {

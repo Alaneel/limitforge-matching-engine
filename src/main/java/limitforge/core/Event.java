@@ -37,6 +37,23 @@ public sealed interface Event {
         }
     }
 
+    /**
+     * A market-wide circuit breaker halted trading in every instrument (US MWCB, NYSE Rule 7.12):
+     * Level 1 or 2 for 15 minutes, until {@code endsAt}; Level 3 for the rest of the day
+     * ({@code endsAt} null). {@code price} is the index instrument's low that reached the level and
+     * {@code previousClose} the close it declined from; both null when the operator halted the
+     * market (as are they and {@code index} without a configured index). Belongs to no
+     * instrument: {@link #symbol()} is null. The instruments' own phase changes follow.
+     */
+    record MarketWideHalt(
+        long seq, LocalTime time, int level, String index, BigDecimal price, BigDecimal previousClose, LocalTime endsAt
+    ) implements Event {
+        @Override
+        public String symbol() {
+            return null;
+        }
+    }
+
     /** Phase of one instrument changed. */
     record PhaseChanged(long seq, LocalTime time, String symbol, Phase phase) implements Event {
     }

@@ -29,6 +29,8 @@ class VenueFuzzTest {
     // CCC has Limit Up-Limit Down bands (Tier 1: 5%), and orders priced through them.
     private static final Instrument CCC = new Instrument("CCC", new BigDecimal("0.01"), 1, null, new BigDecimal("20.00"), null)
         .withLuld(1);
+    // IDX is the circuit breaker index, outside the random stream: it trades only at fixed steps.
+    private static final Instrument IDX = new Instrument("IDX", new BigDecimal("0.01"), 1, null, new BigDecimal("100.00"), null);
     private static final List<String> PEOPLE = List.of("p1", "p2", "p3", "p4", "p5");
 
     @Test
@@ -48,6 +50,7 @@ class VenueFuzzTest {
                         : vi.endsAt() == null ? "EXTENDED" : vi.auction());
                 }
                 if (event instanceof Event.LimitStateChanged limit) key += ":" + limit.state();
+                if (event instanceof Event.MarketWideHalt halt) key += ":" + halt.level() + (halt.price() == null ? "" : ":INDEX");
                 if (event instanceof Event.OrderRepriced repriced && repriced.price() == null) key += ":OFF_BOOK";
                 seen.merge(key, 1, Integer::sum);
             }
@@ -63,7 +66,8 @@ class VenueFuzzTest {
             "ShortSaleRestricted", "OrderRepriced", "OrderRejected:SHORT_SALE_PRICE_TEST", "OrderCancelled:SHORT_SALE_PRICE_TEST",
             "OrderCancelled:PEG_OUTSIDE_CONTINUOUS", "OrderCancelled:NO_MIDPOINT", "OrderRepriced:OFF_BOOK",
             "PriceBand", "LimitStateChanged:LIMIT_UP", "LimitStateChanged:LIMIT_DOWN", "LimitStateChanged:NORMAL",
-            "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED")) {
+            "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED",
+            "MarketWideHalt:1", "MarketWideHalt:2:INDEX", "MarketWideHalt:3")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -78,10 +82,12 @@ class VenueFuzzTest {
     }
 
     private static VenueConfig config() {
-        VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0));
+        // IDX stands in for the market index: a decline from its previous close halts every instrument.
+        VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0)).circuitBreakerIndex("IDX");
         builder.instrument(AAA);
         builder.instrument(BBB);
         builder.instrument(CCC);
+        builder.instrument(IDX);
         builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER));
         builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
         builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
@@ -124,6 +130,10 @@ class VenueFuzzTest {
                 if (trade.price().compareTo(band.lower()) < 0 || trade.price().compareTo(band.upper()) > 0) {
                     breaches.add("trade outside the price band " + band + ": " + trade);
                 }
+            }
+            // Nothing trades during a market-wide halt; after a Level 3 halt nothing trades again that day.
+            if (event instanceof Event.Trade trade && (venue.marketHalted(trade.symbol()) || venue.marketWideHalt() == 3)) {
+                breaches.add("trade during a market-wide halt: " + trade);
             }
             if (event instanceof Event.Trade trade) {
                 trades.add(trade.tradeId());
@@ -182,6 +192,20 @@ class VenueFuzzTest {
             // The operator starts the short sale price test (no random draw): AAA on day 1, BBB on day 2.
             if (step == 300) venue.restrictShortSales("AAA");
             if (step == 1800) venue.restrictShortSales("BBB");
+            // The operator halts the whole market: Level 1 on day 1, Level 3 late on day 2 (refused
+            // outside continuous trading hours, or once the index reached the level by itself).
+            // At step 1100 the index trades 13% below its previous close (Level 2) if it can trade then.
+            if (step == 1100) {
+                venue.submit(NewOrder.limit("ix1", "IDX-B", "IDX", Side.BUY, 1, "87.00"));
+                venue.submit(NewOrder.limit("ix2", "IDX-S", "IDX", Side.SELL, 1, "87.00"));
+            }
+            if (step == 700 || step == 2700) {
+                try {
+                    venue.marketWideHalt(step == 700 ? 1 : 3);
+                } catch (IllegalStateException refused) {
+                    // not in continuous trading hours
+                }
+            }
             List<String> mine = ids.computeIfAbsent(who, k -> new ArrayList<>());
             if (action < 70 || mine.isEmpty()) {
                 String id = "o" + nextId++;
@@ -199,7 +223,7 @@ class VenueFuzzTest {
                 venue.replace(who, target, id, qty, price, stop);
             } else if (venue.phase(symbol) == Phase.CONTINUOUS) {
                 venue.halt(symbol);
-            } else if (venue.phase(symbol) == Phase.HALTED
+            } else if (venue.phase(symbol) == Phase.HALTED && venue.marketWideHalt() == 0
                 || (venue.phase(symbol) == Phase.VOLATILITY_INTERRUPTION && venue.interruptionEnds(symbol) == null)) {
                 venue.resume(symbol);
             }
@@ -340,7 +364,10 @@ class VenueFuzzTest {
             if (venue.phase(symbol) == Phase.CONTINUOUS || venue.phase(symbol) == Phase.CLOSED) {
                 List<BookLevel> bids = venue.depth(symbol, Side.BUY);
                 List<BookLevel> asks = venue.depth(symbol, Side.SELL);
-                if (!bids.isEmpty() && !asks.isEmpty() && bids.get(0).price().compareTo(asks.get(0).price()) >= 0) {
+                // After a Level 3 halt there is no closing auction: orders that crossed during the halt
+                // stay crossed until the next day's opening auction.
+                boolean noClosingAuction = venue.phase(symbol) == Phase.CLOSED && venue.marketWideHalt() == 3;
+                if (!noClosingAuction && !bids.isEmpty() && !asks.isEmpty() && bids.get(0).price().compareTo(asks.get(0).price()) >= 0) {
                     fail(where + ": crossed " + symbol + " book " + bids.get(0) + " / " + asks.get(0));
                 }
                 assertEquals(0, venue.marketQuantity(symbol, Side.BUY) + venue.marketQuantity(symbol, Side.SELL),
@@ -505,7 +532,8 @@ class VenueFuzzTest {
         long filled = tally[1];
         long traded = tally[2];
         assertEquals(2 * traded, filled, where + ": every trade not busted has exactly two fills");
-        assertEquals(tally[5], venue.stats("AAA").volume() + venue.stats("BBB").volume() + venue.stats("CCC").volume(),
+        assertEquals(tally[5], venue.stats("AAA").volume() + venue.stats("BBB").volume() + venue.stats("CCC").volume()
+            + venue.stats("IDX").volume(),
             where + ": today's volume, without busted trades");
     }
 }

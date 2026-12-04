@@ -1863,6 +1863,155 @@ class ScenarioTest {
         assertTrue(unknown.error() != null && unknown.error().contains("CCC"), String.valueOf(unknown.error()));
     }
 
+    @Test
+    void marketWideCircuitBreakersHaltEveryInstrumentOncePerLevel() {
+        String head = """
+            venue: {start: "10:00:00", circuitBreaker: {index: SPX}}
+            instruments:
+              - {symbol: SPX, tick: "0.01", reference: "5000.00"}
+              - {symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}
+            steps:
+            """;
+        passes(head + """
+              - buy: {id: XB, by: MM, symbol: XYZ, qty: 100, price: "49.90"}
+              - sell: {id: XS, by: MM, symbol: XYZ, qty: 100, price: "50.10"}
+              # The index trades 7% below its previous close: Level 1, every instrument halts for 15 minutes.
+              - buy: {id: I1, by: MM, symbol: SPX, qty: 1, price: "4650.00"}
+              - sell: {id: I2, by: FUND, symbol: SPX, qty: 1, price: "4650.00"}
+              - expect:
+                  trades: [{symbol: SPX, price: "4650.00"}]
+                  phase: {SPX: HALTED, XYZ: HALTED}
+                  events:
+                    - {type: MarketWideHalt, level: 1, index: SPX, price: "4650.00", previousClose: "5000.00", endsAt: "10:15:00"}
+                    - {type: PhaseChanged, symbol: SPX, phase: HALTED}
+                    - {type: PhaseChanged, symbol: XYZ, phase: HALTED}
+              # Orders collect during the halt; at its end each instrument re-opens through an auction.
+              - {at: "10:05:00", buy: {id: XB2, by: FUND, symbol: XYZ, qty: 100, price: "50.10"}}
+              - expect: {noTrades: true}
+              - at: "10:15:00"
+              - expect:
+                  phase: {SPX: CONTINUOUS, XYZ: CONTINUOUS}
+                  auction: {XYZ: {auction: REOPENING, price: "50.10", volume: 100}}
+                  events: [{type: PriceBand, symbol: XYZ, reference: "50.10"}]
+              # Level 1 halts once a day: a lower index halts again only at Level 2 (13%).
+              - buy: {id: I3, by: MM, symbol: SPX, qty: 1, price: "4400.00"}
+              - sell: {id: I4, by: FUND, symbol: SPX, qty: 1, price: "4400.00"}
+              - expect: {phase: {SPX: CONTINUOUS, XYZ: CONTINUOUS}}
+              - {at: "10:20:00", buy: {id: I5, by: MM, symbol: SPX, qty: 1, price: "4350.00"}}
+              - sell: {id: I6, by: FUND, symbol: SPX, qty: 1, price: "4300.00"}
+              - expect:
+                  phase: {XYZ: HALTED}
+                  events: [{type: MarketWideHalt, level: 2, price: "4350.00", endsAt: "10:35:00"}]
+              # Level 3 (20%) halts for the rest of the day, also after 3:25 p.m.: no closing auction.
+              - at: "15:30:00"
+              - buy: {id: I7, by: MM, symbol: SPX, qty: 1, price: "4000.00"}
+              - sell: {id: I8, by: FUND, symbol: SPX, qty: 1, price: "4000.00"}
+              - expect:
+                  phase: {SPX: HALTED, XYZ: HALTED}
+                  events: [{type: MarketWideHalt, level: 3, price: "4000.00", endsAt: null}]
+              - buy: {id: XB3, by: FUND, symbol: XYZ, qty: 100, price: "60.00"}
+              - at: "16:05:00"
+              - expect:
+                  noTrades: true
+                  phase: {SPX: CLOSED, XYZ: CLOSED}
+                  orders: {XB3: EXPIRED, XS: FILLED}
+                  stats: {XYZ: {close: null}}
+              # The next day starts from the last trades, with no halt reached yet.
+              - nextDay: true
+              - at: "10:00:00"
+              - expect: {phase: {SPX: CONTINUOUS, XYZ: CONTINUOUS}}
+            """);
+        // Level 1 and 2 halt only up to and including 3:25 p.m. (35 minutes before the end of
+        // continuous trading). The trigger is not rounded: 6.99% is not Level 1.
+        passes("""
+            venue: {start: "15:25:00", circuitBreaker: {index: SPX}}
+            instruments: [{symbol: SPX, tick: "0.01", reference: "5000.01"}]
+            steps:
+              - buy: {id: I1, by: MM, qty: 1, price: "4650.01"}
+              - sell: {id: I2, by: FUND, qty: 1, price: "4650.01"}
+              - expect: {phase: CONTINUOUS, trades: [{price: "4650.01"}]}
+              - buy: {id: I3, by: MM, qty: 1, price: "4650.00"}
+              - sell: {id: I4, by: FUND, qty: 1, price: "4650.00"}
+              - expect: {phase: HALTED, events: [{type: MarketWideHalt, level: 1, endsAt: "15:40:00"}]}
+            """);
+        passes("""
+            venue: {start: "15:25:00.001", circuitBreaker: {index: SPX}}
+            instruments: [{symbol: SPX, tick: "0.01", reference: "5000.00"}]
+            steps:
+              - buy: {id: I1, by: MM, qty: 1, price: "4300.00"}
+              - sell: {id: I2, by: FUND, qty: 1, price: "4300.00"}
+              - expect: {phase: CONTINUOUS, trades: [{price: "4300.00"}]}
+            """);
+        // An opening print that far down halts the market before instruments open: they open after it.
+        passes("""
+            venue: {start: "09:00:00", circuitBreaker: {index: SPX}}
+            instruments:
+              - {symbol: SPX, tick: "0.01", reference: "5000.00"}
+              - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+            steps:
+              - buy: {id: I1, by: MM, symbol: SPX, qty: 1, price: "4600.00"}
+              - sell: {id: I2, by: FUND, symbol: SPX, qty: 1, price: "4600.00"}
+              - buy: {id: X1, by: MM, symbol: XYZ, qty: 100, price: "50.00", tif: AT_THE_OPEN}
+              - sell: {id: X2, by: FUND, symbol: XYZ, qty: 100, price: "50.00"}
+              - at: "09:30:00"
+              - expect:
+                  trades: [{symbol: SPX, price: "4600.00"}]
+                  phase: {XYZ: HALTED}
+                  events: [{type: MarketWideHalt, level: 1, endsAt: "09:45:00"}]
+              - at: "09:45:00"
+              - expect:
+                  auction: {XYZ: {auction: OPENING, price: "50.00", volume: 100}}
+                  stats: {XYZ: {open: "50.00"}}
+            """);
+    }
+
+    @Test
+    void operatorMarketWideHaltsFollowTheSameRules() {
+        String head = """
+            venue: {start: "10:00:00"}
+            instruments:
+              - {symbol: AAA, tick: "0.01", reference: "10.00"}
+              - {symbol: BBB, tick: "0.01", reference: "20.00"}
+            steps:
+            """;
+        passes(head + """
+              - halt: AAA
+              - marketWideHalt: 1
+              - expect:
+                  phase: {AAA: HALTED, BBB: HALTED}
+                  events: [{type: MarketWideHalt, level: 1, index: null, price: null, endsAt: "10:15:00"}]
+              - at: "10:15:00"
+              # A halt by the operator outlasts the market-wide one.
+              - expect: {phase: {AAA: HALTED, BBB: CONTINUOUS}}
+              - resume: AAA
+              - expect: {phase: {AAA: CONTINUOUS}}
+            """);
+        ScenarioRunner.Result again = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - marketWideHalt: {level: 2}
+              - at: "10:15:00"
+              - marketWideHalt: 1
+            """, null));
+        assertTrue(again.error() != null && again.error().contains("Level 2 was already reached"), String.valueOf(again.error()));
+        ScenarioRunner.Result during = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - marketWideHalt: 1
+              - resume: BBB
+            """, null));
+        assertTrue(during.error() != null && during.error().contains("market-wide circuit breaker halt"), String.valueOf(during.error()));
+        ScenarioRunner.Result late = ScenarioRunner.run(ScenarioParser.parse(head.replace("10:00:00", "15:25:01") + """
+              - marketWideHalt: 2
+            """, null));
+        assertTrue(late.error() != null && late.error().contains("only up to 15:25"), String.valueOf(late.error()));
+        assertThrows(ScenarioException.class, () -> ScenarioParser.parse(head + "  - marketWideHalt: 4\n", null));
+        assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
+            head.replace("start: \"10:00:00\"", "start: \"10:00:00\", circuitBreaker: {index: NOPE}"), null));
+        // The journal writes the step and the index back.
+        Scenario original = ScenarioParser.parse(head.replace("start: \"10:00:00\"", "start: \"10:00:00\", circuitBreaker: {index: AAA}")
+            + "  - marketWideHalt: 3\n", null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("marketWideHalt: 3") && written.contains("index: \"AAA\""), written);
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(written, null)).passed(), written);
+    }
+
     private static String text(Event event) {
         return Json.write(Json.event(event));
     }

@@ -16,6 +16,9 @@ public final class EventText {
         if (event instanceof Event.DayStarted e) {
             return "──── day " + e.day() + " ────";
         }
+        if (event instanceof Event.MarketWideHalt e) {
+            return marketHalt(e);
+        }
         if (event instanceof Event.PhaseChanged e) {
             return e.symbol() + " phase → " + e.phase();
         }
@@ -128,6 +131,14 @@ public final class EventText {
         return e.symbol() + " " + what + ": " + (e.endsAt() == null ? "price " : "next price ") + price(e.price())
             + " outside the " + e.range() + " range " + e.lowerBound().toPlainString() + " – "
             + e.upperBound().toPlainString() + " around " + e.referencePrice().toPlainString() + "; " + until;
+    }
+
+    /** "market-wide circuit breaker Level 1: SPX 4650.00 is 7% or more below the previous close 5000.00; all trading halts until 10:15:00". */
+    static String marketHalt(Event.MarketWideHalt e) {
+        String until = e.endsAt() == null ? "all trading halts for the rest of the day" : "all trading halts until " + Json.time(e.endsAt());
+        String cause = e.price() == null ? " (operator)" : ": " + e.index() + " " + price(e.price()) + " is "
+            + new int[] {7, 13, 20}[e.level() - 1] + "% or more below the previous close " + price(e.previousClose());
+        return "market-wide circuit breaker Level " + e.level() + cause + "; " + until;
     }
 
     static String price(BigDecimal price) {

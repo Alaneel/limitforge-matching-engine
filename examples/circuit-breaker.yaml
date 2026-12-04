@@ -1,0 +1,62 @@
+name: Market-wide circuit breakers
+description: >
+  US market-wide circuit breakers (NYSE Rule 7.12). SPX stands in for the S&P 500: when it trades
+  7% below its previous close (Level 1) or 13% below (Level 2), every instrument halts for 15
+  minutes and then re-opens through an auction; each level halts once a day, and Level 1 and 2
+  only up to 3:25 p.m. A 20% fall (Level 3) halts trading for the rest of the day, with no
+  closing auction. Orders collect during a halt.
+venue: {start: "10:00:00", circuitBreaker: {index: SPX}}
+instruments:
+  - {symbol: SPX, tick: "0.01", reference: "5000.00"}
+  - {symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}
+steps:
+  - buy: {id: B1, by: MM, symbol: XYZ, qty: 100, price: "49.90"}
+  - sell: {id: S1, by: MM, symbol: XYZ, qty: 100, price: "50.10"}
+
+  # The index trades at 4650.00, 7% below its previous close of 5000.00: Level 1.
+  - buy: {id: IX1, by: MM, symbol: SPX, qty: 1, price: "4650.00"}
+  - sell: {id: IX2, by: FUND, symbol: SPX, qty: 1, price: "4650.00"}
+  - expect:
+      phase: {SPX: HALTED, XYZ: HALTED}
+      events:
+        - {type: MarketWideHalt, level: 1, index: SPX, price: "4650.00", previousClose: "5000.00", endsAt: "10:15:00"}
+        - {type: PhaseChanged, symbol: SPX, phase: HALTED}
+        - {type: PhaseChanged, symbol: XYZ, phase: HALTED}
+
+  # Orders are accepted during the halt, but nothing trades until it ends.
+  - {at: "10:05:00", buy: {id: B2, by: FUND, symbol: XYZ, qty: 100, price: "50.10"}}
+  - expect: {noTrades: true, orders: {B2: NEW}}
+
+  # After 15 minutes each instrument re-opens through an auction, with new price bands.
+  - at: "10:15:00"
+  - expect:
+      phase: {SPX: CONTINUOUS, XYZ: CONTINUOUS}
+      auction: {XYZ: {auction: REOPENING, price: "50.10", volume: 100}}
+      events: [{type: PriceBand, symbol: XYZ, reference: "50.10", lower: "47.60", upper: "52.61"}]
+
+  # Level 1 halts only once a day: a further fall to 4400.00 does not halt again.
+  - buy: {id: IX3, by: MM, symbol: SPX, qty: 1, price: "4400.00"}
+  - sell: {id: IX4, by: FUND, symbol: SPX, qty: 1, price: "4400.00"}
+  - expect: {phase: {SPX: CONTINUOUS, XYZ: CONTINUOUS}}
+
+  # After 3:25 p.m. (35 minutes before the closing call) a Level 2 fall halts nothing.
+  - {at: "15:30:00", buy: {id: IX5, by: MM, symbol: SPX, qty: 1, price: "4300.00"}}
+  - sell: {id: IX6, by: FUND, symbol: SPX, qty: 1, price: "4300.00"}
+  - expect: {phase: {SPX: CONTINUOUS, XYZ: CONTINUOUS}}
+
+  # Level 3 (4000.00, 20% down) halts at any time, for the rest of the day.
+  - buy: {id: IX7, by: MM, symbol: SPX, qty: 1, price: "4000.00"}
+  - sell: {id: IX8, by: FUND, symbol: SPX, qty: 1, price: "4000.00"}
+  - expect:
+      phase: {SPX: HALTED, XYZ: HALTED}
+      events: [{type: MarketWideHalt, level: 3, price: "4000.00", endsAt: null}]
+
+  # There is no closing auction: crossing orders do not trade, and day orders expire at the close.
+  - buy: {id: B3, by: FUND, symbol: XYZ, qty: 100, price: "49.95"}
+  - sell: {id: S3, by: MM, symbol: XYZ, qty: 100, price: "49.90"}
+  - at: "16:05:00"
+  - expect:
+      noTrades: true
+      phase: {SPX: CLOSED, XYZ: CLOSED}
+      orders: {B1: EXPIRED, B3: EXPIRED, S3: EXPIRED}
+      stats: {XYZ: {close: null, last: "50.10"}}

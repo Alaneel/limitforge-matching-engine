@@ -140,7 +140,11 @@ final class SecurityStatusFeed {
             case OPENING_CALL -> "Opening call: orders collect for the opening auction";
             case CONTINUOUS -> "Continuous trading";
             case CLOSING_CALL -> "Closing call: orders collect for the closing auction";
-            case HALTED -> "Halted: orders collect for a re-opening auction";
+            case HALTED -> !venue.marketHalted(symbol) ? "Halted: orders collect for a re-opening auction"
+                : venue.marketWideHaltEnds() == null
+                ? "Halted by the market-wide circuit breaker (Level " + venue.marketWideHalt() + ") for the rest of the day"
+                : "Halted by the market-wide circuit breaker (Level " + venue.marketWideHalt()
+                    + "): orders collect for a re-opening auction at " + limitforge.scenario.Json.time(venue.marketWideHaltEnds());
             case VOLATILITY_INTERRUPTION -> {
                 LocalTime ends = venue.interruptionEnds(symbol);
                 yield "Volatility interruption: orders collect for an auction"

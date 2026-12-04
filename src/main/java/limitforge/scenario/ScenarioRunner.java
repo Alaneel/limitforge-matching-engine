@@ -56,6 +56,8 @@ public final class ScenarioRunner {
             venue.resume(resume.symbol());
         } else if (command instanceof Command.RestrictShortSales restrict) {
             venue.restrictShortSales(restrict.symbol());
+        } else if (command instanceof Command.MarketWideHalt halt) {
+            venue.marketWideHalt(halt.level());
         } else if (command instanceof Command.NextDay) {
             venue.nextDay();
         } else if (command instanceof Command.Bust bust) {

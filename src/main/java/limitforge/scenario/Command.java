@@ -33,6 +33,10 @@ public sealed interface Command {
     record RestrictShortSales(String symbol) implements Command {
     }
 
+    /** The operator halts the whole market as a market-wide circuit breaker of this level (1, 2 or 3) would. */
+    record MarketWideHalt(int level) implements Command {
+    }
+
     /** Ends the trading day (through the close) and starts the next one. */
     record NextDay() implements Command {
     }

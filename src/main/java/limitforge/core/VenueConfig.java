@@ -14,6 +14,8 @@ import java.util.Objects;
  * @param defaultStpMode      self-trade prevention used when neither the order nor the participant sets one
  * @param autoRegister        accept orders from participants that are not configured (with default settings)
  * @param calendar            the dates of the trading days
+ * @param circuitBreakerIndex the instrument whose decline from its previous close triggers
+ *                            market-wide circuit breaker halts; null for none
  */
 public record VenueConfig(
     Schedule schedule,
@@ -23,8 +25,15 @@ public record VenueConfig(
     List<Instrument> instruments,
     List<Participant> participants,
     List<Flow> flows,
-    TradingCalendar calendar
+    TradingCalendar calendar,
+    String circuitBreakerIndex
 ) {
+    public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
+                       List<Instrument> instruments, List<Participant> participants, List<Flow> flows,
+                       TradingCalendar calendar) {
+        this(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, calendar, null);
+    }
+
     public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
                        List<Instrument> instruments, List<Participant> participants) {
         this(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, List.of());
@@ -49,6 +58,9 @@ public record VenueConfig(
             if (seen.put(instrument.symbol(), instrument) != null) {
                 throw new IllegalArgumentException("duplicate instrument " + instrument.symbol());
             }
+        }
+        if (circuitBreakerIndex != null && !seen.containsKey(circuitBreakerIndex)) {
+            throw new IllegalArgumentException("circuit breaker index " + circuitBreakerIndex + " is not an instrument");
         }
         Map<String, String> flowIds = new LinkedHashMap<>();
         for (Flow flow : flows) {
@@ -87,15 +99,15 @@ public record VenueConfig(
         for (Participant existing : participants) if (existing.id().equals(participant.id())) return this;
         List<Participant> more = new ArrayList<>(participants);
         more.add(participant);
-        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows, calendar);
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows, calendar, circuitBreakerIndex);
     }
 
     public VenueConfig withStartTime(LocalTime time) {
-        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows, calendar);
+        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows, calendar, circuitBreakerIndex);
     }
 
     public VenueConfig withCalendar(TradingCalendar value) {
-        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, value);
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, value, circuitBreakerIndex);
     }
 
     public static Builder builder() {
@@ -111,6 +123,7 @@ public record VenueConfig(
         private final List<Participant> participants = new ArrayList<>();
         private final List<Flow> flows = new ArrayList<>();
         private TradingCalendar calendar = TradingCalendar.DEFAULT;
+        private String circuitBreakerIndex;
 
         public Builder schedule(Schedule value) { this.schedule = value; return this; }
         public Builder startTime(LocalTime value) { this.startTime = value; return this; }
@@ -120,9 +133,10 @@ public record VenueConfig(
         public Builder participant(Participant value) { this.participants.add(value); return this; }
         public Builder flow(Flow value) { this.flows.add(value); return this; }
         public Builder calendar(TradingCalendar value) { this.calendar = value; return this; }
+        public Builder circuitBreakerIndex(String value) { this.circuitBreakerIndex = value; return this; }
 
         public VenueConfig build() {
-            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows, calendar);
+            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows, calendar, circuitBreakerIndex);
         }
     }
 }

@@ -478,6 +478,64 @@ trades stay in the five-minute mean at their original price; leveraged ETP multi
 (Section VIII, from December 2026) are not modelled. A limit state ends when the quote leaves the
 band, which here happens only by execution or cancellation, as the Plan requires.
 
+## Market-wide circuit breakers
+
+US market-wide circuit breakers (NYSE Rule 7.12, Nasdaq Rule 4121, Cboe BZX Rule 11.30, as
+amended in 2026): a large fall of the S&P 500 halts trading in every stock. Off unless the venue names an instrument to stand in for the index
+(`venue.circuitBreaker.index`); the operator can halt the market in any case (`marketWideHalt`).
+
+- **Levels.** The index instrument's lowest trade of the day in regular trading hours (the
+  opening auction and continuous trading, not the closing auction) is compared with its previous
+  close (on the first day, its `reference`). A decline of 7% is Level 1, 13% Level 2, 20%
+  Level 3, reached at a decline of exactly that much or more; the trigger values are not rounded
+  (the rules give none, and the SIP publishes them with six decimals). The check runs after each
+  change to the index instrument's book, so a trade that reaches a level halts the market as soon
+  as the order or auction that made it is done (the SIP checks each one-second index value).
+- **Level 1 and 2** halt for 15 minutes, but only up to and including 3:25 p.m.: 35 minutes
+  before the closing call on this venue's schedule, so an early close day moves the cutoff too
+  (12:25 p.m. for a 1:00 p.m. close, as the rules say). Reached after the cutoff they halt nothing.
+  The rule text says "up to and including"; the SEC's orders and the exchanges' FAQs say "before
+  3:25 p.m.", so a client should not depend on the exact instant. Each level halts at most once a
+  day, and every level is measured from the previous close: after a Level 1 halt, only a fall to
+  13% halts again. A Level 2 halt during a Level 1 halt (by the operator) runs 15 minutes from then.
+- **Level 3** halts for the rest of the day, at any time in regular trading hours (since December
+  2026 the rules say trading resumes at 4:00 a.m. the next trading day; this venue has no early
+  session, so the next day starts as usual). There is no closing auction: the instruments close as
+  they are, and the last trade of the day is the next day's previous close (the official closing
+  price after a Level 3 halt is the last consolidated sale, per the NYSE and Cboe FAQs). Day orders expire at the close as usual; orders that crossed during the
+  halt (GTC ones) stay crossed until the next opening auction.
+- **The halt.** A `MarketWideHalt` event (level, index, price, previous close, end; no symbol)
+  comes first, then each trading instrument's phase changes to `HALTED`: in continuous trading,
+  in a volatility interruption or a Limit Up-Limit Down pause (whose auction gives way to the
+  re-opening after the halt), or before its opening auction if the opening print itself
+  triggered the halt. Orders are accepted and collect for the re-opening, as in any halt;
+  midpoint pegs and post-only orders are cancelled as at any call phase. The operator cannot
+  resume an instrument during the halt; one the operator had halted before stays halted
+  afterwards, until resumed.
+- **Resuming.** After 15 minutes every instrument the halt stopped re-opens through an auction
+  (the opening auction for one that had not opened), with price ranges and Limit Up-Limit Down
+  bands working as after any re-opening. If a re-opening trade of the index reaches the next
+  level, the instruments not yet re-opened stay halted. A Level 1 or 2 halt still running at the
+  closing call (possible only with a short custom schedule) ends there, and the closing call
+  takes over.
+- **Operator.** `marketWideHalt: 1|2|3` halts the market as that level would, without the index
+  falling, under the same rules: only in continuous trading hours, Level 1 and 2 only up to the
+  cutoff, and not for a level already reached today (a scenario error otherwise).
+- **Status.** SecurityStatus Text names the circuit breaker and the end of the halt;
+  TradingSessionStatus becomes TradSesStatus 1 (halted) until trading resumes (Level 3: until the
+  close); `GET /state` shows `marketWideHalt` with the level and end.
+
+Simplifications: the index is one instrument of this venue, where the real trigger is the S&P 500
+as calculated by S&P DJI and monitored by the SIP; a halt can follow the opening print itself
+(the rules count declines "after 9:30 a.m."; in March 2020 the halt came at 9:30:01, before most
+openings, and the re-opening auctions served as the open). All instruments re-open at once,
+exactly 15 minutes later, with no collars: at Nasdaq (Rule 4121(d)) the re-opening must be within
+5% of the last sale before the halt and is extended five minutes at a time otherwise, NYSE's DMM
+auctions may start later, and other venues wait for the primary listing market. Orders are
+handled as in any halt here; NYSE (Rule 7.18) also cancels resting non-displayed orders and
+rejects incoming IOCs during a regulatory halt. After the halt Limit Up-Limit Down bands start
+from the re-opening price, as Plan V(C)(2) says; without one, from the reference before.
+
 ## Trade busts
 
 The venue can cancel a trade after the fact, as exchanges do for erroneous trades (`bust` step,
@@ -642,7 +700,7 @@ SecurityStatusReqID (324) is echoed, and TransactTime is the venue's virtual tim
 | --- | --- | --- |
 | opening call, closing call | 21 pre-open (orders collect for an auction) | 2, 4 |
 | continuous | 17 ready to trade; 3 resume when it follows a halt or interruption of the day's continuous trading | 3 |
-| halted | 2 trading halt | 7 |
+| halted | 2 trading halt; by a market-wide circuit breaker, Text names the level and the end ("Halted by the market-wide circuit breaker (Level 1): orders collect for a re-opening auction at 10:15:00") | 7 |
 | volatility interruption | 2 trading halt; Text gives the end of its call phase. When the call ends but is extended until resumed, a new message says so | 9 |
 | closed | 18 not available (end of session) | 5 |
 | unknown symbol | 20 unknown or invalid | — |
@@ -661,7 +719,8 @@ status, and no interruption end time or explanation.
 TradingSessionStatusRequest (g) with SubscriptionRequestType 0 (now), 1 (now and whenever the
 session moves on) or 2 (stop) answers with TradingSessionStatus (h) on the order-entry session.
 This is the venue-wide session by the schedule, whatever single instruments do (a halted
-instrument does not halt the session; use SecurityStatus for that). The venue has one session a
+instrument does not halt the session; use SecurityStatus for that), except for a market-wide
+circuit breaker, which halts the session itself. The venue has one session a
 day, TradingSessionID (336) `1`; TradSesReqID (335) is echoed.
 
 | Session | TradSesStatus (340) | TradingSessionSubID (625) |
@@ -670,6 +729,7 @@ day, TradingSessionID (336) `1`; TradSesReqID (335) is echoed.
 | continuous trading | 2 open | 3 |
 | closing call | 5 pre-close | 4 |
 | closed | 3 closed | 5 |
+| market-wide circuit breaker halt | 1 halted; Text gives the level and the end | 7 |
 
 Each message carries today's TradSesStartTime (341, the venue's start, or the open for a venue
 started after it), TradSesOpenTime (342),
@@ -749,6 +809,13 @@ checks that equal seeds produce identical event logs.
   FAQ: <https://m.nasdaqtrader.com/content/MarketRegulation/LULD_FAQ.pdf>
 - NYSE Rule 7.11 (SEC exhibit): <https://www.sec.gov/files/rules/sro/nyse/2018/34-82945-ex5.pdf>;
   Cboe LULD FAQ: <https://cdn.cboe.com/resources/membership/LIMIT-UP-LIMIT-DOWN-FAQS.pdf>
+- Market-wide circuit breakers: NYSE Rule 7.12 (<https://nyseguide.srorules.com/rules/52dd0a167d46100097a0005056883b3a012>),
+  Nasdaq Rule 4121 (<https://listingcenter.nasdaq.com/rulebook/nasdaq/rules/Nasdaq%20Equity%204>), Cboe BZX Rule 11.30
+  (<https://cdn.cboe.com/resources/regulation/rule_book/BZX_Exchange_Rulebook.pdf>); Level 3 resumption at 4:00 a.m.
+  (SEC Release 34-106380): <https://www.sec.gov/files/rules/sro/nyse/2026/34-106380.pdf>; MWCB Working Group Report:
+  <https://www.nyse.com/publicdocs/nyse/markets/nyse/Report_of_the_Market-Wide_Circuit_Breaker_Working_Group.pdf>;
+  NYSE MWCB FAQ: <https://www.nyse.com/publicdocs/nyse/NYSE_MWCB_FAQ.pdf>; Cboe MWCB FAQ:
+  <https://cdn.cboe.com/resources/techspec/technical-specifications-u-s-market-wide-circuit-breaker-faq.pdf>
 - Binance Spot STP FAQ: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance order amend keep priority: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>
