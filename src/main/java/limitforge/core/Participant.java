@@ -1,0 +1,69 @@
+package limitforge.core;
+
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * A trading participant (a FIX session, a test actor, a simulated counterparty).
+ *
+ * @param stpGroup      participants in the same group cannot trade with each other unless the
+ *                      aggressor's STP mode is {@link StpMode#NONE}. Defaults to the id.
+ * @param stpMode       the participant's default self-trade prevention mode; {@code null} means
+ *                      "use the venue default".
+ * @param positionCheck when true, sell orders are only accepted if the participant holds the
+ *                      quantity (net of quantity already reserved by its open sell orders).
+ * @param currencies    currencies the participant may trade; empty means any.
+ * @param maxOrderQty   largest accepted order quantity; 0 means unlimited.
+ * @param positions     opening positions per symbol.
+ */
+public record Participant(
+    String id,
+    String stpGroup,
+    StpMode stpMode,
+    boolean positionCheck,
+    Set<String> currencies,
+    long maxOrderQty,
+    Map<String, Long> positions
+) {
+    public Participant {
+        Objects.requireNonNull(id, "id");
+        if (id.isBlank()) throw new IllegalArgumentException("participant id must not be blank");
+        stpGroup = stpGroup == null || stpGroup.isBlank() ? id : stpGroup;
+        currencies = currencies == null ? Set.of() : Set.copyOf(new TreeSet<>(currencies));
+        positions = positions == null ? Map.of() : Map.copyOf(new TreeMap<>(positions));
+        if (maxOrderQty < 0) throw new IllegalArgumentException(id + ": maxOrderQty must not be negative");
+    }
+
+    public static Participant of(String id) {
+        return new Participant(id, null, null, false, Set.of(), 0, Map.of());
+    }
+
+    public Participant withPosition(String symbol, long quantity) {
+        Map<String, Long> copy = new TreeMap<>(positions);
+        copy.put(symbol, quantity);
+        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, maxOrderQty, copy);
+    }
+
+    public Participant withPositionCheck(boolean enabled) {
+        return new Participant(id, stpGroup, stpMode, enabled, currencies, maxOrderQty, positions);
+    }
+
+    public Participant withStpGroup(String group) {
+        return new Participant(id, group, stpMode, positionCheck, currencies, maxOrderQty, positions);
+    }
+
+    public Participant withStpMode(StpMode mode) {
+        return new Participant(id, stpGroup, mode, positionCheck, currencies, maxOrderQty, positions);
+    }
+
+    public Participant withCurrencies(Set<String> allowed) {
+        return new Participant(id, stpGroup, stpMode, positionCheck, allowed, maxOrderQty, positions);
+    }
+
+    public Participant withMaxOrderQty(long max) {
+        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, max, positions);
+    }
+}

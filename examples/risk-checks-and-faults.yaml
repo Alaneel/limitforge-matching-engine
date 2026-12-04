@@ -1,0 +1,44 @@
+name: Risk checks and injected faults
+description: >
+  The rejects a trading system must handle, on demand: price collars, maximum order size,
+  short-sell position checks, currency permissions, and venue-side failures injected with
+  failNext. cancelAll is the kill switch (also used for cancel-on-disconnect).
+venue: {start: "10:00:00", open: "09:30:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", lot: 1, currency: USD, reference: "100.00", collarPercent: 5}
+participants:
+  - {id: ALGO, maxOrderQty: 1000, positionCheck: true, currencies: [USD], positions: {XYZ: 300}}
+  - {id: MM}
+steps:
+  - sell: {id: R1, by: ALGO, symbol: XYZ, qty: 400, price: "100.00"}     # holds only 300
+  - buy:  {id: R2, by: ALGO, symbol: XYZ, qty: 2000, price: "100.00"}    # over max size
+  - buy:  {id: R3, by: ALGO, symbol: XYZ, qty: 10, price: "106.00"}      # outside ±5% collar
+  - buy:  {id: R4, by: ALGO, symbol: XYZ, qty: 10, price: "100.001"}     # off tick
+  - buy:  {id: R4, by: ALGO, symbol: OOPS, qty: 10, price: "100.00"}     # unknown symbol
+  - expect:
+      rejects:
+        - {id: R1, code: INSUFFICIENT_POSITION}
+        - {id: R2, code: EXCEEDS_MAX_QUANTITY}
+        - {id: R3, code: PRICE_OUTSIDE_COLLAR}
+        - {id: R4, code: INVALID_TICK}
+        - {id: R4, code: UNKNOWN_SYMBOL}
+
+  # The venue is "throttling": the next two orders fail, the third goes through.
+  - failNext: {by: ALGO, count: 2, text: "Throttled: too many requests"}
+  - buy: {id: F1, by: ALGO, symbol: XYZ, qty: 10, price: "99.00"}
+  - buy: {id: F2, by: ALGO, symbol: XYZ, qty: 10, price: "99.00"}
+  - buy: {id: F3, by: ALGO, symbol: XYZ, qty: 10, price: "99.00"}
+  - sell: {id: F4, by: ALGO, symbol: XYZ, qty: 300, price: "101.00"}
+  - expect:
+      rejects:
+        - {id: F1, code: INJECTED, text: "Throttled: too many requests"}
+        - {id: F2, code: INJECTED}
+      orders: {F3: NEW, F4: NEW}
+
+  # The algo's session drops: everything it had working is cancelled.
+  - cancelAll: {by: ALGO, reason: CANCEL_ON_DISCONNECT}
+  - expect:
+      events:
+        - {type: OrderCancelled, id: F3, reason: CANCEL_ON_DISCONNECT}
+        - {type: OrderCancelled, id: F4, reason: CANCEL_ON_DISCONNECT}
+      book: {bids: [], asks: []}

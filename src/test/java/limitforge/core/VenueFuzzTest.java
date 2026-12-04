@@ -1,0 +1,164 @@
+package limitforge.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import java.math.BigDecimal;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Seeded random command streams across a whole trading day. After every command the venue must
+ * satisfy its invariants, and replaying the same stream must reproduce the same events.
+ */
+class VenueFuzzTest {
+    private static final List<String> SYMBOLS = List.of("AAA", "BBB");
+    private static final List<String> PEOPLE = List.of("p1", "p2", "p3", "p4", "p5");
+
+    @Test
+    void invariantsHoldForManySeeds() {
+        Map<String, Integer> seen = new HashMap<>();
+        for (long seed = 1; seed <= 40; seed++) {
+            for (Event event : run(seed, true)) {
+                String key = event.getClass().getSimpleName();
+                if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
+                if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
+                seen.merge(key, 1, Integer::sum);
+            }
+        }
+        // The streams must actually exercise the interesting paths, or the invariants prove nothing.
+        for (String required : List.of("Trade", "OrderReplaced", "CancelRejected", "AuctionIndication",
+            "AuctionCompleted:OPENING", "AuctionCompleted:CLOSING", "AuctionCompleted:REOPENING",
+            "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
+            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected")) {
+            assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
+        }
+    }
+
+    @Test
+    void sameInputsProduceIdenticalEvents() {
+        for (long seed = 100; seed < 105; seed++) {
+            List<Event> first = run(seed, false);
+            List<Event> second = run(seed, false);
+            assertEquals(first, second, "seed " + seed);
+        }
+    }
+
+    private static VenueConfig config() {
+        VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0));
+        builder.instrument(new Instrument("AAA", new BigDecimal("0.01"), 10, null, new BigDecimal("10.00"), null));
+        builder.instrument(new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null));
+        builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER));
+        builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
+        builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
+        builder.participant(Participant.of("p4").withPositionCheck(true).withPosition("AAA", 500).withPosition("BBB", 50));
+        builder.participant(Participant.of("p5"));
+        return builder.build();
+    }
+
+    private static List<Event> run(long seed, boolean check) {
+        Random random = new Random(seed);
+        Venue venue = new Venue(config());
+        Map<String, List<String>> ids = new HashMap<>();
+        long[] tally = new long[3]; // last checked seq, fill quantity, trade quantity
+        int nextId = 0;
+        LocalTime time = LocalTime.of(8, 0);
+        for (int step = 0; step < 1500; step++) {
+            time = time.plusSeconds(random.nextInt(40));
+            if (time.isAfter(LocalTime.of(16, 30))) break;
+            venue.advanceTo(time);
+            String who = PEOPLE.get(random.nextInt(PEOPLE.size()));
+            String symbol = SYMBOLS.get(random.nextInt(SYMBOLS.size()));
+            int action = random.nextInt(100);
+            List<String> mine = ids.computeIfAbsent(who, k -> new ArrayList<>());
+            if (action < 70 || mine.isEmpty()) {
+                String id = "o" + nextId++;
+                mine.add(id);
+                venue.submit(randomOrder(random, who, id, symbol));
+            } else if (action < 82) {
+                venue.cancel(who, mine.get(random.nextInt(mine.size())), "c" + nextId++);
+            } else if (action < 96) {
+                String target = mine.get(random.nextInt(mine.size()));
+                String id = "r" + nextId++;
+                mine.add(id);
+                Long qty = random.nextBoolean() ? null : (long) (1 + random.nextInt(30)) * 10;
+                BigDecimal price = random.nextBoolean() ? null : price(random, symbol);
+                venue.replace(who, target, id, qty, price);
+            } else if (venue.phase(symbol) == Phase.CONTINUOUS) {
+                venue.halt(symbol);
+            } else if (venue.phase(symbol) == Phase.HALTED) {
+                venue.resume(symbol);
+            }
+            if (check) checkInvariants(venue, seed, step, tally);
+        }
+        venue.advanceTo(LocalTime.of(17, 0));
+        if (check) checkInvariants(venue, seed, -1, tally);
+        return venue.events();
+    }
+
+    private static NewOrder randomOrder(Random random, String who, String id, String symbol) {
+        Side side = random.nextBoolean() ? Side.BUY : Side.SELL;
+        long qty = (long) (1 + random.nextInt(30)) * (symbol.equals("AAA") ? 10 : 1);
+        if (random.nextInt(20) == 0) qty += 1; // occasionally off-lot, to exercise rejects
+        int kind = random.nextInt(100);
+        TimeInForce tif = kind < 60 ? TimeInForce.DAY
+            : kind < 70 ? TimeInForce.GTC
+            : kind < 78 ? TimeInForce.IOC
+            : kind < 84 ? TimeInForce.FOK
+            : kind < 92 ? TimeInForce.AT_THE_CLOSE
+            : TimeInForce.AT_THE_OPEN;
+        boolean market = random.nextInt(10) == 0;
+        return new NewOrder(who, id, symbol, side, market ? OrderType.MARKET : OrderType.LIMIT, tif, qty,
+            market ? null : price(random, symbol), null);
+    }
+
+    private static BigDecimal price(Random random, String symbol) {
+        if (symbol.equals("AAA")) return new BigDecimal("9.90").add(new BigDecimal("0.01").multiply(BigDecimal.valueOf(random.nextInt(21))));
+        return new BigDecimal("50").add(new BigDecimal("0.5").multiply(BigDecimal.valueOf(random.nextInt(9))));
+    }
+
+    private static void checkInvariants(Venue venue, long seed, int step, long[] tally) {
+        String where = "seed " + seed + " step " + step;
+        for (String symbol : SYMBOLS) {
+            if (venue.phase(symbol) == Phase.CONTINUOUS || venue.phase(symbol) == Phase.CLOSED) {
+                List<BookLevel> bids = venue.depth(symbol, Side.BUY);
+                List<BookLevel> asks = venue.depth(symbol, Side.SELL);
+                if (!bids.isEmpty() && !asks.isEmpty() && bids.get(0).price().compareTo(asks.get(0).price()) >= 0) {
+                    fail(where + ": crossed " + symbol + " book " + bids.get(0) + " / " + asks.get(0));
+                }
+                assertEquals(0, venue.marketQuantity(symbol, Side.BUY) + venue.marketQuantity(symbol, Side.SELL),
+                    where + ": market orders resting outside a call phase");
+            }
+            long net = 0;
+            for (Map<String, Long> held : venue.allPositions().values()) net += held.getOrDefault(symbol, 0L);
+            long initial = symbol.equals("AAA") ? 500 : 50;
+            assertEquals(initial, net, where + ": positions in " + symbol + " must net to the initial holdings");
+        }
+        boolean fullCheck = step % 25 == 0 || step < 0; // order snapshots are costly; sample them
+        for (OrderView order : fullCheck ? venue.orders() : List.<OrderView>of()) {
+            if (order.status().isDone()) {
+                assertEquals(0, order.leavesQty(), where + ": done order with leaves " + order);
+            } else {
+                assertEquals(order.quantity(), order.cumQty() + order.leavesQty(), where + ": " + order);
+            }
+            assertTrue(order.cumQty() <= order.quantity(), where + ": overfilled " + order);
+        }
+        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= 0, where + ": p4 short " + symbol));
+
+        for (Event event : venue.eventsAfter(tally[0])) {
+            assertEquals(tally[0] + 1, event.seq(), where + ": sequence gap");
+            tally[0] = event.seq();
+            if (event instanceof Event.Fill fill) tally[1] += fill.quantity();
+            if (event instanceof Event.Trade trade) tally[2] += trade.quantity();
+        }
+        long filled = tally[1];
+        long traded = tally[2];
+        assertEquals(2 * traded, filled, where + ": every trade has exactly two fills");
+    }
+}

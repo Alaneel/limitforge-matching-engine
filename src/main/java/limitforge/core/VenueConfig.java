@@ -1,0 +1,69 @@
+package limitforge.core;
+
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Static venue configuration.
+ *
+ * @param startTime           virtual time at which the session starts
+ * @param defaultStpMode      self-trade prevention used when neither the order nor the participant sets one
+ * @param autoRegister        accept orders from participants that are not configured (with default settings)
+ */
+public record VenueConfig(
+    Schedule schedule,
+    LocalTime startTime,
+    StpMode defaultStpMode,
+    boolean autoRegister,
+    List<Instrument> instruments,
+    List<Participant> participants
+) {
+    public VenueConfig {
+        schedule = schedule == null ? Schedule.DEFAULT : schedule;
+        startTime = startTime == null ? LocalTime.of(8, 0) : startTime;
+        defaultStpMode = defaultStpMode == null ? StpMode.NONE : defaultStpMode;
+        instruments = List.copyOf(Objects.requireNonNull(instruments, "instruments"));
+        participants = participants == null ? List.of() : List.copyOf(participants);
+        if (instruments.isEmpty()) throw new IllegalArgumentException("at least one instrument is required");
+        Map<String, Instrument> seen = new LinkedHashMap<>();
+        for (Instrument instrument : instruments) {
+            if (seen.put(instrument.symbol(), instrument) != null) {
+                throw new IllegalArgumentException("duplicate instrument " + instrument.symbol());
+            }
+        }
+        Map<String, Participant> people = new LinkedHashMap<>();
+        for (Participant participant : participants) {
+            if (people.put(participant.id(), participant) != null) {
+                throw new IllegalArgumentException("duplicate participant " + participant.id());
+            }
+        }
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    public static final class Builder {
+        private Schedule schedule = Schedule.DEFAULT;
+        private LocalTime startTime;
+        private StpMode stpMode = StpMode.NONE;
+        private boolean autoRegister = true;
+        private final List<Instrument> instruments = new ArrayList<>();
+        private final List<Participant> participants = new ArrayList<>();
+
+        public Builder schedule(Schedule value) { this.schedule = value; return this; }
+        public Builder startTime(LocalTime value) { this.startTime = value; return this; }
+        public Builder stpMode(StpMode value) { this.stpMode = value; return this; }
+        public Builder autoRegister(boolean value) { this.autoRegister = value; return this; }
+        public Builder instrument(Instrument value) { this.instruments.add(value); return this; }
+        public Builder participant(Participant value) { this.participants.add(value); return this; }
+
+        public VenueConfig build() {
+            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants);
+        }
+    }
+}

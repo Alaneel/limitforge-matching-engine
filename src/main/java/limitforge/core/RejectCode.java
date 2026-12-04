@@ -1,0 +1,23 @@
+package limitforge.core;
+
+/** Why an order, cancel or replace request was refused. */
+public enum RejectCode {
+    UNKNOWN_PARTICIPANT,
+    UNKNOWN_SYMBOL,
+    MISSING_CLORDID,
+    DUPLICATE_CLORDID,
+    INVALID_SIDE,
+    INVALID_QUANTITY,
+    INVALID_PRICE,
+    INVALID_TICK,
+    CURRENCY_NOT_PERMITTED,
+    EXCEEDS_MAX_QUANTITY,
+    PRICE_OUTSIDE_COLLAR,
+    INSUFFICIENT_POSITION,
+    MARKET_CLOSED,
+    TIF_NOT_ALLOWED_IN_PHASE,
+    UNKNOWN_ORDER,
+    TOO_LATE,
+    NOT_REPLACEABLE,
+    INJECTED
+}

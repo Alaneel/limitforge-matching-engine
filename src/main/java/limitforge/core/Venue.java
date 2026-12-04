@@ -1,0 +1,866 @@
+package limitforge.core;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+import java.util.function.Consumer;
+
+/**
+ * A single-threaded, deterministic exchange. Time only moves when {@link #advanceTo} is called, so
+ * the same sequence of calls always produces the same sequence of {@link Event}s.
+ *
+ * <p>Not thread-safe: callers that share a venue between threads must serialise access (the
+ * live server does this with a single event-loop thread).
+ */
+public final class Venue {
+    private final VenueConfig config;
+    private final Map<String, InstrumentState> states = new LinkedHashMap<>();
+    private final Map<String, Participant> participants = new LinkedHashMap<>();
+    private final Map<String, Map<String, Order>> ordersByClOrdId = new HashMap<>();
+    private final Map<Long, Order> ordersById = new LinkedHashMap<>();
+    private final Map<String, TreeMap<String, Long>> positions = new TreeMap<>();
+    private final Map<String, Map<String, Long>> reservedSells = new HashMap<>();
+    private final Map<String, InjectedRejects> injectedRejects = new HashMap<>();
+    private final List<Event> events = new ArrayList<>();
+    private final List<Consumer<Event>> listeners = new ArrayList<>();
+    /**
+     * Largest accepted order quantity. Book and auction totals are sums of quantities in a long;
+     * this cap keeps millions of maximum-size orders far from overflow.
+     */
+    public static final long MAX_QUANTITY = 1_000_000_000_000L;
+    private LocalTime now;
+    private Phase schedulePhase;
+    private long nextSeq = 1;
+    private long nextOrderId = 1;
+    private long nextTradeId = 1;
+    private long nextPriority = 1;
+
+    public Venue(VenueConfig config) {
+        this.config = Objects.requireNonNull(config, "config");
+        this.now = config.startTime();
+        this.schedulePhase = config.schedule().phaseAt(now);
+        for (Participant participant : config.participants()) register(participant);
+        for (Instrument instrument : config.instruments()) {
+            InstrumentState state = new InstrumentState(instrument, schedulePhase);
+            states.put(instrument.symbol(), state);
+        }
+        for (InstrumentState state : states.values()) {
+            emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), state.phase));
+        }
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    /** Registers a participant at run time (for example on FIX logon). Existing participants are kept. */
+    public void register(Participant participant) {
+        if (participants.containsKey(participant.id())) return;
+        participants.put(participant.id(), participant);
+        TreeMap<String, Long> held = positions.computeIfAbsent(participant.id(), id -> new TreeMap<>());
+        held.putAll(participant.positions());
+    }
+
+    public void addListener(Consumer<Event> listener) {
+        listeners.add(listener);
+    }
+
+    /** Moves virtual time forward, running every scheduled phase change and auction on the way. */
+    public void advanceTo(LocalTime time) {
+        Objects.requireNonNull(time, "time");
+        if (time.isBefore(now)) {
+            throw new IllegalArgumentException("time cannot go backwards: now " + now + ", requested " + time);
+        }
+        Schedule schedule = config.schedule();
+        while (true) {
+            if (schedulePhase == Phase.OPENING_CALL && !schedule.open().isAfter(time)) {
+                now = schedule.open();
+                schedulePhase = Phase.CONTINUOUS;
+                openMarket();
+            } else if (schedulePhase == Phase.CONTINUOUS && !schedule.closingCall().isAfter(time)) {
+                now = schedule.closingCall();
+                schedulePhase = Phase.CLOSING_CALL;
+                startClosingCall();
+            } else if (schedulePhase == Phase.CLOSING_CALL && !schedule.close().isAfter(time)) {
+                now = schedule.close();
+                schedulePhase = Phase.CLOSED;
+                closeMarket();
+            } else {
+                break;
+            }
+        }
+        now = time;
+    }
+
+    /** Enters an order. Returns the accepted order, or null if it was rejected (see the events). */
+    public OrderView submit(NewOrder request) {
+        Objects.requireNonNull(request, "request");
+        String who = request.participant();
+        Participant participant = who == null ? null : participants.get(who);
+        if (participant == null && who != null && !who.isBlank() && config.autoRegister()) {
+            register(Participant.of(who));
+            participant = participants.get(who);
+        }
+        if (participant == null) {
+            return reject(request, RejectCode.UNKNOWN_PARTICIPANT, "Unknown participant " + who);
+        }
+        if (request.clOrdId() == null || request.clOrdId().isBlank()) {
+            return reject(request, RejectCode.MISSING_CLORDID, "A client order id is required");
+        }
+        if (isUsed(who, request.clOrdId())) {
+            return reject(request, RejectCode.DUPLICATE_CLORDID, "Client order id " + request.clOrdId() + " was already used");
+        }
+        InstrumentState state = request.symbol() == null ? null : states.get(request.symbol());
+        if (state == null) {
+            return reject(request, RejectCode.UNKNOWN_SYMBOL, "Unknown symbol " + request.symbol());
+        }
+        if (request.side() == null) {
+            return reject(request, RejectCode.INVALID_SIDE, "Side is required");
+        }
+        InjectedRejects injected = injectedRejects.get(who);
+        if (injected != null && injected.remaining > 0) {
+            injected.remaining--;
+            if (injected.remaining == 0) injectedRejects.remove(who);
+            return reject(request, RejectCode.INJECTED, injected.text);
+        }
+        Instrument instrument = state.instrument;
+        if (request.quantity() <= 0 || request.quantity() % instrument.lotSize() != 0
+            || request.quantity() > MAX_QUANTITY) {
+            return reject(request, RejectCode.INVALID_QUANTITY, "Quantity must be a positive multiple of the lot size "
+                + instrument.lotSize() + ", at most " + MAX_QUANTITY);
+        }
+        BigDecimal price = null;
+        if (request.orderType() == OrderType.LIMIT) {
+            RejectCode problem = checkPrice(state, request.price());
+            if (problem != null) return reject(request, problem, priceProblem(problem, state, request.price()));
+            price = instrument.normalise(request.price());
+        } else if (request.price() != null) {
+            return reject(request, RejectCode.INVALID_PRICE, "Market orders must not have a price");
+        }
+        if (instrument.currency() != null && !participant.currencies().isEmpty()
+            && !participant.currencies().contains(instrument.currency())) {
+            return reject(request, RejectCode.CURRENCY_NOT_PERMITTED,
+                who + " may not trade " + instrument.currency());
+        }
+        if (participant.maxOrderQty() > 0 && request.quantity() > participant.maxOrderQty()) {
+            return reject(request, RejectCode.EXCEEDS_MAX_QUANTITY,
+                "Quantity exceeds the limit of " + participant.maxOrderQty());
+        }
+        String tifProblem = tifProblem(state, request);
+        if (tifProblem != null) {
+            RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
+            return reject(request, code, tifProblem);
+        }
+        if (request.side() == Side.SELL && participant.positionCheck()) {
+            long available = available(who, request.symbol());
+            if (request.quantity() > available) {
+                return reject(request, RejectCode.INSUFFICIENT_POSITION,
+                    "Sell quantity " + request.quantity() + " exceeds available position " + available);
+            }
+        }
+
+        StpMode stp = request.stpMode() != null ? request.stpMode()
+            : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
+        Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
+            request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
+            now, nextPriority++);
+        ordersById.put(order.orderId, order);
+        ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
+        if (order.side == Side.SELL && participant.positionCheck()) reserve(order, order.leavesQty);
+        emit(new Event.OrderAccepted(seq(), now, order.orderId, who, order.clOrdId, order.symbol, order.side,
+            order.type, order.tif, order.price, order.quantity));
+
+        if (order.tif == TimeInForce.AT_THE_CLOSE && schedulePhase.ordinal() < Phase.CLOSING_CALL.ordinal()) {
+            order.held = true;
+            state.heldForClose.put(order.prioritySeq, order);
+            return view(order);
+        }
+        if (state.phase.isCall()) {
+            state.book.add(order);
+            publishMarketData(state);
+            return view(order);
+        }
+        if (order.tif == TimeInForce.FOK && !fillable(state, order)) {
+            terminate(order, CancelReason.FOK_UNFILLED, null);
+            return view(order);
+        }
+        matchAggressor(state, order);
+        if (order.isWorking()) {
+            if (order.isMarket()) terminate(order, CancelReason.NO_LIQUIDITY, null);
+            else if (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK) {
+                terminate(order, CancelReason.IOC_REMAINDER, null);
+            } else state.book.add(order);
+        }
+        publishMarketData(state);
+        return view(order);
+    }
+
+    /**
+     * Cancels an order identified by any client order id it has had.
+     *
+     * @param requestClOrdId the cancel request's own id (FIX tag 11 on an OrderCancelRequest); may be null
+     */
+    public void cancel(String participant, String origClOrdId, String requestClOrdId) {
+        Order order = find(participant, origClOrdId);
+        if (order == null) {
+            emit(new Event.CancelRejected(seq(), now, participant, requestClOrdId, origClOrdId, null,
+                Event.RequestType.CANCEL, RejectCode.UNKNOWN_ORDER, null, "Unknown order " + origClOrdId));
+            return;
+        }
+        if (requestClOrdId != null && isUsed(participant, requestClOrdId)) {
+            emit(new Event.CancelRejected(seq(), now, participant, requestClOrdId, origClOrdId, order.symbol,
+                Event.RequestType.CANCEL, RejectCode.DUPLICATE_CLORDID, order.status,
+                "Client order id " + requestClOrdId + " was already used"));
+            return;
+        }
+        if (!order.isWorking()) {
+            emit(new Event.CancelRejected(seq(), now, participant, requestClOrdId, origClOrdId, order.symbol,
+                Event.RequestType.CANCEL, RejectCode.TOO_LATE, order.status, "Order is already " + order.status));
+            return;
+        }
+        String previous = order.clOrdId;
+        if (requestClOrdId != null) adoptClOrdId(order, requestClOrdId);
+        terminate(order, CancelReason.REQUESTED, previous);
+        publishMarketData(states.get(order.symbol));
+    }
+
+    /**
+     * Amends price and/or total quantity (FIX OrderCancelReplaceRequest). A quantity decrease keeps
+     * time priority; a price change or a quantity increase loses it. A new total quantity at or
+     * below the filled quantity completes the order (FIX 4.4 order state matrix C.3.b/c).
+     *
+     * @param quantity new total quantity, or null to keep it
+     * @param price    new limit price, or null to keep it
+     */
+    public void replace(String participant, String origClOrdId, String newClOrdId, Long quantity, BigDecimal price) {
+        Order order = find(participant, origClOrdId);
+        if (order == null) {
+            replaceRejected(participant, newClOrdId, origClOrdId, null, RejectCode.UNKNOWN_ORDER, "Unknown order " + origClOrdId);
+            return;
+        }
+        if (newClOrdId == null || newClOrdId.isBlank()) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.MISSING_CLORDID, "A new client order id is required");
+            return;
+        }
+        if (isUsed(participant, newClOrdId)) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.DUPLICATE_CLORDID,
+                "Client order id " + newClOrdId + " was already used");
+            return;
+        }
+        if (!order.isWorking()) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.TOO_LATE, "Order is already " + order.status);
+            return;
+        }
+        if (order.isMarket()) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.NOT_REPLACEABLE, "Market orders cannot be amended");
+            return;
+        }
+        InstrumentState state = states.get(order.symbol);
+        if (state.phase == Phase.CLOSED) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.MARKET_CLOSED, "The market is closed");
+            return;
+        }
+        long newQuantity = quantity == null ? order.quantity : quantity;
+        if (newQuantity <= 0 || newQuantity % state.instrument.lotSize() != 0 || newQuantity > MAX_QUANTITY) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INVALID_QUANTITY,
+                "Quantity must be a positive multiple of the lot size " + state.instrument.lotSize() + ", at most "
+                    + MAX_QUANTITY);
+            return;
+        }
+        BigDecimal newPrice = order.price;
+        if (price != null) {
+            RejectCode problem = checkPrice(state, price);
+            if (problem != null) {
+                replaceRejected(participant, newClOrdId, origClOrdId, order, problem, priceProblem(problem, state, price));
+                return;
+            }
+            newPrice = state.instrument.normalise(price);
+        }
+        Participant owner = participants.get(participant);
+        if (owner.maxOrderQty() > 0 && newQuantity > owner.maxOrderQty()) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.EXCEEDS_MAX_QUANTITY,
+                "Quantity exceeds the limit of " + owner.maxOrderQty());
+            return;
+        }
+        long newLeaves = Math.max(0, newQuantity - order.cumQty);
+        long extra = newLeaves - order.leavesQty;
+        if (order.side == Side.SELL && owner.positionCheck() && extra > 0 && extra > available(participant, order.symbol)) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INSUFFICIENT_POSITION,
+                "Increase of " + extra + " exceeds available position " + available(participant, order.symbol));
+            return;
+        }
+
+        boolean priceChanged = newPrice.compareTo(order.price) != 0;
+        boolean keepsPriority = !priceChanged && newQuantity <= order.quantity;
+        boolean inBook = state.book.contains(order);
+        if (inBook) state.book.remove(order);
+        if (order.held) state.heldForClose.remove(order.prioritySeq);
+        if (order.side == Side.SELL && owner.positionCheck()) reserve(order, extra);
+        String previous = order.clOrdId;
+        adoptClOrdId(order, newClOrdId);
+        order.price = newPrice;
+        if (newQuantity <= order.cumQty) {
+            order.quantity = order.cumQty;
+            order.leavesQty = 0;
+            order.status = OrderStatus.FILLED;
+            emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
+                order.side, order.price, order.quantity, order.cumQty, 0, keepsPriority, order.status));
+            publishMarketData(state);
+            return;
+        }
+        order.quantity = newQuantity;
+        order.leavesQty = newLeaves;
+        if (!keepsPriority) order.prioritySeq = nextPriority++;
+        emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
+            order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status));
+        if (order.held) {
+            state.heldForClose.put(order.prioritySeq, order);
+        } else if (inBook) {
+            if (state.phase == Phase.CONTINUOUS && priceChanged) matchAggressor(state, order);
+            if (order.isWorking()) state.book.add(order);
+        }
+        publishMarketData(state);
+    }
+
+    /** Stops continuous trading in one instrument; orders collect for a re-opening auction. */
+    public void halt(String symbol) {
+        InstrumentState state = state(symbol);
+        if (state.phase != Phase.CONTINUOUS) {
+            throw new IllegalStateException(symbol + " can only be halted during continuous trading (now " + state.phase + ")");
+        }
+        state.halted = true;
+        changePhase(state, Phase.HALTED);
+        publishMarketData(state);
+    }
+
+    /** Ends a halt: in continuous trading the instrument re-opens through an auction. */
+    public void resume(String symbol) {
+        InstrumentState state = state(symbol);
+        if (!state.halted) throw new IllegalStateException(symbol + " is not halted");
+        state.halted = false;
+        if (schedulePhase == Phase.CONTINUOUS) {
+            uncross(state, AuctionType.REOPENING);
+            changePhase(state, Phase.CONTINUOUS);
+        } else {
+            changePhase(state, schedulePhase);
+        }
+        publishMarketData(state);
+    }
+
+    /** Cancels every working order of a participant (kill switch, cancel-on-disconnect). */
+    public int cancelAll(String participant, CancelReason reason) {
+        List<Order> working = new ArrayList<>();
+        for (Order order : ordersById.values()) {
+            if (order.participant.equals(participant) && order.isWorking()) working.add(order);
+        }
+        for (Order order : working) {
+            terminate(order, reason, null);
+            publishMarketData(states.get(order.symbol));
+        }
+        return working.size();
+    }
+
+    /** Fault injection: reject the participant's next {@code count} new orders with code {@code INJECTED}. */
+    public void injectRejects(String participant, int count, String text) {
+        if (count <= 0) {
+            injectedRejects.remove(participant);
+            return;
+        }
+        injectedRejects.put(participant, new InjectedRejects(count, text == null ? "Rejected by fault injection" : text));
+    }
+
+    // ------------------------------------------------------------------ queries
+
+    public LocalTime now() {
+        return now;
+    }
+
+    public VenueConfig config() {
+        return config;
+    }
+
+    public Phase phase(String symbol) {
+        return state(symbol).phase;
+    }
+
+    public BigDecimal referencePrice(String symbol) {
+        return state(symbol).referencePrice;
+    }
+
+    public List<String> symbols() {
+        return List.copyOf(states.keySet());
+    }
+
+    public List<String> participantIds() {
+        return List.copyOf(participants.keySet());
+    }
+
+    public OrderView order(String participant, String clOrdId) {
+        Order order = find(participant, clOrdId);
+        return order == null ? null : view(order);
+    }
+
+    public OrderView order(long orderId) {
+        Order order = ordersById.get(orderId);
+        return order == null ? null : view(order);
+    }
+
+    public List<OrderView> orders() {
+        List<OrderView> out = new ArrayList<>();
+        for (Order order : ordersById.values()) out.add(view(order));
+        return out;
+    }
+
+    public List<BookLevel> depth(String symbol, Side side) {
+        return state(symbol).book.depth(side);
+    }
+
+    /** Quantity of resting market orders (call phases only). */
+    public long marketQuantity(String symbol, Side side) {
+        return state(symbol).book.marketQuantity(side);
+    }
+
+    public Map<String, Long> positions(String participant) {
+        Map<String, Long> held = positions.get(participant);
+        return held == null ? Map.of() : Collections.unmodifiableMap(new TreeMap<>(held));
+    }
+
+    /** Net positions of all participants that have one. */
+    public Map<String, Map<String, Long>> allPositions() {
+        Map<String, Map<String, Long>> out = new TreeMap<>();
+        positions.forEach((participant, held) -> {
+            TreeMap<String, Long> nonZero = new TreeMap<>();
+            held.forEach((symbol, qty) -> { if (qty != 0) nonZero.put(symbol, qty); });
+            if (!nonZero.isEmpty()) out.put(participant, nonZero);
+        });
+        return out;
+    }
+
+    public Event.AuctionCompleted lastAuction(String symbol) {
+        return state(symbol).lastAuction;
+    }
+
+    public Event.AuctionIndication lastIndication(String symbol) {
+        return state(symbol).lastIndication;
+    }
+
+    public InstrumentStats stats(String symbol) {
+        InstrumentState state = state(symbol);
+        BigDecimal vwap = state.volume == 0 ? null
+            : state.notional.divide(BigDecimal.valueOf(state.volume), state.instrument.priceScale() + 4, RoundingMode.HALF_EVEN)
+                .stripTrailingZeros();
+        return new InstrumentStats(symbol, state.openPrice, state.closePrice, state.high, state.low, state.last,
+            state.volume, state.trades, vwap);
+    }
+
+    public List<Event> events() {
+        return Collections.unmodifiableList(events);
+    }
+
+    /** Events with a sequence number greater than {@code seq}. */
+    public List<Event> eventsAfter(long seq) {
+        int from = (int) Math.max(0, Math.min(seq, events.size()));
+        return Collections.unmodifiableList(new ArrayList<>(events.subList(from, events.size())));
+    }
+
+    public long lastSeq() {
+        return nextSeq - 1;
+    }
+
+    // ------------------------------------------------------------------ phases and auctions
+
+    private void openMarket() {
+        for (InstrumentState state : states.values()) {
+            if (state.halted) continue;
+            uncross(state, AuctionType.OPENING);
+            changePhase(state, Phase.CONTINUOUS);
+            publishMarketData(state);
+        }
+    }
+
+    private void startClosingCall() {
+        for (InstrumentState state : states.values()) {
+            for (Order order : new ArrayList<>(state.heldForClose.values())) {
+                order.held = false;
+                state.book.add(order);
+            }
+            state.heldForClose.clear();
+            if (!state.halted) changePhase(state, Phase.CLOSING_CALL);
+            publishMarketData(state);
+        }
+    }
+
+    private void closeMarket() {
+        for (InstrumentState state : states.values()) {
+            state.halted = false;
+            if (state.phase != Phase.CLOSING_CALL) changePhase(state, Phase.CLOSING_CALL);
+            uncross(state, AuctionType.CLOSING);
+            for (Order order : new ArrayList<>(ordersById.values())) {
+                if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
+                if (order.isMarket() || order.tif == TimeInForce.AT_THE_CLOSE) {
+                    terminate(order, CancelReason.AUCTION_REMAINDER, null);
+                } else if (order.tif != TimeInForce.GTC) {
+                    terminate(order, CancelReason.EXPIRED, null);
+                }
+            }
+            changePhase(state, Phase.CLOSED);
+            publishMarketData(state);
+        }
+    }
+
+    private void uncross(InstrumentState state, AuctionType type) {
+        List<Order> buys = state.book.allOrders(Side.BUY);
+        List<Order> sells = state.book.allOrders(Side.SELL);
+        AuctionClearing.Result result = AuctionClearing.determine(interests(buys), interests(sells),
+            state.referencePrice, state.instrument.tickSize());
+        BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
+        Event.AuctionCompleted completed = new Event.AuctionCompleted(seq(), now, state.instrument.symbol(), type, price,
+            result.volume(), result.surplus(), result.surplusSide(), state.referencePrice, result.rule(),
+            result.explanation(), result.candidates());
+        state.lastAuction = completed;
+        state.lastIndication = null;
+        emit(completed);
+        if (price != null) {
+            List<Order> eligibleBuys = new ArrayList<>();
+            for (Order buy : buys) if (buy.isMarket() || buy.price.compareTo(price) >= 0) eligibleBuys.add(buy);
+            List<Order> eligibleSells = new ArrayList<>();
+            for (Order sell : sells) if (sell.isMarket() || sell.price.compareTo(price) <= 0) eligibleSells.add(sell);
+            int b = 0;
+            int s = 0;
+            long executed = 0;
+            while (b < eligibleBuys.size() && s < eligibleSells.size()) {
+                Order buy = eligibleBuys.get(b);
+                Order sell = eligibleSells.get(s);
+                long qty = Math.min(buy.leavesQty, sell.leavesQty);
+                trade(state, buy, sell, price, qty, null, type);
+                executed += qty;
+                if (buy.leavesQty == 0) b++;
+                if (sell.leavesQty == 0) s++;
+            }
+            if (executed != result.volume()) {
+                throw new IllegalStateException("auction allocated " + executed + " but determined " + result.volume());
+            }
+            if (type == AuctionType.OPENING) state.openPrice = price;
+            if (type == AuctionType.CLOSING) state.closePrice = price;
+        }
+        if (type != AuctionType.CLOSING) {
+            for (Order order : state.book.allOrders(Side.BUY)) cancelAuctionOnly(order, type);
+            for (Order order : state.book.allOrders(Side.SELL)) cancelAuctionOnly(order, type);
+        }
+    }
+
+    private void cancelAuctionOnly(Order order, AuctionType type) {
+        if (order.isMarket() || (type == AuctionType.OPENING && order.tif == TimeInForce.AT_THE_OPEN)) {
+            terminate(order, CancelReason.AUCTION_REMAINDER, null);
+        }
+    }
+
+    private static List<AuctionClearing.Interest> interests(List<Order> orders) {
+        List<AuctionClearing.Interest> out = new ArrayList<>(orders.size());
+        for (Order order : orders) out.add(new AuctionClearing.Interest(order.isMarket() ? null : order.price, order.leavesQty));
+        return out;
+    }
+
+    private void changePhase(InstrumentState state, Phase phase) {
+        if (state.phase == phase) return;
+        state.phase = phase;
+        emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
+    }
+
+    // ------------------------------------------------------------------ continuous matching
+
+    private void matchAggressor(InstrumentState state, Order order) {
+        Side contra = order.side.opposite();
+        while (order.leavesQty > 0) {
+            TreeMap<Long, Order> level = state.book.bestLevel(contra);
+            if (level == null) return;
+            BigDecimal levelPrice = state.book.bestPrice(contra);
+            if (!order.isMarket() && !crosses(order.side, order.price, levelPrice)) return;
+            Order resting = level.firstEntry().getValue();
+            if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
+                switch (order.stpMode) {
+                    case CANCEL_TAKER -> {
+                        terminate(order, CancelReason.SELF_TRADE, null);
+                        return;
+                    }
+                    case CANCEL_MAKER -> {
+                        terminate(resting, CancelReason.SELF_TRADE, null);
+                        continue;
+                    }
+                    case CANCEL_BOTH -> {
+                        terminate(resting, CancelReason.SELF_TRADE, null);
+                        terminate(order, CancelReason.SELF_TRADE, null);
+                        return;
+                    }
+                    default -> throw new IllegalStateException("unexpected STP mode " + order.stpMode);
+                }
+            }
+            long qty = Math.min(order.leavesQty, resting.leavesQty);
+            if (order.side == Side.BUY) trade(state, order, resting, levelPrice, qty, Side.BUY, null);
+            else trade(state, resting, order, levelPrice, qty, Side.SELL, null);
+        }
+    }
+
+    /** Whether a fill-or-kill order can be filled completely right now. */
+    private boolean fillable(InstrumentState state, Order order) {
+        long available = 0;
+        for (Order resting : state.book.limitOrders(order.side.opposite())) {
+            if (!order.isMarket() && !crosses(order.side, order.price, resting.price)) break;
+            if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
+                if (order.stpMode == StpMode.CANCEL_MAKER) continue;
+                return false; // the order itself would be cancelled on reaching its own resting order
+            }
+            available += resting.leavesQty;
+            if (available >= order.leavesQty) return true;
+        }
+        return false;
+    }
+
+    private static boolean crosses(Side side, BigDecimal limit, BigDecimal contraPrice) {
+        return side == Side.BUY ? limit.compareTo(contraPrice) >= 0 : limit.compareTo(contraPrice) <= 0;
+    }
+
+    private void trade(InstrumentState state, Order buy, Order sell, BigDecimal price, long qty, Side aggressor,
+                       AuctionType auction) {
+        long tradeId = nextTradeId++;
+        buy.fill(qty, price);
+        sell.fill(qty, price);
+        if (buy.leavesQty == 0) state.book.remove(buy);
+        if (sell.leavesQty == 0) state.book.remove(sell);
+        String symbol = state.instrument.symbol();
+        positions.computeIfAbsent(buy.participant, id -> new TreeMap<>()).merge(symbol, qty, Long::sum);
+        positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
+        if (participants.get(sell.participant).positionCheck()) reserve(sell, -qty);
+        state.recordTrade(price, qty);
+        emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
+            sell.participant, aggressor, auction));
+        int scale = state.instrument.priceScale();
+        if (aggressor == Side.SELL) {
+            emitFill(sell, tradeId, price, qty, Liquidity.TAKER, scale);
+            emitFill(buy, tradeId, price, qty, Liquidity.MAKER, scale);
+        } else {
+            Liquidity buyLiquidity = aggressor == null ? Liquidity.AUCTION : Liquidity.TAKER;
+            Liquidity sellLiquidity = aggressor == null ? Liquidity.AUCTION : Liquidity.MAKER;
+            emitFill(buy, tradeId, price, qty, buyLiquidity, scale);
+            emitFill(sell, tradeId, price, qty, sellLiquidity, scale);
+        }
+    }
+
+    private void emitFill(Order order, long tradeId, BigDecimal price, long qty, Liquidity liquidity, int scale) {
+        emit(new Event.Fill(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol, order.side,
+            tradeId, price, qty, order.cumQty, order.leavesQty, order.avgPrice(scale), liquidity, order.status));
+    }
+
+    private void terminate(Order order, CancelReason reason, String origClOrdId) {
+        InstrumentState state = states.get(order.symbol);
+        if (state.book.contains(order)) state.book.remove(order);
+        if (order.held) {
+            state.heldForClose.remove(order.prioritySeq);
+            order.held = false;
+        }
+        long cancelled = order.leavesQty;
+        if (order.side == Side.SELL && participants.get(order.participant).positionCheck()) reserve(order, -cancelled);
+        order.leavesQty = 0;
+        order.status = reason == CancelReason.EXPIRED ? OrderStatus.EXPIRED : OrderStatus.CANCELLED;
+        emit(new Event.OrderCancelled(seq(), now, order.orderId, order.participant, order.clOrdId,
+            origClOrdId == null ? order.clOrdId : origClOrdId, order.symbol, order.side, cancelled, order.cumQty,
+            reason, order.status));
+    }
+
+    // ------------------------------------------------------------------ market data
+
+    private void publishMarketData(InstrumentState state) {
+        publishTop(state);
+        if (state.phase.isCall()) publishIndication(state);
+    }
+
+    private void publishTop(InstrumentState state) {
+        OrderBook book = state.book;
+        BigDecimal bid = book.bestPrice(Side.BUY);
+        BigDecimal ask = book.bestPrice(Side.SELL);
+        long bidQty = bid == null ? 0 : book.quantityAt(Side.BUY, bid);
+        long askQty = ask == null ? 0 : book.quantityAt(Side.SELL, ask);
+        Event.BookTop last = state.lastTop;
+        if (last != null && Objects.equals(last.bidPrice(), bid) && last.bidQty() == bidQty
+            && Objects.equals(last.askPrice(), ask) && last.askQty() == askQty) {
+            return;
+        }
+        if (last == null && bid == null && ask == null) return;
+        Event.BookTop top = new Event.BookTop(seq(), now, state.instrument.symbol(), bid, bidQty, ask, askQty);
+        state.lastTop = top;
+        emit(top);
+    }
+
+    private void publishIndication(InstrumentState state) {
+        AuctionClearing.Result result = AuctionClearing.determine(interests(state.book.allOrders(Side.BUY)),
+            interests(state.book.allOrders(Side.SELL)), state.referencePrice, state.instrument.tickSize());
+        AuctionType type = switch (state.phase) {
+            case OPENING_CALL -> AuctionType.OPENING;
+            case CLOSING_CALL -> AuctionType.CLOSING;
+            default -> AuctionType.REOPENING;
+        };
+        BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
+        Event.AuctionIndication last = state.lastIndication;
+        if (last != null && last.auction() == type && Objects.equals(last.price(), price)
+            && last.pairedQty() == result.volume() && last.surplusQty() == result.surplus()
+            && last.surplusSide() == result.surplusSide() && Objects.equals(last.referencePrice(), state.referencePrice)) {
+            return;
+        }
+        if (last == null && price == null) return;
+        Event.AuctionIndication indication = new Event.AuctionIndication(seq(), now, state.instrument.symbol(), type,
+            price, result.volume(), result.surplus(), result.surplusSide(), state.referencePrice);
+        state.lastIndication = indication;
+        emit(indication);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private RejectCode checkPrice(InstrumentState state, BigDecimal price) {
+        if (price == null || price.signum() <= 0) return RejectCode.INVALID_PRICE;
+        if (!state.instrument.isOnTick(price)) return RejectCode.INVALID_TICK;
+        BigDecimal collar = state.instrument.collarPercent();
+        BigDecimal reference = state.referencePrice;
+        if (collar != null && reference != null) {
+            BigDecimal deviation = price.subtract(reference).abs().multiply(BigDecimal.valueOf(100));
+            if (deviation.compareTo(collar.multiply(reference)) > 0) return RejectCode.PRICE_OUTSIDE_COLLAR;
+        }
+        return null;
+    }
+
+    private static String priceProblem(RejectCode code, InstrumentState state, BigDecimal price) {
+        return switch (code) {
+            case INVALID_PRICE -> "Limit orders need a positive price";
+            case INVALID_TICK -> "Price " + price.toPlainString() + " is not a multiple of the tick size "
+                + state.instrument.tickSize().toPlainString();
+            case PRICE_OUTSIDE_COLLAR -> "Price " + price.toPlainString() + " is more than "
+                + state.instrument.collarPercent().toPlainString() + "% from the reference price "
+                + state.referencePrice.toPlainString();
+            default -> code.name();
+        };
+    }
+
+    private String tifProblem(InstrumentState state, NewOrder request) {
+        Phase phase = state.phase;
+        if (phase == Phase.CLOSED) return "The market is closed";
+        return switch (request.timeInForce()) {
+            case IOC, FOK -> phase == Phase.CONTINUOUS ? null
+                : request.timeInForce() + " orders are only accepted in continuous trading (now " + phase + ")";
+            case AT_THE_OPEN -> phase == Phase.OPENING_CALL ? null
+                : "At-the-open orders are only accepted during the opening call (now " + phase + ")";
+            default -> null;
+        };
+    }
+
+    private OrderView reject(NewOrder request, RejectCode code, String text) {
+        emit(new Event.OrderRejected(seq(), now, request.participant(), request.clOrdId(), request.symbol(),
+            request.side(), code, text));
+        return null;
+    }
+
+    private void replaceRejected(String participant, String clOrdId, String origClOrdId, Order order, RejectCode code,
+                                 String text) {
+        emit(new Event.CancelRejected(seq(), now, participant, clOrdId, origClOrdId,
+            order == null ? null : order.symbol, Event.RequestType.REPLACE, code,
+            order == null ? null : order.status, text));
+    }
+
+    private boolean isUsed(String participant, String clOrdId) {
+        Map<String, Order> used = ordersByClOrdId.get(participant);
+        return used != null && used.containsKey(clOrdId);
+    }
+
+    private Order find(String participant, String clOrdId) {
+        Map<String, Order> used = ordersByClOrdId.get(participant);
+        return used == null || clOrdId == null ? null : used.get(clOrdId);
+    }
+
+    private void adoptClOrdId(Order order, String clOrdId) {
+        order.clOrdId = clOrdId;
+        order.clOrdIds.add(clOrdId);
+        ordersByClOrdId.computeIfAbsent(order.participant, id -> new HashMap<>()).put(clOrdId, order);
+    }
+
+    private long available(String participant, String symbol) {
+        long held = positions.getOrDefault(participant, new TreeMap<>()).getOrDefault(symbol, 0L);
+        long reserved = reservedSells.getOrDefault(participant, Map.of()).getOrDefault(symbol, 0L);
+        return held - reserved;
+    }
+
+    private void reserve(Order order, long delta) {
+        if (delta == 0) return;
+        reservedSells.computeIfAbsent(order.participant, id -> new HashMap<>()).merge(order.symbol, delta, Long::sum);
+    }
+
+    private OrderView view(Order order) {
+        InstrumentState state = states.get(order.symbol);
+        long ahead = state.book.contains(order) ? state.book.queueAhead(order) : 0;
+        return order.view(state.instrument.priceScale(), ahead);
+    }
+
+    private InstrumentState state(String symbol) {
+        InstrumentState state = states.get(symbol);
+        if (state == null) throw new IllegalArgumentException("Unknown symbol " + symbol);
+        return state;
+    }
+
+    private long seq() {
+        return nextSeq++;
+    }
+
+    private void emit(Event event) {
+        events.add(event);
+        for (Consumer<Event> listener : listeners) listener.accept(event);
+    }
+
+    private static final class InjectedRejects {
+        int remaining;
+        final String text;
+
+        InjectedRejects(int remaining, String text) {
+            this.remaining = remaining;
+            this.text = text;
+        }
+    }
+
+    private static final class InstrumentState {
+        final Instrument instrument;
+        final OrderBook book = new OrderBook();
+        final TreeMap<Long, Order> heldForClose = new TreeMap<>();
+        Phase phase;
+        boolean halted;
+        BigDecimal referencePrice;
+        Event.BookTop lastTop;
+        Event.AuctionIndication lastIndication;
+        Event.AuctionCompleted lastAuction;
+        BigDecimal openPrice;
+        BigDecimal closePrice;
+        BigDecimal high;
+        BigDecimal low;
+        BigDecimal last;
+        long volume;
+        long trades;
+        BigDecimal notional = BigDecimal.ZERO;
+
+        InstrumentState(Instrument instrument, Phase phase) {
+            this.instrument = instrument;
+            this.phase = phase;
+            this.referencePrice = instrument.referencePrice();
+        }
+
+        void recordTrade(BigDecimal price, long qty) {
+            referencePrice = price;
+            last = price;
+            high = high == null || price.compareTo(high) > 0 ? price : high;
+            low = low == null || price.compareTo(low) < 0 ? price : low;
+            volume += qty;
+            trades++;
+            notional = notional.add(price.multiply(BigDecimal.valueOf(qty)));
+        }
+    }
+}

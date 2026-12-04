@@ -1,0 +1,104 @@
+package limitforge.core;
+
+import java.math.BigDecimal;
+import java.time.LocalTime;
+import java.util.List;
+
+/**
+ * Everything the venue does is reported as an event with a gap-free sequence number and the
+ * virtual time at which it happened. The same inputs always produce the same events.
+ */
+public sealed interface Event {
+    long seq();
+
+    LocalTime time();
+
+    /** The symbol the event belongs to. */
+    String symbol();
+
+    /** Phase of one instrument changed. */
+    record PhaseChanged(long seq, LocalTime time, String symbol, Phase phase) implements Event {
+    }
+
+    record OrderAccepted(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol,
+        Side side, OrderType orderType, TimeInForce timeInForce, BigDecimal price, long quantity
+    ) implements Event {
+    }
+
+    record OrderRejected(
+        long seq, LocalTime time, String participant, String clOrdId, String symbol, Side side,
+        RejectCode code, String text
+    ) implements Event {
+    }
+
+    /** One side of an execution, as reported to the order's owner. */
+    record Fill(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol,
+        Side side, long tradeId, BigDecimal price, long quantity, long cumQty, long leavesQty,
+        BigDecimal avgPrice, Liquidity liquidity, OrderStatus status
+    ) implements Event {
+    }
+
+    /**
+     * An accepted order stopped working. For a requested cancel, {@code clOrdId} is the cancel
+     * request's id and {@code origClOrdId} the id it replaced; for unsolicited cancels both are
+     * the order's current id.
+     */
+    record OrderCancelled(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String origClOrdId,
+        String symbol, Side side, long cancelledQty, long cumQty, CancelReason reason, OrderStatus status
+    ) implements Event {
+    }
+
+    record OrderReplaced(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String origClOrdId,
+        String symbol, Side side, BigDecimal price, long quantity, long cumQty, long leavesQty,
+        boolean priorityKept, OrderStatus status
+    ) implements Event {
+    }
+
+    /** A cancel or replace request was refused; the order (if any) is unchanged. */
+    record CancelRejected(
+        long seq, LocalTime time, String participant, String clOrdId, String origClOrdId, String symbol,
+        RequestType responseTo, RejectCode code, OrderStatus orderStatus, String text
+    ) implements Event {
+    }
+
+    /** Public trade report. {@code aggressor} is null for auction trades. */
+    record Trade(
+        long seq, LocalTime time, long tradeId, String symbol, BigDecimal price, long quantity,
+        long buyOrderId, long sellOrderId, String buyer, String seller, Side aggressor, AuctionType auction
+    ) implements Event {
+    }
+
+    /** Best bid and offer after a change. Prices are null when a side is empty. */
+    record BookTop(
+        long seq, LocalTime time, String symbol, BigDecimal bidPrice, long bidQty,
+        BigDecimal askPrice, long askQty
+    ) implements Event {
+    }
+
+    /**
+     * Published during call phases whenever the hypothetical auction outcome changes, like
+     * Xetra's market imbalance information or Nasdaq's NOII. {@code price} is null when the book
+     * is not crossed.
+     */
+    record AuctionIndication(
+        long seq, LocalTime time, String symbol, AuctionType auction, BigDecimal price,
+        long pairedQty, long surplusQty, Side surplusSide, BigDecimal referencePrice
+    ) implements Event {
+    }
+
+    /** Result of an uncrossing, including the evidence for the price. */
+    record AuctionCompleted(
+        long seq, LocalTime time, String symbol, AuctionType auction, BigDecimal price, long volume,
+        long surplusQty, Side surplusSide, BigDecimal referencePrice, AuctionRule rule, String explanation,
+        List<AuctionCandidate> candidates
+    ) implements Event {
+    }
+
+    enum RequestType {
+        CANCEL, REPLACE
+    }
+}

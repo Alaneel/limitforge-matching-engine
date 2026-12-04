@@ -1,0 +1,190 @@
+# LimitForge
+
+**A deterministic exchange you can run in CI to test trading software.**
+
+Your OMS, algo or trading bot connects to LimitForge over FIX 4.4, exactly as it would to a venue.
+Your test drives the rest of the market from a scenario file or an HTTP API: counterparties, the
+clock, auctions, halts, rejects and disconnects. Every run is reproducible down to the event
+sequence number, and when something does not fill, LimitForge tells you why.
+
+```yaml
+# examples/closing-auction-imbalance.yaml (excerpt)
+steps:
+  - sell: {id: S1, by: MM, symbol: XYZ, qty: 300, price: "50.10"}
+  - sell: {id: S2, by: MM, symbol: XYZ, qty: 200, price: "50.20"}
+  - {at: "15:55:00", buy: {id: MOC1, by: FUND, symbol: XYZ, qty: 400, tif: MOC}}
+  - at: "16:00:00"                       # closing call starts; MOC orders join the auction
+  - expect:
+      indication: {price: "50.20", paired: 400, surplus: 100, surplusSide: SELL}
+  - {at: "16:02:00", sell: {id: S3, by: ARB, symbol: XYZ, qty: 300, price: "50.00", tif: LOC}}
+  - at: "16:05:00"                       # closing auction
+  - expect:
+      auction: {auction: CLOSING, price: "50.10", volume: 400}
+      orders: {MOC1: FILLED, S1: {status: EXPIRED, cum: 100}}
+```
+
+```console
+$ limitforge test examples/
+  PASS  examples/amend-and-priority.yaml  Cancel/replace and time priority  (5 expectations, 9.8 ms)
+  PASS  examples/closing-auction-imbalance.yaml  Closing auction with market-on-close imbalance  (4 expectations, 7.2 ms)
+  ...
+6 passed, 0 failed
+```
+
+When an expectation fails, the report names the step, the field, and the order's whole story:
+
+```text
+  FAIL  broken.yaml  Cancel/replace and time priority
+        step 13: orders.C1.status — expected NEW, got FILLED
+            C1: sell 100 XYZ @ 10.00 DAY by C (venue order 3)
+              10:00:00  accepted
+              10:00:00  filled 70 @ 10.00 against T (resting, hit by an incoming order), leaves 30
+              10:00:00  amended (C1 → C1#2) to 70 @ 10.00, kept its place in the queue (quantity only went down)
+              now: FILLED, filled 70, leaves 0, avg 10
+```
+
+## Why this exists
+
+Teams testing order-handling code today usually choose between a vendor testnet (shared, not
+reproducible, no control over the other side of the book), a hand-written mock (no matching
+semantics, so it accepts things a venue would reject and never produces a partial fill), or a
+commercial FIX simulator. Open-source matching engines are libraries for building an exchange,
+not something a client can connect to and test against.
+
+LimitForge is built for the test, not the exchange:
+
+| | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
+| --- | --- | --- | --- |
+| Your system connects over FIX 4.4 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
+| Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
+| Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
+| Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
+| Self-trade prevention, cancel/replace priority rules, risk rejects | ✅ | partial | ✅ |
+| Fault injection: rejects on demand, delayed acks, cancel-on-disconnect | ✅ | ✗ | ✅ |
+| "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
+| Live session → replayable scenario file | ✅ | ✗ | separate product |
+| Open source, runs offline in one JAR | ✅ (MIT) | ✅ | ✗ |
+
+¹ exchange-core, hftbacktest, exsim, mockexchange, Binance-local-exchange, ismailfer/exchange-simulator;
+reviewed from their READMEs in December 2026 ([notes](docs/REDESIGN_NOTES.md)). ² Based on Esprow's
+public product pages; not hands-on.
+
+What it is **not**: a production matching engine, a backtester for historical market data, or a
+latency benchmark. It models one venue's rules faithfully enough to catch client bugs; it does
+not replay real market microstructure.
+
+## Quick start
+
+Requires Java 17 and Maven.
+
+```bash
+mvn -q package -DskipTests
+```
+
+```bash
+java -jar target/limitforge.jar test examples/
+```
+
+Tell the story of one order:
+
+```bash
+java -jar target/limitforge.jar explain examples/code-to-connect-sample.yaml C2
+```
+
+Print every event a scenario produces (add `--json` for JSON lines):
+
+```bash
+java -jar target/limitforge.jar run examples/halt-and-reopen.yaml
+```
+
+## Test a live trading system
+
+```bash
+java -jar target/limitforge.jar serve --venue examples/closing-auction-imbalance.yaml
+```
+
+or with Docker: `docker compose up`.
+
+- **FIX 4.4** on port 9876. TargetCompID `LIMITFORGE`; your SenderCompID is your participant id.
+  NewOrderSingle (D), OrderCancelRequest (F) and OrderCancelReplaceRequest (G) in; ExecutionReport (8)
+  and OrderCancelReject (9) out. Both sides of a trade carry the same SecondaryExecID (527).
+- **HTTP control API** on port 8080. `POST /steps` takes the same steps as a scenario file — your
+  test can place the other side of the book, move the clock, halt the symbol, and `expect` the
+  outcome. `GET /` lists every route.
+
+```bash
+curl -X POST localhost:8080/clock -H 'Content-Type: application/json' -d '{"to": "09:31:00"}'
+```
+
+```bash
+curl -X POST localhost:8080/steps -H 'Content-Type: application/json' -d '[
+  {"sell": {"id": "S1", "by": "MM", "symbol": "XYZ", "qty": 100, "price": "50.10"}},
+  {"expect": {"book": {"asks": [["50.10", 100]]}}}
+]'
+```
+
+```bash
+curl localhost:8080/orders/MY-ALGO/ORD-17      # state + explanation
+```
+
+```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "rejectNext": 2}'
+```
+
+```bash
+curl localhost:8080/journal > session.yaml      # the whole session, replayable with 'limitforge test'
+```
+
+The clock is manual by default: it moves only when the test says so, which makes live sessions
+as reproducible as scenario files. `--clock realtime --speed 60` runs it at one virtual minute per
+second instead. When a FIX session logs out, its working orders are cancelled
+(cancel-on-disconnect).
+
+## Scenario files
+
+A scenario is a venue (schedule, instruments, participants) and a list of steps. Steps are
+orders (`buy`, `sell`), `cancel`, `amend`, `halt`, `resume`, `failNext`, `cancelAll`, `expect`,
+and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every field, and
+[examples/](examples/) for working scenarios:
+
+| Example | Shows |
+| --- | --- |
+| [closing-auction-imbalance](examples/closing-auction-imbalance.yaml) | hidden MOC orders, imbalance indications, closing price selection |
+| [halt-and-reopen](examples/halt-and-reopen.yaml) | trading halt, indicative price during the halt, re-opening auction |
+| [self-trade-prevention](examples/self-trade-prevention.yaml) | cancel-taker, cancel-maker, cancel-both within an STP group |
+| [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
+| [risk-checks-and-faults](examples/risk-checks-and-faults.yaml) | collars, max size, position checks, injected rejects, kill switch |
+| [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
+
+## Market model
+
+The rules are written down with their sources in [docs/RULES.md](docs/RULES.md). In short:
+
+- Price-time priority; limit and market orders; DAY, GTC, IOC, FOK, at-the-open and at-the-close.
+- Opening call → opening auction → continuous trading → closing call → closing auction. Auction
+  price: maximum executable volume, then minimum surplus, then the surplus side, then the reference
+  price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in
+  that document.
+- Indicative price, paired quantity and imbalance published during every call phase.
+- Self-trade prevention decided by the incoming order's mode (as on Binance and Coinbase).
+- Amend: reducing quantity keeps priority; anything else loses it. Replacing below the filled
+  quantity completes the order (FIX 4.4 order state matrices).
+- Deterministic: one event loop, a virtual clock, no randomness. A seeded fuzz test checks book
+  invariants and identical replays across thousands of random orders.
+
+## Project layout
+
+```text
+src/main/java/limitforge/core       order book, matching, auctions, venue state machine
+src/main/java/limitforge/scenario   scenario parser, runner, expectations, explanations
+src/main/java/limitforge/gateway    FIX acceptor (QuickFIX/J), HTTP API, live event loop
+src/main/java/limitforge/cli        limitforge test | run | explain | serve
+examples/                           scenarios, run in CI
+```
+
+## Attribution
+
+LimitForge started as EricFan2002's solution to a matching-engine coding challenge (MIT, see
+[LICENSE](LICENSE)); Alaneel extended it. Version 2 is a rewrite with a different purpose: the
+challenge's sample day lives on as [an example scenario](examples/code-to-connect-sample.yaml),
+and the new engine reproduces its reference output.

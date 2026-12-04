@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build and test (Java 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      # Unit tests, the venue fuzz test, FIX/HTTP end-to-end tests, and every example scenario.
+      - name: Verify
+        run: mvn --batch-mode --no-transfer-progress verify
+
+      # The way a user's CI would run it: the packaged CLI over scenario files, with a JUnit report.
+      - name: Run example scenarios with the CLI
+        run: java -jar target/limitforge.jar test examples --junit target/limitforge-report.xml
+
+      - name: Keep the scenario report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: limitforge-report
+          path: target/limitforge-report.xml
+          if-no-files-found: ignore
+
+  container:
+    name: Container smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build --tag limitforge:ci .
+      - name: Serve, trade over HTTP, read the journal
+        run: |
+          docker run --detach --name venue --read-only --tmpfs /tmp --cap-drop ALL \
+            --publish 127.0.0.1:18080:8080 limitforge:ci
+          trap 'docker logs venue; docker rm --force venue' EXIT
+          for attempt in $(seq 1 30); do
+            curl --fail --silent http://127.0.0.1:18080/health && break
+            sleep 1
+          done
+          curl --fail --silent -X POST http://127.0.0.1:18080/clock -H 'Content-Type: application/json' -d '{"to": "09:31:00"}'
+          curl --fail --silent -X POST http://127.0.0.1:18080/steps -H 'Content-Type: application/json' -d '[
+            {"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 100, "price": "100.10"}},
+            {"buy":  {"id": "B1", "by": "ME", "symbol": "DEMO", "qty": 40,  "price": "100.10"}},
+            {"expect": {"trades": [{"qty": 40, "price": "100.10"}]}}
+          ]' | grep -q '"ok":true'
+          curl --fail --silent http://127.0.0.1:18080/journal | grep -q 'id: "B1"'

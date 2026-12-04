@@ -1,0 +1,21 @@
+# Build
+target/
+dependency-reduced-pom.xml
+*.class
+*.jar
+
+# IDE and OS
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.DS_Store
+*.swp
+
+# Local runs
+*.log
+logs/
+limitforge-report.xml
+.claude/settings.local.json

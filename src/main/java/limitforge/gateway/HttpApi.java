@@ -1,0 +1,266 @@
+package limitforge.gateway;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.Executors;
+import limitforge.core.BookLevel;
+import limitforge.core.Event;
+import limitforge.core.OrderView;
+import limitforge.core.Side;
+import limitforge.core.Venue;
+import limitforge.scenario.Explainer;
+import limitforge.scenario.Json;
+import limitforge.scenario.ScenarioException;
+import limitforge.scenario.ScenarioRunner;
+
+/**
+ * HTTP control API. Commands use the scenario step syntax, so anything a scenario file can do a test
+ * can do over HTTP, including {@code expect} blocks.
+ */
+final class HttpApi {
+    private static final int MAX_BODY = 1 << 20;
+
+    private final LiveVenue live;
+    private final HttpServer server;
+
+    private HttpApi(LiveVenue live, HttpServer server) {
+        this.live = live;
+        this.server = server;
+    }
+
+    static HttpApi start(LiveVenue live, ServerOptions options) {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress(options.bind, options.httpPort), 0);
+            HttpApi api = new HttpApi(live, server);
+            server.createContext("/", api::handle);
+            server.setExecutor(Executors.newFixedThreadPool(4, r -> {
+                Thread thread = new Thread(r, "limitforge-http");
+                thread.setDaemon(true);
+                return thread;
+            }));
+            server.start();
+            return api;
+        } catch (IOException e) {
+            throw new IllegalStateException("cannot start HTTP API on port " + options.httpPort + ": " + e.getMessage(), e);
+        }
+    }
+
+    int port() {
+        return server.getAddress().getPort();
+    }
+
+    void stop() {
+        server.stop(0);
+    }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        try {
+            route(exchange);
+        } catch (ScenarioException | IllegalArgumentException e) {
+            json(exchange, 400, error(e.getMessage()));
+        } catch (IllegalStateException e) {
+            json(exchange, 409, error(e.getMessage()));
+        } catch (RuntimeException e) {
+            json(exchange, 500, error(e.toString()));
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void route(HttpExchange exchange) throws IOException {
+        String method = exchange.getRequestMethod();
+        URI uri = exchange.getRequestURI();
+        String[] parts = uri.getPath().replaceAll("^/+|/+$", "").split("/");
+        String head = parts[0];
+        switch (method + " " + head) {
+            case "GET " -> json(exchange, 200, index());
+            case "GET health" -> json(exchange, 200, Json.object().put("status", "ok"));
+            case "GET state" -> json(exchange, 200, live.query(HttpApi::state));
+            case "POST steps" -> steps(exchange, body(exchange));
+            case "POST clock" -> {
+                JsonNode body = body(exchange);
+                if (!body.hasNonNull("to")) throw new IllegalArgumentException("body must be {\"to\": \"HH:MM:SS\"}");
+                if (live.realtime()) throw new IllegalStateException("the clock is realtime");
+                steps(exchange, Json.object().put("at", body.get("to").asText()));
+            }
+            case "POST reset" -> {
+                live.reset();
+                json(exchange, 200, live.query(HttpApi::state));
+            }
+            case "POST faults" -> {
+                JsonNode body = body(exchange);
+                if (!body.hasNonNull("by")) throw new IllegalArgumentException("body must name a participant: {\"by\": …}");
+                if (body.has("ackDelayMs")) live.fix().setAckDelay(body.get("by").asText(), body.get("ackDelayMs").asLong());
+                if (body.has("rejectNext")) {
+                    ObjectNode fail = Json.object();
+                    fail.putObject("failNext").put("by", body.get("by").asText()).put("count", body.get("rejectNext").asInt())
+                        .put("text", body.path("text").asText("Rejected by fault injection"));
+                    steps(exchange, fail);
+                    return;
+                }
+                json(exchange, 200, Json.object().put("ok", true));
+            }
+            case "GET book" -> {
+                if (parts.length < 2) throw new IllegalArgumentException("use /book/{symbol}");
+                json(exchange, 200, live.query(venue -> book(venue, parts[1])));
+            }
+            case "GET orders" -> {
+                if (parts.length < 3) throw new IllegalArgumentException("use /orders/{participant}/{clOrdId}");
+                ObjectNode result = live.query(venue -> {
+                    OrderView order = venue.order(parts[1], parts[2]);
+                    if (order == null) return null;
+                    ObjectNode node = (ObjectNode) Json.toNode(order);
+                    ArrayNode why = node.putArray("explanation");
+                    Explainer.explain(venue, order).forEach(why::add);
+                    return node;
+                });
+                if (result == null) json(exchange, 404, error("no order " + parts[2] + " for " + parts[1]));
+                else json(exchange, 200, result);
+            }
+            case "GET events" -> {
+                long after = queryLong(uri, "after", 0);
+                int limit = (int) queryLong(uri, "limit", 1000);
+                ArrayNode events = live.query(venue -> {
+                    ArrayNode out = Json.array();
+                    for (Event event : venue.eventsAfter(after)) {
+                        if (out.size() >= limit) break;
+                        out.add(Json.event(event));
+                    }
+                    return out;
+                });
+                json(exchange, 200, events);
+            }
+            case "GET journal" -> text(exchange, 200, "application/yaml", live.journal());
+            default -> json(exchange, 404, error("no route " + method + " " + uri.getPath() + "; GET / lists the routes"));
+        }
+    }
+
+    private void steps(HttpExchange exchange, JsonNode body) throws IOException {
+        JsonNode steps = body.isArray() ? body : body.has("steps") ? body.get("steps") : Json.array().add(body);
+        LiveVenue.StepsResult result = live.applySteps(steps);
+        ObjectNode response = Json.object();
+        response.put("ok", result.ok());
+        if (result.error() != null) response.put("error", result.error());
+        ArrayNode failures = response.putArray("failures");
+        for (ScenarioRunner.Failure failure : result.failures()) {
+            ObjectNode node = failures.addObject();
+            node.put("path", failure.path());
+            node.put("message", failure.message());
+            ArrayNode why = node.putArray("explanation");
+            failure.explanation().forEach(why::add);
+        }
+        ArrayNode events = response.putArray("events");
+        for (Event event : result.events()) events.add(Json.event(event));
+        json(exchange, result.error() != null ? 409 : 200, response);
+    }
+
+    private static ObjectNode index() {
+        ObjectNode node = Json.object();
+        node.put("name", "LimitForge");
+        node.put("version", limitforge.cli.Main.VERSION);
+        ArrayNode routes = node.putArray("routes");
+        for (String route : List.of(
+            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, failNext, cancelAll, expect, at)",
+            "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
+            "POST /faults    {by, ackDelayMs?, rejectNext?, text?} — delay FIX messages to a participant, or reject its next orders",
+            "POST /reset     discard orders, positions and the journal",
+            "GET  /state     time, phases, reference prices",
+            "GET  /book/{symbol}",
+            "GET  /orders/{participant}/{clOrdId}   order state and explanation",
+            "GET  /events?after=N&limit=M",
+            "GET  /journal   the session as a replayable scenario file")) {
+            routes.add(route);
+        }
+        return node;
+    }
+
+    private static ObjectNode state(Venue venue) {
+        ObjectNode node = Json.object();
+        node.put("time", Json.time(venue.now()));
+        node.put("lastSeq", venue.lastSeq());
+        ObjectNode symbols = node.putObject("symbols");
+        for (String symbol : venue.symbols()) {
+            ObjectNode item = symbols.putObject(symbol);
+            item.put("phase", venue.phase(symbol).name());
+            item.set("referencePrice", Json.toNode(venue.referencePrice(symbol)));
+        }
+        ArrayNode participants = node.putArray("participants");
+        venue.participantIds().forEach(participants::add);
+        return node;
+    }
+
+    private static ObjectNode book(Venue venue, String symbol) {
+        ObjectNode node = Json.object();
+        node.put("symbol", symbol);
+        node.put("phase", venue.phase(symbol).name());
+        node.put("time", Json.time(venue.now()));
+        for (Side side : Side.values()) {
+            ArrayNode levels = node.putArray(side == Side.BUY ? "bids" : "asks");
+            for (BookLevel level : venue.depth(symbol, side)) {
+                levels.addArray().add(level.price()).add(level.quantity()).add(level.orders());
+            }
+        }
+        if (venue.lastIndication(symbol) != null && venue.lastIndication(symbol).price() != null
+            && venue.phase(symbol).isCall()) {
+            node.set("indication", Json.event(venue.lastIndication(symbol)));
+        }
+        return node;
+    }
+
+    private static JsonNode body(HttpExchange exchange) throws IOException {
+        String type = exchange.getRequestHeaders().getFirst("Content-Type");
+        if (type != null && !type.startsWith("application/json") && !type.contains("yaml")) {
+            throw new IllegalArgumentException("send application/json (or YAML)");
+        }
+        try (InputStream in = exchange.getRequestBody()) {
+            byte[] bytes = in.readNBytes(MAX_BODY + 1);
+            if (bytes.length > MAX_BODY) throw new IllegalArgumentException("body larger than 1 MiB");
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            JsonNode node = Json.YAML.readTree(text); // YAML is a superset of JSON
+            if (node == null) throw new IllegalArgumentException("empty body");
+            return node;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalArgumentException("cannot parse body: " + e.getOriginalMessage());
+        }
+    }
+
+    private static long queryLong(URI uri, String name, long fallback) {
+        String query = uri.getQuery();
+        if (query == null) return fallback;
+        for (String pair : query.split("&")) {
+            String[] kv = pair.split("=", 2);
+            if (kv.length == 2 && kv[0].equals(name)) return Long.parseLong(kv[1]);
+        }
+        return fallback;
+    }
+
+    private static ObjectNode error(String message) {
+        ObjectNode node = Json.object();
+        node.put("ok", false);
+        node.put("error", message == null ? "error" : message);
+        return node;
+    }
+
+    private static void json(HttpExchange exchange, int status, JsonNode body) throws IOException {
+        text(exchange, status, "application/json", Json.write(body));
+    }
+
+    private static void text(HttpExchange exchange, int status, String type, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", type + "; charset=utf-8");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+}
