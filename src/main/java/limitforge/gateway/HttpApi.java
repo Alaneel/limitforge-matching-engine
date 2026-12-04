@@ -109,6 +109,7 @@ final class HttpApi {
                 if (body.has("ackDelayMs")) live.fix().setAckDelay(by, body.get("ackDelayMs").asLong());
                 if (body.has("dropNext")) live.fix().dropNext(by, body.get("dropNext").asInt());
                 if (body.has("duplicateNext")) live.fix().duplicateNext(by, body.get("duplicateNext").asInt());
+                if (body.has("gapNext")) live.fix().gapNext(by, body.get("gapNext").asInt());
                 if (disconnect) live.fix().disconnect(by);
                 if (body.has("rejectNext")) {
                     ObjectNode fail = Json.object();
@@ -181,8 +182,9 @@ final class HttpApi {
         for (String route : List.of(
             "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, bust, nextDay, failNext, cancelAll, expect, at)",
             "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
-            "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, disconnect?} — delay FIX messages,"
-                + " reject the next orders, lose or duplicate the next order responses, or drop the FIX connection",
+            "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, gapNext?, disconnect?} — delay FIX"
+                + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
+                + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
             "GET  /state     trading day, time, phases, reference prices",
             "GET  /book/{symbol}",
