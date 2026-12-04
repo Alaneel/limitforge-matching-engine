@@ -103,8 +103,10 @@ unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
 
 - **Ranges.** The dynamic range is ± `dynamicRangePercent` around the last traded price
   (continuous or auction). The static range is ± `staticRangePercent` around the last price
-  determined in an auction or interruption today, else the instrument's `reference`. Bounds are
-  inclusive. A range with no reference price yet is not checked.
+  determined in an auction or interruption today. Before the day's first trade or auction, both
+  use the instrument's `reference`, which stands for the previous day's last price (Xetra's last
+  traded price is not reset overnight, §9.1). Bounds are inclusive. A range with no reference
+  price at all is not checked.
 - **Continuous trading.** An incoming order (or a repriced amend) trades level by level until its
   next execution price would leave a range. The dynamic range stays centred on the last price
   before the order, until the order has matched as far as it can (§9.1). Then:
@@ -122,11 +124,18 @@ unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
   time, until a `resume` (in Xetra, ended by hand under exchange rules). With no static range
   configured, the price determination always takes place.
 - **Interaction with the schedule.** If the closing call starts during an interruption, the
-  instrument switches to the closing call (§9.2.1). At one instant, expiries happen first, then
+  instrument switches to the closing call (§9.2.1). If the interruption was extending the opening
+  auction, that auction never takes place, so its at-the-open orders are cancelled
+  (`AUCTION_REMAINDER`); at-the-open orders are accepted until then. While an interruption
+  extends the closing auction past the scheduled close, the instrument still accepts orders,
+  amends and cancels as in any call phase (IOC and FOK are rejected); background flow stops at
+  the scheduled close. At one instant, expiries happen first, then
   phase changes, then the end of an interruption, then background flow.
 - Every interruption, and every extension, is a `VolatilityInterruption` event with the price that
   left the range, which range (`DYNAMIC` or `STATIC`), its reference price and bounds, and when
   the call ends (none once extended). Market data shows the phase as TradingSessionSubID 9.
+- Self-trade prevention does not apply in the interruption's auction, as in any auction: an order
+  stopped by a range before reaching its own firm's order may trade with it there.
 
 Simplifications: no random end to the call; Xetra's price corridor for the price determination
 at the end of an interruption is a separate parameter, for which LimitForge uses the static range;

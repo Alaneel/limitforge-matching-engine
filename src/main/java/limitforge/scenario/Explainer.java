@@ -148,7 +148,9 @@ public final class Explainer {
     private static List<String> whyResting(Venue venue, OrderView order) {
         List<String> lines = new ArrayList<>();
         Phase phase = venue.phase(order.symbol());
-        if (order.timeInForce().name().equals("AT_THE_CLOSE") && phase != Phase.CLOSING_CALL && phase != Phase.CLOSED) {
+        boolean closingReleased = phase == Phase.CLOSING_CALL || phase == Phase.CLOSED
+            || (phase == Phase.VOLATILITY_INTERRUPTION && venue.interruptedAuction(order.symbol()) == AuctionType.CLOSING);
+        if (order.timeInForce().name().equals("AT_THE_CLOSE") && !closingReleased) {
             lines.add("  why: at-the-close orders wait, hidden, for the closing call (" + AuctionType.CLOSING + " auction)");
         } else if (order.orderType() == OrderType.LIMIT && order.leavesQty() > 0) {
             List<BookLevel> own = venue.depth(order.symbol(), order.side());
