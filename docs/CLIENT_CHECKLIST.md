@@ -53,7 +53,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 
 | Situation | What the venue sends | What your system must do | How to make it happen |
 | --- | --- | --- | --- |
-| Instruments at startup | SecurityList (y): per instrument Symbol, Currency, RoundLot (561) = lot size, Text `tick <size>` | Take lot and tick sizes from the venue rather than hard-coding them; a configuration change then needs no code change | SecurityListRequest (x) with 559=4 ([Python example](../examples/python/limitforge_client.py)) |
+| Instruments at startup | SecurityList (y): per instrument Symbol, Currency, RoundLot (561) = lot size, Text `tick <size>` (or `tick 0.0001 from 0, 0.01 from 1` for a tick table) | Take lot and tick sizes from the venue rather than hard-coding them; a configuration change then needs no code change | SecurityListRequest (x) with 559=4 ([Python example](../examples/python/limitforge_client.py)) |
 
 ## Market phases
 

@@ -1,6 +1,7 @@
 package limitforge.core;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -43,12 +44,46 @@ public final class AuctionClearing {
     ) {
     }
 
+    /** The prices an auction may clear at: a fixed tick, or ticks that depend on the price. */
+    public interface Grid {
+        /** The next price on the grid above {@code price}. */
+        BigDecimal above(BigDecimal price);
+
+        /** The next price on the grid below {@code price}; zero or less below the first one. */
+        BigDecimal below(BigDecimal price);
+
+        /** The nearest price on the grid, halfway rounding up. */
+        BigDecimal nearest(BigDecimal price);
+
+        static Grid of(BigDecimal tick) {
+            return new Grid() {
+                public BigDecimal above(BigDecimal price) {
+                    return price.divide(tick, 0, RoundingMode.FLOOR).add(BigDecimal.ONE).multiply(tick);
+                }
+
+                public BigDecimal below(BigDecimal price) {
+                    return price.divide(tick, 0, RoundingMode.CEILING).subtract(BigDecimal.ONE).multiply(tick);
+                }
+
+                public BigDecimal nearest(BigDecimal price) {
+                    return price.divide(tick, 0, RoundingMode.HALF_UP).multiply(tick);
+                }
+            };
+        }
+    }
+
     public static Result determine(
         List<Interest> buys, List<Interest> sells, BigDecimal reference, BigDecimal tick
     ) {
+        return determine(buys, sells, reference, Grid.of(tick));
+    }
+
+    public static Result determine(
+        List<Interest> buys, List<Interest> sells, BigDecimal reference, Grid tick
+    ) {
         // A midpoint execution can leave the last price between ticks; an auction price cannot be.
-        if (reference != null && reference.remainder(tick).signum() != 0) {
-            reference = reference.divide(tick, 0, java.math.RoundingMode.HALF_UP).multiply(tick);
+        if (reference != null && tick.nearest(reference).compareTo(reference) != 0) {
+            reference = tick.nearest(reference);
         }
         long marketBuys = 0;
         long marketSells = 0;
@@ -166,7 +201,7 @@ public final class AuctionClearing {
     }
 
     private static List<AuctionCandidate> candidates(
-        TreeMap<BigDecimal, long[]> levels, long marketBuys, long marketSells, BigDecimal tick
+        TreeMap<BigDecimal, long[]> levels, long marketBuys, long marketSells, Grid tick
     ) {
         List<AuctionCandidate> out = new ArrayList<>();
         if (levels.isEmpty()) {
@@ -181,8 +216,8 @@ public final class AuctionClearing {
         }
         List<Map.Entry<BigDecimal, long[]>> entries = new ArrayList<>(levels.entrySet());
         BigDecimal first = entries.get(0).getKey();
-        if (first.subtract(tick).signum() > 0) {
-            out.add(candidate(null, first.subtract(tick), marketBuys + totalLimitBuys, marketSells));
+        if (tick.below(first).signum() > 0) {
+            out.add(candidate(null, tick.below(first), marketBuys + totalLimitBuys, marketSells));
         }
         long buysAtOrAbove = totalLimitBuys;
         long sellsAtOrBelow = 0;
@@ -193,15 +228,15 @@ public final class AuctionClearing {
             out.add(candidate(price, price, marketBuys + buysAtOrAbove, marketSells + sellsAtOrBelow));
             buysAtOrAbove -= quantities[0];
             if (i + 1 < entries.size()) {
-                BigDecimal gapLow = price.add(tick);
-                BigDecimal gapHigh = entries.get(i + 1).getKey().subtract(tick);
+                BigDecimal gapLow = tick.above(price);
+                BigDecimal gapHigh = tick.below(entries.get(i + 1).getKey());
                 if (gapLow.compareTo(gapHigh) <= 0) {
                     out.add(candidate(gapLow, gapHigh, marketBuys + buysAtOrAbove, marketSells + sellsAtOrBelow));
                 }
             }
         }
         BigDecimal last = entries.get(entries.size() - 1).getKey();
-        out.add(candidate(last.add(tick), null, marketBuys, marketSells + totalLimitSells));
+        out.add(candidate(tick.above(last), null, marketBuys, marketSells + totalLimitSells));
         return out;
     }
 

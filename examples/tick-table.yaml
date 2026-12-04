@@ -1,0 +1,29 @@
+name: Price-dependent tick sizes
+description: >
+  Many markets set the tick by price. US Rule 612 allows quotes in 0.0001 below 1.00 and in 0.01
+  from 1.00; the EU tick size regime and the Tokyo Stock Exchange use tables with more bands. An
+  instrument's ticks map gives each band's start price and tick. A price must be on the tick of
+  the band it is in. One tick up from 0.9999 is 1.00, and one tick down from 1.00 is 0.9999. Auctions,
+  the short sale price test and background flows step along the same grid.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: PENNY, ticks: {"0": "0.0001", "1.00": "0.01"}, reference: "1.00"}
+steps:
+  - buy: {id: B1, by: MM, qty: 1000, price: "0.9999"}
+  - sell: {id: S1, by: MM, qty: 1000, price: "1.01"}
+  - expect: {book: {bids: [["0.9999", 1000]], asks: [["1.01", 1000]]}}
+
+  # 0.9995 is on the 0.0001 tick below 1.00; 1.005 is not on the 0.01 tick above it.
+  - buy: {id: SUB, by: FUND, qty: 100, price: "0.9995"}
+  - expect: {orders: {SUB: NEW}}
+  - buy: {id: BAD, by: FUND, qty: 100, price: "1.005"}
+  - expect: {events: [{type: OrderRejected, id: BAD, code: INVALID_TICK}]}
+
+  # Under the short sale price test a short sale rests one tick above the bid: above 0.9999 that is 1.00.
+  - restrictShortSales: PENNY
+  - sell: {id: SH, by: HEDGE, qty: 100, price: "0.9999", short: true}
+  - expect: {orders: {SH: {status: NEW, price: "1.00"}}}
+
+  # A midpoint peg between the bands: half way from 0.9999 to 1.00.
+  - buy: {id: PEG, by: FUND, qty: 50, type: MIDPOINT_PEG}
+  - expect: {orders: {PEG: {price: "0.99995"}}}

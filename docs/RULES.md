@@ -120,6 +120,19 @@ special days.
   Trades between ticks make the last price, and so the reference price, between ticks too; when
   such a reference price decides an auction price, it is first rounded to the nearest tick
   (half up). A trade correction must still be on the tick grid.
+- Tick sizes can depend on the price (a tick table, `ticks` in a scenario): each band starts at
+  a price and has its own tick, the first band at 0. This is how US [Rule 612](https://www.law.cornell.edu/cfr/text/17/242.612) works (quotes in
+  0.0001 below 1.00, 0.01 from 1.00; since the 2024 amendment 0.005 for stocks with a narrow
+  average spread, which a fixed table per instrument can express), and how the EU tick size regime
+  and the Tokyo Stock Exchange set ticks. A band must start on its own tick and on the tick of the
+  band below, so the grid has no gaps: one tick up from 0.9999 is 1.00, one tick down from 1.00 is
+  0.9999. A price must be on the tick of the band it is in (1.005 is refused, `… not a multiple of
+  the tick size 0.01 at 1.005`), and every price is written with the decimals of its own band
+  (0.9999, 1.00). Everything that steps along the grid uses the same table: auction candidates
+  and the rounding of a reference price between ticks, the short sale price test's "one tick above
+  the bid", background flows (spread, levels and moves count ticks, so a flow's spread in money
+  changes as it crosses a band), and trade corrections. A midpoint between ticks gets one decimal
+  more than the tick at the midpoint.
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price; a peg's limit is optional), currency permitted, maximum order quantity,
@@ -514,7 +527,8 @@ SecurityListRequest (x), FIX 4.4 only, with SecurityListRequestType (559) 4 (eve
 one SecurityList (y): SecurityReqID echoed, SecurityResponseID `SL-<SecurityReqID>`,
 SecurityRequestResult (560) 0, TotNoRelatedSym and LastFragment Y, and per
 instrument Symbol, Currency (if configured), RoundLot (561) and MinTradeVol (562), both the lot
-size, and Text `tick <size>`: FIX 4.4 has no tick size field. No match gets result 2 (no instruments
+size, and Text `tick <size>`, or for a tick table `tick 0.0001 from 0, 0.01 from 1` (each band's
+tick and start price): FIX 4.4 has no tick size field. No match gets result 2 (no instruments
 found); types 1–3 (security type, product, trading session), type 0 without a Symbol and
 subscriptions (263 other than 0) get result 1 (invalid or unsupported request), with no
 instruments. A missing or out-of-range 559 is refused with a session Reject by the dictionary.

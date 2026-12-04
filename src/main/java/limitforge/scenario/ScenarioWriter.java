@@ -39,7 +39,12 @@ public final class ScenarioWriter {
         for (Instrument instrument : config.instruments()) {
             ObjectNode node = instruments.addObject();
             node.put("symbol", instrument.symbol());
-            node.put("tick", instrument.tickSize());
+            if (instrument.tickTable() == null) {
+                node.put("tick", instrument.tickSize());
+            } else {
+                ObjectNode ticks = node.putObject("ticks");
+                instrument.tickTable().forEach((from, tick) -> ticks.put(from.toPlainString(), tick));
+            }
             node.put("lot", instrument.lotSize());
             if (instrument.currency() != null) node.put("currency", instrument.currency());
             if (instrument.referencePrice() != null) node.put("reference", instrument.referencePrice());

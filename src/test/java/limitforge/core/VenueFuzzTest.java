@@ -20,6 +20,12 @@ import org.junit.jupiter.api.Test;
  */
 class VenueFuzzTest {
     private static final List<String> SYMBOLS = List.of("AAA", "BBB");
+    // AAA's tick depends on the price: 0.005 below 10.00, 0.01 from 10.00.
+    private static final Instrument AAA = new Instrument("AAA", null, 10, null, new BigDecimal("10.00"), null)
+        .withTickTable(Map.of(BigDecimal.ZERO, new BigDecimal("0.005"), BigDecimal.TEN, new BigDecimal("0.01")));
+    // BBB has price ranges: big moves interrupt trading, and some interruptions stay extended until resumed.
+    private static final Instrument BBB = new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null)
+        .withPriceRanges("3", "6", java.time.Duration.ofSeconds(30));
     private static final List<String> PEOPLE = List.of("p1", "p2", "p3", "p4", "p5");
 
     @Test
@@ -64,10 +70,8 @@ class VenueFuzzTest {
 
     private static VenueConfig config() {
         VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0));
-        builder.instrument(new Instrument("AAA", new BigDecimal("0.01"), 10, null, new BigDecimal("10.00"), null));
-        // BBB has price ranges: big moves interrupt trading, and some interruptions stay extended until resumed.
-        builder.instrument(new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null)
-            .withPriceRanges("3", "6", java.time.Duration.ofSeconds(30)));
+        builder.instrument(AAA);
+        builder.instrument(BBB);
         builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER));
         builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
         builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
@@ -149,13 +153,12 @@ class VenueFuzzTest {
             if (corrections.nextInt(60) == 0 && !trades.isEmpty()) {
                 long id = trades.get(corrections.nextInt(trades.size()));
                 TradeAt trade = standing.get(id);
-                BigDecimal tick = trade.symbol().equals("AAA") ? new BigDecimal("0.01") : new BigDecimal("0.5");
+                Instrument instrument = trade.symbol().equals("AAA") ? AAA : BBB;
                 int ticks = corrections.nextInt(3) + 1;
-                BigDecimal price = trade.price().add(tick.multiply(BigDecimal.valueOf(corrections.nextBoolean() ? ticks : -ticks)));
-                if (price.signum() <= 0) price = trade.price().add(tick);
-                // Onto the tick grid: a midpoint peg's trade can be between ticks, a correction cannot.
-                price = price.divide(tick, 0, java.math.RoundingMode.FLOOR).multiply(tick);
-                if (price.signum() <= 0) price = tick;
+                // From the tick grid: a midpoint peg's trade can be between ticks, a correction cannot.
+                BigDecimal price = instrument.step(instrument.floorToTick(trade.price()), corrections.nextBoolean() ? ticks : -ticks);
+                if (price.signum() <= 0) price = instrument.tickAbove(trade.price());
+                if (price.compareTo(trade.price()) == 0) price = instrument.tickAbove(price);
                 venue.correct(id, price);
             }
             // The operator starts the short sale price test (no random draw): AAA on day 1, BBB on day 2.
@@ -248,7 +251,12 @@ class VenueFuzzTest {
     }
 
     private static BigDecimal price(Random random, String symbol) {
-        if (symbol.equals("AAA")) return new BigDecimal("9.90").add(new BigDecimal("0.01").multiply(BigDecimal.valueOf(random.nextInt(21))));
+        if (symbol.equals("AAA")) {
+            // Both of AAA's bands: 9.900 to 9.995 in 0.005, 10.00 to 10.09 in 0.01.
+            int n = random.nextInt(30);
+            return n < 20 ? new BigDecimal("9.900").add(new BigDecimal("0.005").multiply(BigDecimal.valueOf(n)))
+                : new BigDecimal("10.00").add(new BigDecimal("0.01").multiply(BigDecimal.valueOf(n - 20)));
+        }
         return new BigDecimal("50").add(new BigDecimal("0.5").multiply(BigDecimal.valueOf(random.nextInt(9))));
     }
 
@@ -318,6 +326,13 @@ class VenueFuzzTest {
                 BookLevel bid = venue.depth(order.symbol(), Side.BUY).stream().findFirst().orElse(null);
                 assertTrue(bid == null || order.price().compareTo(bid.price()) > 0,
                     where + ": short sale resting at or below the bid " + bid + " under the price test " + order);
+            }
+            Instrument instrument = order.symbol().equals("AAA") ? AAA : BBB;
+            for (BigDecimal price : java.util.Arrays.asList(order.orderType() == OrderType.MIDPOINT_PEG ? order.pegLimit() : order.price(),
+                order.stopPrice())) {
+                // On the grid, with the decimals of the price's own band.
+                assertTrue(price == null || instrument.isOnTick(price) && price.scale() == instrument.normalise(price).scale(),
+                    where + ": price " + price + " off the tick grid " + order);
             }
             if (order.orderType() == OrderType.MIDPOINT_PEG && !order.status().isDone()) {
                 assertEquals(Phase.CONTINUOUS, venue.phase(order.symbol()), where + ": midpoint peg working outside continuous trading " + order);

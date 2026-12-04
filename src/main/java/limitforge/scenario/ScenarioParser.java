@@ -150,7 +150,7 @@ public final class ScenarioParser {
                 builder.instrument(new Instrument(node.asText(), null, 1, null, null, null));
                 continue;
             }
-            checkKeys(node, path, Set.of("symbol", "tick", "lot", "currency", "reference", "collarPercent",
+            checkKeys(node, path, Set.of("symbol", "tick", "ticks", "lot", "currency", "reference", "collarPercent",
                 "dynamicRangePercent", "staticRangePercent", "interruption"));
             try {
                 builder.instrument(new Instrument(
@@ -162,7 +162,8 @@ public final class ScenarioParser {
                     decimal(node.path("collarPercent"), path + ".collarPercent"),
                     decimal(node.path("dynamicRangePercent"), path + ".dynamicRangePercent"),
                     decimal(node.path("staticRangePercent"), path + ".staticRangePercent"),
-                    duration(node.path("interruption"), path + ".interruption")));
+                    duration(node.path("interruption"), path + ".interruption"),
+                    tickTable(node.path("ticks"), path + ".ticks")));
             } catch (IllegalArgumentException e) {
                 throw new ScenarioException(path + ": " + e.getMessage(), e);
             }
@@ -443,6 +444,29 @@ public final class ScenarioParser {
             // fall through
         }
         throw new ScenarioException(path + ": '" + text + "' is not a duration like \"5s\", \"500ms\" or \"00:00:05\"");
+    }
+
+    /** A tick table: {"0": "0.0001", "1.00": "0.01"}, band start price to tick. */
+    private static java.util.NavigableMap<BigDecimal, BigDecimal> tickTable(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isObject() || node.isEmpty()) {
+            throw new ScenarioException(path + ": expected a map from band start price to tick, e.g. {\"0\": \"0.0001\", \"1.00\": \"0.01\"}");
+        }
+        java.util.TreeMap<BigDecimal, BigDecimal> table = new java.util.TreeMap<>();
+        var fields = node.fields();
+        while (fields.hasNext()) {
+            var band = fields.next();
+            BigDecimal from;
+            try {
+                from = new BigDecimal(band.getKey().trim());
+            } catch (NumberFormatException e) {
+                throw new ScenarioException(path + ": '" + band.getKey() + "' is not a price", e);
+            }
+            BigDecimal tick = decimal(band.getValue(), path + "." + band.getKey());
+            if (tick == null) throw new ScenarioException(path + "." + band.getKey() + ": a tick is needed");
+            if (table.put(from, tick) != null) throw new ScenarioException(path + ": two bands start at " + from.toPlainString());
+        }
+        return table;
     }
 
     static BigDecimal decimal(JsonNode node, String path) {

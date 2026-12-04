@@ -216,6 +216,46 @@ class ScenarioTest {
         assertTrue(ScenarioRunner.run(ScenarioParser.parse(venue.formatted("CANCEL_TAKER", "[]"), null)).passed());
     }
 
+    @Test
+    void aTickTableSetsTheTickByPrice() {
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, ticks: {"0": "0.0001", "1.00": "0.01"}, reference: "1.00"}]
+            steps:
+              - buy: {id: B1, by: MM, qty: 100, price: "0.9999"}
+              - sell: {id: S1, by: MM, qty: 100, price: "1"}
+              - buy: {id: BAD, by: FUND, qty: 100, price: "1.005"}
+              - sell: {id: STOP, by: FUND, qty: 100, stop: "0.99985"}
+            """, null));
+        assertTrue(result.error() == null, result.error());
+        limitforge.core.Venue venue = result.venue();
+        // Each price is written with the decimals of its own band.
+        assertEquals("0.9999", venue.order("MM", "B1").price().toPlainString());
+        assertEquals("1.00", venue.order("MM", "S1").price().toPlainString());
+        List<String> rejects = venue.events().stream()
+            .filter(e -> e instanceof limitforge.core.Event.OrderRejected)
+            .map(e -> ((limitforge.core.Event.OrderRejected) e).text()).toList();
+        assertEquals(List.of("Price 1.005 is not a multiple of the tick size 0.01 at 1.005",
+            "Stop price 0.99985 is not a multiple of the tick size 0.0001 at 0.99985"), rejects);
+        // Background quotes step across the band edge without leaving the grid.
+        Scenario flow = ScenarioParser.parse("""
+            venue: {start: "09:29:00", open: "09:30:00", closingCall: "10:25:00", close: "10:30:00"}
+            instruments: [{symbol: XYZ, ticks: {"0": "0.0001", "1.00": "0.01"}, reference: "1.00"}]
+            flows: [{symbol: XYZ, seed: 11, every: 1s, volatility: 3, spread: 4}]
+            steps:
+              - at: "10:30:00"
+            """, null);
+        limitforge.core.Venue flowing = ScenarioRunner.run(flow).venue();
+        List<java.math.BigDecimal> quoted = flowing.events().stream()
+            .map(e -> e instanceof Event.OrderAccepted a ? a.price() : e instanceof Event.OrderReplaced r ? r.price() : null)
+            .filter(java.util.Objects::nonNull).toList();
+        assertTrue(quoted.stream().anyMatch(p -> p.compareTo(java.math.BigDecimal.ONE) < 0), "quotes below 1.00");
+        assertTrue(quoted.stream().anyMatch(p -> p.compareTo(java.math.BigDecimal.ONE) > 0), "quotes above 1.00");
+        assertTrue(quoted.stream().allMatch(p -> p.scale() == (p.compareTo(java.math.BigDecimal.ONE) < 0 ? 4 : 2)), quoted.toString());
+        assertTrue(flowing.events().stream().noneMatch(e -> e instanceof limitforge.core.Event.OrderRejected));
+        assertTrue(flowing.events().stream().anyMatch(e -> e instanceof limitforge.core.Event.Trade));
+    }
+
     private static final String FLOW = """
         name: flow
         venue: {start: "09:29:00", open: "09:30:00", closingCall: "09:40:00", close: "09:42:00"}
