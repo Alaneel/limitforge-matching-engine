@@ -669,6 +669,29 @@ class ScenarioTest {
     }
 
     @Test
+    void anExplanationDoesNotMixUpAuctionsAtTheSameTimeOnDifferentDays() {
+        String yaml = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - buy: {id: Y, by: MM, qty: 100, price: "50.00"}
+              - buy: {id: X, by: FUND, qty: 100, price: "50.00", tif: GTC}
+              - sell: {id: S, by: ARB, qty: 100, price: "50.00"}
+              - at: "09:30:00"
+              - expect: {orders: {X: NEW, Y: FILLED}}
+              - nextDay: true
+              - sell: {id: S2, by: ARB, qty: 100, price: "50.00"}
+              - at: "09:30:00"
+              - expect: {orders: {X: FILLED}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        List<String> lines = Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "X"));
+        String dayOne = lines.stream().filter(l -> l.contains("opening auction")).findFirst().orElseThrow();
+        assertTrue(dayOne.contains("executable but unfilled"), String.join("\n", lines));
+    }
+
+    @Test
     void anInterruptionMustBeShorterThanADay() {
         ScenarioException tooLong = assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
             instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: 2, interruption: 1440m}]
