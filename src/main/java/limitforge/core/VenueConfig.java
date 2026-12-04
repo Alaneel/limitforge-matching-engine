@@ -42,8 +42,17 @@ public record VenueConfig(
                 throw new IllegalArgumentException("duplicate instrument " + instrument.symbol());
             }
         }
+        Map<String, String> flowIds = new LinkedHashMap<>();
         for (Flow flow : flows) {
             if (!seen.containsKey(flow.symbol())) throw new IllegalArgumentException("flow for unknown instrument " + flow.symbol());
+            // Flow order ids are only unique within one flow, and a shared id would trade with itself.
+            for (String id : List.of(flow.maker(), flow.taker())) {
+                String other = flowIds.put(id, flow.symbol());
+                if (other != null) {
+                    throw new IllegalArgumentException("flow participant " + id + " is used twice (flows for " + other + " and "
+                        + flow.symbol() + "); give each flow its own maker and taker");
+                }
+            }
         }
         Map<String, Participant> people = new LinkedHashMap<>();
         for (Participant participant : participants) {

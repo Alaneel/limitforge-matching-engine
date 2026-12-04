@@ -60,6 +60,7 @@ flows:
     taker: FLOW-TK-XYZ
 ```
 
+Each flow needs its own maker and taker ids (two flows on one instrument need different ones).
 Flow participants trade with each other and with everyone else, so `trades` expectations see
 their trades too; expect your own orders by id instead. How the clock is moved — one jump or many
 small steps — does not change the flow. See [docs/RULES.md](RULES.md#background-flow) for the

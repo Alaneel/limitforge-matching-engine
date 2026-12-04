@@ -266,6 +266,49 @@ class ScenarioTest {
     }
 
     @Test
+    void twoFlowsCannotShareAParticipant() {
+        String yaml = """
+            venue: {start: "09:31:00"}
+            instruments:
+              - {symbol: AAA, reference: "10.00"}
+              - {symbol: BBB, reference: "20.00"}
+            flows:
+              - {symbol: AAA, maker: MM, taker: TK}
+              - {symbol: BBB, maker: MM, taker: TK2}
+            steps:
+              - at: "09:35:00"
+            """;
+        ScenarioException shared = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(yaml, null));
+        assertTrue(shared.getMessage().contains("MM"), shared.getMessage());
+        ScenarioException sameSymbol = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
+            yaml.replace("{symbol: BBB, maker: MM, taker: TK2}", "{symbol: AAA, seed: 2}")
+                .replace("{symbol: AAA, maker: MM, taker: TK}", "{symbol: AAA}"), null));
+        assertTrue(sameSymbol.getMessage().contains("FLOW-MM-AAA"), sameSymbol.getMessage());
+    }
+
+    @Test
+    void aRejectedRequoteDoesNotLeaveUntrackedQuotesBehind() {
+        // The maker may not send orders over 6; replacing a partly filled quote to cumQty + size soon fails.
+        String yaml = """
+            venue: {start: "09:31:00"}
+            instruments: [{symbol: AAA, reference: "10.00"}]
+            participants: [{id: FLOW-MM-AAA, maxOrderQty: 6}]
+            flows: [{symbol: AAA, every: 1s, levels: 2, lots: [1, 5], takers: 1, volatility: 1}]
+            steps:
+              - at: "09:45:00"
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), String.valueOf(result.error()));
+        assertTrue(result.venue().events().stream().anyMatch(e -> e instanceof Event.CancelRejected),
+            "the scenario must actually hit rejected replaces");
+        long working = result.venue().orders().stream()
+            .filter(o -> o.participant().equals("FLOW-MM-AAA") && o.leavesQty() > 0).count();
+        assertTrue(working <= 4, "the maker should have at most 2 levels × 2 sides working, has " + working);
+        assertTrue(result.venue().events().stream().noneMatch(e -> e instanceof Event.Trade t
+            && t.buyer().equals(t.seller())), "the maker never trades with itself");
+    }
+
+    @Test
     void cancelAllCanBeLimitedToOneInstrumentAndSide() {
         String yaml = """
             venue: {start: "09:31:00"}

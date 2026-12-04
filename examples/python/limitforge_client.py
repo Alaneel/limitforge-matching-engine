@@ -1,7 +1,7 @@
 """A minimal FIX 4.4 client and HTTP helper for LimitForge, using only the Python standard library.
 
-It is deliberately small: enough to log on, send orders, cancels and replaces, and read execution
-reports, so a Python trading system's tests can drive LimitForge without a FIX engine dependency.
+It is deliberately small: enough to log on, send orders, cancels, replaces, status requests and
+mass cancels, and read the responses, so a Python trading system's tests can drive LimitForge without a FIX engine dependency.
 """
 import json
 import socket
@@ -98,6 +98,20 @@ class FixSession:
         self.send("G", [(41, orig_cl_ord_id), (11, cl_ord_id), (55, symbol), (54, side), (60, _now()),
                         (38, qty), (40, "2"), (44, price)])
 
+    def status(self, cl_ord_id, symbol, side="1", request_id=None):
+        """OrderStatusRequest: the answer is an ExecutionReport with ExecType I."""
+        fields = [(11, cl_ord_id)]
+        if request_id:
+            fields.append((790, request_id))
+        self.send("H", fields + [(55, symbol), (54, side)])
+
+    def mass_cancel(self, cl_ord_id, symbol=None):
+        """OrderMassCancelRequest for one instrument, or for all orders if symbol is None."""
+        fields = [(11, cl_ord_id), (530, "1" if symbol else "7")]
+        if symbol:
+            fields.append((55, symbol))
+        self.send("q", fields + [(60, _now())])
+
     def close(self):
         try:
             self.send("5", [])
@@ -146,6 +160,10 @@ class Control:
 
     def order(self, participant, cl_ord_id):
         return self._call("GET", f"/orders/{participant}/{cl_ord_id}")
+
+    def faults(self, participant, **faults):
+        """Fault injection, e.g. faults("PY-ALGO", dropNext=1) or faults("PY-ALGO", ackDelayMs=200)."""
+        return self._call("POST", "/faults", {"by": participant, **faults})
 
     def reset(self):
         return self._call("POST", "/reset", {})

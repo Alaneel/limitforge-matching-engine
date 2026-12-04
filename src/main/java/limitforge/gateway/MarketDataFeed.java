@@ -56,15 +56,19 @@ final class MarketDataFeed {
 
     /** One market data entry. Book levels are keyed by side and price; everything else by type. */
     private record Entry(char type, BigDecimal price, Long size, Integer orders, Integer position, String text,
-                         java.time.LocalTime time) {
+                         java.time.LocalTime time, String session) {
         String key() {
             return type == '0' || type == '1' ? type + price.toPlainString() : String.valueOf(type);
         }
 
-        /** Same content, ignoring the level's position (which shifts when a better level appears). */
+        /**
+         * Same content, ignoring the level's position (which shifts when a better level appears). The
+         * trading session (625) counts, so a phase change alone reaches subscribers.
+         */
         boolean sameAs(Entry other) {
             return other != null && java.util.Objects.equals(price, other.price) && java.util.Objects.equals(size, other.size)
-                && java.util.Objects.equals(orders, other.orders) && java.util.Objects.equals(text, other.text);
+                && java.util.Objects.equals(orders, other.orders) && java.util.Objects.equals(text, other.text)
+                && java.util.Objects.equals(session, other.session);
         }
     }
 
@@ -160,12 +164,12 @@ final class MarketDataFeed {
 
     private void send(Subscription sub, String symbol, Venue venue, List<Event.Trade> trades, boolean always) {
         String session = sessionSubId(venue.phase(symbol));
-        Map<String, Entry> current = entries(sub, symbol, venue);
+        Map<String, Entry> current = entries(sub, symbol, venue, session);
         Map<String, Entry> previous = sub.lastSent().get(symbol);
         List<Entry> tradeEntries = new ArrayList<>();
         if (sub.types().indexOf('2') >= 0) {
             for (Event.Trade trade : trades) {
-                tradeEntries.add(new Entry('2', trade.price(), trade.quantity(), null, null, null, trade.time()));
+                tradeEntries.add(new Entry('2', trade.price(), trade.quantity(), null, null, null, trade.time(), session));
             }
         }
         boolean changed = previous == null || !sameContent(previous, current);
@@ -180,22 +184,22 @@ final class MarketDataFeed {
         gateway.deliver(sub.participant(), sub.sessionId(), message);
     }
 
-    private Map<String, Entry> entries(Subscription sub, String symbol, Venue venue) {
+    private Map<String, Entry> entries(Subscription sub, String symbol, Venue venue, String session) {
         Map<String, Entry> entries = new LinkedHashMap<>();
         String types = sub.types();
-        if (types.indexOf('0') >= 0) levels(entries, venue.depth(symbol, Side.BUY), '0', sub.depth());
-        if (types.indexOf('1') >= 0) levels(entries, venue.depth(symbol, Side.SELL), '1', sub.depth());
+        if (types.indexOf('0') >= 0) levels(entries, venue.depth(symbol, Side.BUY), '0', sub.depth(), session);
+        if (types.indexOf('1') >= 0) levels(entries, venue.depth(symbol, Side.SELL), '1', sub.depth(), session);
         InstrumentStats stats = venue.stats(symbol);
-        if (types.indexOf('4') >= 0) price(entries, '4', stats.openPrice());
-        if (types.indexOf('5') >= 0) price(entries, '5', stats.closePrice());
-        if (types.indexOf('7') >= 0) price(entries, '7', stats.high());
-        if (types.indexOf('8') >= 0) price(entries, '8', stats.low());
-        if (types.indexOf('9') >= 0) price(entries, '9', stats.vwap());
-        if (types.indexOf('B') >= 0 && stats.volume() > 0) put(entries, new Entry('B', null, stats.volume(), null, null, null, null));
+        if (types.indexOf('4') >= 0) price(entries, '4', stats.openPrice(), session);
+        if (types.indexOf('5') >= 0) price(entries, '5', stats.closePrice(), session);
+        if (types.indexOf('7') >= 0) price(entries, '7', stats.high(), session);
+        if (types.indexOf('8') >= 0) price(entries, '8', stats.low(), session);
+        if (types.indexOf('9') >= 0) price(entries, '9', stats.vwap(), session);
+        if (types.indexOf('B') >= 0 && stats.volume() > 0) put(entries, new Entry('B', null, stats.volume(), null, null, null, null, session));
         Event.AuctionIndication indication = venue.lastIndication(symbol);
         if (types.indexOf('A') >= 0 && indication != null && indication.price() != null && venue.phase(symbol).isCall()) {
             put(entries, new Entry('A', indication.price(), indication.surplusQty(), null, null, "paired " + indication.pairedQty()
-                + ", surplus " + (indication.surplusSide() == null ? "none" : indication.surplusSide().name()), null));
+                + ", surplus " + (indication.surplusSide() == null ? "none" : indication.surplusSide().name()), null, session));
         }
         return entries;
     }
@@ -277,16 +281,16 @@ final class MarketDataFeed {
         if (entry.text() != null) group.setString(58, entry.text());
     }
 
-    private static void levels(Map<String, Entry> entries, List<BookLevel> levels, char type, int depth) {
+    private static void levels(Map<String, Entry> entries, List<BookLevel> levels, char type, int depth, String session) {
         int count = depth == 0 ? levels.size() : Math.min(depth, levels.size());
         for (int i = 0; i < count; i++) {
             BookLevel level = levels.get(i);
-            put(entries, new Entry(type, level.price(), level.quantity(), level.orders(), i + 1, null, null));
+            put(entries, new Entry(type, level.price(), level.quantity(), level.orders(), i + 1, null, null, session));
         }
     }
 
-    private static void price(Map<String, Entry> entries, char type, BigDecimal value) {
-        if (value != null) put(entries, new Entry(type, value, null, null, null, null, null));
+    private static void price(Map<String, Entry> entries, char type, BigDecimal value, String session) {
+        if (value != null) put(entries, new Entry(type, value, null, null, null, null, null, session));
     }
 
     private static void put(Map<String, Entry> entries, Entry entry) {

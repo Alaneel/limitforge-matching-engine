@@ -101,12 +101,14 @@ final class HttpApi {
                 JsonNode body = body(exchange);
                 if (!body.hasNonNull("by")) throw new IllegalArgumentException("body must name a participant: {\"by\": …}");
                 String by = body.get("by").asText();
-                if (body.has("ackDelayMs")) live.fix().setAckDelay(by, body.get("ackDelayMs").asLong());
-                if (body.has("dropNext")) live.fix().dropNext(by, body.get("dropNext").asInt());
-                if (body.path("disconnect").asBoolean(false) && !live.fix().disconnect(by)) {
+                boolean disconnect = body.path("disconnect").asBoolean(false);
+                if (disconnect && !live.fix().connected(by)) {
                     json(exchange, 409, error(by + " has no FIX session to disconnect"));
                     return;
                 }
+                if (body.has("ackDelayMs")) live.fix().setAckDelay(by, body.get("ackDelayMs").asLong());
+                if (body.has("dropNext")) live.fix().dropNext(by, body.get("dropNext").asInt());
+                if (disconnect) live.fix().disconnect(by);
                 if (body.has("rejectNext")) {
                     ObjectNode fail = Json.object();
                     fail.putObject("failNext").put("by", body.get("by").asText()).put("count", body.get("rejectNext").asInt())

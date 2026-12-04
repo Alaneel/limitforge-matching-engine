@@ -337,7 +337,8 @@ public final class ScenarioParser {
         if (node.isNumber()) return java.time.Duration.ofMillis(Math.round(node.asDouble() * 1000));
         String text = node.asText().trim();
         try {
-            if (text.contains(":")) return java.time.Duration.ofNanos(LocalTime.parse(text).toNanoOfDay());
+            // Millisecond precision, as written back by ScenarioWriter, so a journal replays on the same grid.
+            if (text.contains(":")) return java.time.Duration.ofMillis(LocalTime.parse(text).toNanoOfDay() / 1_000_000);
             if (text.endsWith("ms")) return java.time.Duration.ofMillis(Long.parseLong(text.substring(0, text.length() - 2)));
             if (text.endsWith("s")) return java.time.Duration.ofMillis(Math.round(Double.parseDouble(text.substring(0, text.length() - 1)) * 1000));
             if (text.endsWith("m")) return java.time.Duration.ofMinutes(Long.parseLong(text.substring(0, text.length() - 1)));

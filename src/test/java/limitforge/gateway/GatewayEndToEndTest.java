@@ -378,6 +378,39 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aPhaseChangeAloneReachesBothKindsOfSubscriber() throws Exception {
+        post("/steps", "{\"buy\": {\"id\": \"P1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"99.00\"}}");
+        FixClient full = connect("PHASE-FULL");
+        FixClient inc = connect("PHASE-INC");
+        full.send(marketDataRequest("F", '1', 1, "0"));
+        Message request = marketDataRequest("I", '1', 1, "0");
+        request.setInt(265, 1);
+        inc.send(request);
+        assertEquals("3", full.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH).getGroup(1, 268).getString(625));
+        inc.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+
+        post("/steps", "{\"halt\": \"DEMO\"}");                   // the bid itself does not change
+        assertEquals("7", full.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH).getGroup(1, 268).getString(625));
+        Group change = inc.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH).getGroup(1, 268);
+        assertEquals('1', change.getChar(279));
+        assertEquals("7", change.getString(625));
+    }
+
+    @Test
+    void malformedStatusAndMassCancelRequestsStillGetAValidAnswer() throws Exception {
+        FixClient client = connect("ODD");
+        client.send(statusRequest("Z1", "99999999999999999999", "huge"));
+        Message unknown = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', unknown.getChar(39));
+        assertEquals("huge", unknown.getString(790));
+
+        client.send(massCancel("MC1", '7', null, '5'));             // sell short: valid FIX, not supported here
+        Message rejected = client.next(MsgType.ORDER_MASS_CANCEL_REPORT); // a strict client parsed it
+        assertEquals('0', rejected.getChar(531));
+        assertEquals('0', rejected.getChar(532));
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");
