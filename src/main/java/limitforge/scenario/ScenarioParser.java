@@ -272,7 +272,7 @@ public final class ScenarioParser {
         switch (action) {
             case "buy", "sell" -> {
                 checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire",
-                    "expireDay", "stop"));
+                    "expireDay", "stop", "minQty"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
                 BigDecimal stop = decimal(node.path("stop"), path + ".stop");
                 String typeText = node.path("type").asText(null);
@@ -295,7 +295,8 @@ public final class ScenarioParser {
                     node.has("display") ? quantity(node.get("display"), path + ".display") : 0,
                     node.hasNonNull("expire") ? time(node.get("expire"), path + ".expire", null) : null,
                     stop,
-                    node.hasNonNull("expireDay") ? day(node.get("expireDay"), path + ".expireDay") : null));
+                    node.hasNonNull("expireDay") ? day(node.get("expireDay"), path + ".expireDay") : null,
+                    node.has("minQty") ? quantity(node.get("minQty"), path + ".minQty") : 0));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));

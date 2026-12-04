@@ -1230,6 +1230,40 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void minQtyOnAnImmediateOrCancelOrderOverFix44And42() throws Exception {
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("MIN-" + version, live.fixPort(), version);
+            clients.add(client);
+            Message order = handled(newOrder("M1", '1', 50, "100.10"));
+            order.setChar(59, '3');
+            order.setString(110, "40");
+            client.send(order);
+            Message ack = client.next(MsgType.EXECUTION_REPORT);       // arrives only if valid for the version
+            assertEquals("40", ack.getString(110), version + ": MinQty echoed");
+            Message cancelled = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('4', cancelled.getChar(150));
+            assertEquals(0, cancelled.getInt(14));
+            assertEquals("MIN_QTY_UNFILLED", cancelled.getString(58));
+
+            Message fraction = handled(newOrder("M2", '1', 50, "100.10"));
+            fraction.setChar(59, '3');
+            fraction.setString(110, "4.5");
+            client.send(fraction);
+            assertEquals("MinQty(110) must be a whole number", client.next(MsgType.EXECUTION_REPORT).getString(58));
+        }
+        FixClient client = connect("MIN-FILL");
+        Message order = newOrder("M3", '1', 50, "100.10");
+        order.setChar(59, '3');
+        order.setString(110, "20");
+        client.send(order);
+        client.next(MsgType.EXECUTION_REPORT);
+        assertEquals(30, client.next(MsgType.EXECUTION_REPORT).getInt(32), "30 is enough");
+        assertEquals("IOC_REMAINDER", client.next(MsgType.EXECUTION_REPORT).getString(58));
+    }
+
+    @Test
     void pendingStatesComeBeforeEachAnswerOverFix44And42() throws Exception {
         for (String version : List.of("FIX.4.4", "FIX.4.2")) {
             String who = "PEND-" + version;

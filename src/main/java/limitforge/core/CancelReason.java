@@ -8,6 +8,8 @@ public enum CancelReason {
     IOC_REMAINDER,
     /** Fill-or-kill order that could not be filled completely on arrival. */
     FOK_UNFILLED,
+    /** Immediate-or-cancel order with a minimum quantity that could not fill that much on arrival. */
+    MIN_QTY_UNFILLED,
     /** Market order remainder with nothing left to trade against. */
     NO_LIQUIDITY,
     /**

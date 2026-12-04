@@ -17,6 +17,7 @@ import java.util.List;
  * @param bustedQty  quantity of the order's busted trades (taken out of cumQty, not reinstated)
  * @param expireDay  the trading day on which a GTD order expires (at expireTime, or at that day's
  *                   close when expireTime is null), or null
+ * @param minQty     an immediate-or-cancel order's minimum quantity, or null
  */
 public record OrderView(
     long orderId,
@@ -40,6 +41,7 @@ public record OrderView(
     BigDecimal stopPrice,
     Boolean triggered,
     long bustedQty,
-    Integer expireDay
+    Integer expireDay,
+    Long minQty
 ) {
 }

@@ -131,6 +131,7 @@ public final class Explainer {
                 case REQUESTED -> "by its owner";
                 case IOC_REMAINDER -> "immediate-or-cancel remainder";
                 case FOK_UNFILLED -> "fill-or-kill could not be filled completely on arrival";
+                case MIN_QTY_UNFILLED -> "immediate-or-cancel could not fill its minimum quantity on arrival";
                 case NO_LIQUIDITY -> "market order ran out of liquidity";
                 case OUTSIDE_PRICE_RANGE -> "its next execution would have been outside the price range"
                     + " (immediate-or-cancel and fill-or-kill orders do not start a volatility interruption)";

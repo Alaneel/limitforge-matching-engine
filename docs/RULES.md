@@ -71,6 +71,13 @@ there are no holidays or weekends.
 - A market order that finds no liquidity in continuous trading is cancelled (`NO_LIQUIDITY`); an
   IOC remainder is cancelled (`IOC_REMAINDER`); a FOK that cannot fill completely is cancelled
   without trading (`FOK_UNFILLED`).
+- An IOC may name a minimum quantity (`minQty:` in scenarios, MinQty 110 over FIX): unless at
+  least that much can trade on arrival within its limit, it is cancelled without trading
+  (`MIN_QTY_UNFILLED`); otherwise it trades as much as it can and the rest is cancelled
+  (`IOC_REMAINDER`). The check counts liquidity the same way as for FOK (icebergs' hidden
+  quantity, self-trade prevention, price ranges). It must be a whole number of lots, no more than
+  the order quantity, and only on IOC orders (FOK is all or nothing already); otherwise the order
+  is rejected (`INVALID_MIN_QTY`).
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price), currency permitted, maximum order quantity,
@@ -335,6 +342,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
 | good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
+| minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |

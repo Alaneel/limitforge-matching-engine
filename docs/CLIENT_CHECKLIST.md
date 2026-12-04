@@ -23,6 +23,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Self-trade prevention | 150=4, Text `SELF_TRADE` | Expect your own crossing order (or the resting one) to be cancelled | Two participants in one STP group crossing ([example](../examples/self-trade-prevention.yaml)) |
 | Good till a later date | ExpireTime (126) or ExpireDate (432) echoed; 150=C on that date | Send the date, not only the time, and a trading date (a weekend or holiday is rejected); expect the order on the next trading day | TimeInForce 6 with ExpireDate tomorrow, then `POST /steps {"nextDay": true}` |
 | Iceberg | Only MaxFloor is visible in market data; fills arrive as the peak refreshes | Don't infer total size from the book | Send MaxFloor (111) |
+| Minimum quantity | IOC with MinQty (110): 150=4, Text `MIN_QTY_UNFILLED`, nothing traded unless that much was there; otherwise fills, then 150=4 `IOC_REMAINDER` | Expect no fill at all rather than a small one; don't resend in a loop | NewOrderSingle 59=3, 110=40 against less than 40 in the book |
 
 ## Cancel and replace
 

@@ -586,6 +586,53 @@ class ScenarioTest {
     }
 
     @Test
+    void anImmediateOrCancelOrderWithAMinimumQuantityTradesOnlyIfThatMuchIsThere() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, lot: 10}]
+            steps:
+              - sell: {id: S1, by: MM, qty: 30, price: "50.00"}
+              - sell: {id: S2, by: MM, qty: 20, price: "50.10"}
+              - buy: {id: TOO_MUCH, by: FUND, qty: 100, price: "50.10", tif: IOC, minQty: 60}
+              - expect:
+                  orders: {TOO_MUCH: {status: CANCELLED, cum: 0, minQty: 60}, S1: NEW, S2: NEW}
+                  events: [{type: OrderCancelled, reason: MIN_QTY_UNFILLED}]
+              # Only up to the limit counts: 30 at 50.00 is not enough for 40.
+              - buy: {id: LIMITED, by: FUND, qty: 100, price: "50.00", tif: IOC, minQty: 40}
+              - expect: {orders: {LIMITED: {status: CANCELLED, cum: 0}}}
+              - buy: {id: ENOUGH, by: FUND, qty: 100, price: "50.10", tif: IOC, minQty: 40}
+              - expect:
+                  orders: {ENOUGH: {status: CANCELLED, cum: 50}, S1: FILLED, S2: FILLED}
+                  events: [{type: OrderCancelled, reason: IOC_REMAINDER}]
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        String explained = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "TOO_MUCH")));
+        assertTrue(explained.contains("could not fill its minimum quantity"), explained);
+        Scenario original = ScenarioParser.parse(yaml, null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("minQty: 60"), written);
+
+        String base = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, lot: 10}]
+            steps:
+            """;
+        for (String[] bad : new String[][] {
+            {"buy: {id: B, by: F, qty: 100, price: \"50.00\", minQty: 50}", "Only immediate-or-cancel orders take a minimum quantity"},
+            {"buy: {id: B, by: F, qty: 100, price: \"50.00\", tif: FOK, minQty: 50}", "Only immediate-or-cancel"},
+            {"buy: {id: B, by: F, qty: 100, price: \"50.00\", tif: IOC, minQty: 110}", "must not exceed the order quantity"},
+            {"buy: {id: B, by: F, qty: 100, price: \"50.00\", tif: IOC, minQty: 15}", "multiple of the lot size 10"}}) {
+            ScenarioRunner.Result rejected = ScenarioRunner.run(ScenarioParser.parse(base + "  - " + bad[0]
+                + "\n  - expect: {events: [{type: OrderRejected, code: INVALID_MIN_QTY}]}\n", null));
+            assertTrue(rejected.passed(), bad[0] + ": " + rejected.failures() + " " + rejected.error());
+            String text = rejected.venue().events().stream().filter(e -> e instanceof Event.OrderRejected)
+                .map(e -> ((Event.OrderRejected) e).text()).findFirst().orElse("");
+            assertTrue(text.contains(bad[1]), bad[0] + ": " + text);
+        }
+    }
+
+    @Test
     void anEarlyCloseDayRunsTheClosingCallAndAuctionEarlier() {
         String yaml = """
             venue: {start: "09:00:00", closingCall: "16:00:00", close: "16:05:00", date: "2027-12-23", earlyCloses: {"2027-12-24": "13:00"}}
