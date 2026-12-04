@@ -1347,6 +1347,10 @@ public class GatewayEndToEndTest {
             client.send(limit);
             assertEquals("ExecInst(18) M (mid-price peg) needs OrdType(40) P (pegged)",
                 client.next(MsgType.EXECUTION_REPORT).getString(58));
+            Message offset = midpointPeg("M4", '1', 10);
+            offset.setString(211, "0.01");
+            client.send(offset);
+            assertTrue(client.next(MsgType.EXECUTION_REPORT).getString(58).startsWith("Peg instruction field 211 is not supported"));
         }
         FixClient fix44 = pegs.get(0);
         FixClient fix42 = pegs.get(1);

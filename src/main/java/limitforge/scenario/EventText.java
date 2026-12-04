@@ -21,7 +21,8 @@ public final class EventText {
         }
         if (event instanceof Event.OrderAccepted e) {
             return e.participant() + " " + e.clOrdId() + " accepted: " + side(e.side()) + " " + e.quantity() + " " + e.symbol()
-                + " @ " + price(e.price()) + (e.stopPrice() == null ? "" : " stop " + e.stopPrice().toPlainString())
+                + " @ " + (e.orderType() == limitforge.core.OrderType.MIDPOINT_PEG ? pegged(e.price()) : price(e.price()))
+                + (e.stopPrice() == null ? "" : " stop " + e.stopPrice().toPlainString())
                 + " " + e.timeInForce();
         }
         if (event instanceof Event.OrderTriggered e) {
@@ -39,8 +40,10 @@ public final class EventText {
             return e.participant() + " " + e.origClOrdId() + " cancelled " + e.cancelledQty() + " (" + e.reason() + ")";
         }
         if (event instanceof Event.OrderReplaced e) {
-            return e.participant() + " " + e.origClOrdId() + " → " + e.clOrdId() + " amended to " + e.quantity() + " @ "
-                + price(e.price()) + (e.stopPrice() == null ? "" : " stop " + e.stopPrice().toPlainString())
+            // No price and no stop price: a midpoint peg off the book (market orders cannot be amended).
+            return e.participant() + " " + e.origClOrdId() + " → " + e.clOrdId() + " amended to " + e.quantity()
+                + (e.price() == null && e.stopPrice() == null ? " (off the book: no midpoint)" : " @ " + price(e.price()))
+                + (e.stopPrice() == null ? "" : " stop " + e.stopPrice().toPlainString())
                 + (e.priorityKept() ? " (keeps priority)" : " (loses priority)");
         }
         if (event instanceof Event.PeakRefreshed e) {
@@ -112,6 +115,11 @@ public final class EventText {
 
     static String price(BigDecimal price) {
         return price == null ? "MKT" : price.toPlainString();
+    }
+
+    /** A midpoint peg's price as entered: "MID", or "MID limit 99.50". */
+    static String pegged(BigDecimal limit) {
+        return limit == null ? "MID" : "MID limit " + limit.toPlainString();
     }
 
     private static String side(Object side) {
