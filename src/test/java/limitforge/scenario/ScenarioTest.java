@@ -276,6 +276,36 @@ class ScenarioTest {
     }
 
     @Test
+    void goodTillDateOrdersExpireTheSameHoweverTheClockMovesAndSurviveTheJournal() {
+        Scenario original = ScenarioParser.parse(java.nio.file.Path.of("examples/good-till-date.yaml"));
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("expire: \"10:00:30\""), written);
+        assertEquals(ScenarioRunner.run(original).venue().events(),
+            ScenarioRunner.run(ScenarioParser.parse(written, null)).venue().events());
+
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - buy: {id: G1, by: A, qty: 10, price: "49.90", tif: GTD, expire: "10:00:01.500"}
+              - buy: {id: G2, by: A, qty: 10, price: "49.80", tif: GTD, expire: "10:00:01.500"}
+              - buy: {id: G3, by: A, qty: 10, price: "49.70", tif: GTD, expire: "12:00:00"}
+            %s
+            """;
+        String jump = "  - at: \"13:00:00\"";
+        StringBuilder small = new StringBuilder();
+        for (int minute = 1; minute <= 180; minute++) {
+            small.append("  - at: \"").append(java.time.LocalTime.of(10, 0).plusMinutes(minute)).append(":00\"\n");
+        }
+        List<Event> oneJump = ScenarioRunner.run(ScenarioParser.parse(yaml.formatted(jump), null)).venue().events();
+        List<Event> manySteps = ScenarioRunner.run(ScenarioParser.parse(yaml.formatted(small), null)).venue().events();
+        assertEquals(oneJump, manySteps);
+        List<String> expired = oneJump.stream().filter(e -> e instanceof Event.OrderCancelled)
+            .map(e -> ((Event.OrderCancelled) e).clOrdId() + "@" + e.time()).toList();
+        assertEquals(List.of("G1@10:00:01.500", "G2@10:00:01.500", "G3@12:00"), expired, "to the millisecond, in order id order");
+    }
+
+    @Test
     void twoFlowsCannotShareAParticipant() {
         String yaml = """
             venue: {start: "09:31:00"}

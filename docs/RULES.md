@@ -22,8 +22,13 @@ are no volatility interruptions or extended auctions.
 
 ## Orders
 
-- Types: limit, market. Time in force: DAY, GTC, IOC, FOK (continuous trading only), at-the-open
-  (opening call only), at-the-close.
+- Types: limit, market. Time in force: DAY, GTC, GTD, IOC, FOK (continuous trading only),
+  at-the-open (opening call only), at-the-close.
+- A GTD order expires at its expire time on the virtual clock (`EXPIRED`). At that instant it is
+  no longer valid, so it expires before a phase change, auction or flow tick due at the same
+  time; orders expiring together go in order of entry. One that expires after the close survives
+  the close, like GTC. The expire time must be later than the current time and only GTD orders
+  take one (`INVALID_EXPIRE_TIME`).
 - A market order that finds no liquidity in continuous trading is cancelled (`NO_LIQUIDITY`); an
   IOC remainder is cancelled (`IOC_REMAINDER`); a FOK that cannot fill completely is cancelled
   without trading (`FOK_UNFILLED`).
@@ -146,6 +151,7 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
+| good till date (TimeInForce 6, ExpireTime 126) | ExecutionReport | ExpireTime echoed (its time of day counts: one session day); expiry is ExecType C; it cannot be changed by a replace |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
 | mass cancel request (q) | ExecutionReport per order, then OrderMassCancelReport (r) | MassCancelResponse, TotalAffectedOrders; MassCancelRejectReason if refused |

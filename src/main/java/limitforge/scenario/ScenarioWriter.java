@@ -98,6 +98,7 @@ public final class ScenarioWriter {
             body.put("tif", order.timeInForce().name());
             if (order.stpMode() != null) body.put("stp", order.stpMode().name());
             if (order.displayQty() != 0) body.put("display", order.displayQty());
+            if (order.expireTime() != null) body.put("expire", Json.time(order.expireTime()));
         } else if (command instanceof Command.Cancel cancel) {
             ObjectNode body = node.putObject("cancel");
             body.put("id", cancel.clOrdId());

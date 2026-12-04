@@ -8,6 +8,7 @@ import java.math.BigDecimal;
  * @param price    required for limit orders, must be null for market orders
  * @param stpMode  overrides the participant's / venue's self-trade prevention mode; may be null
  * @param displayQty iceberg peak size (FIX MaxFloor), or 0 for a fully visible order
+ * @param expireTime when a {@code GTD} order expires (virtual time of day); null otherwise
  */
 public record NewOrder(
     String participant,
@@ -19,7 +20,8 @@ public record NewOrder(
     long quantity,
     BigDecimal price,
     StpMode stpMode,
-    long displayQty
+    long displayQty,
+    java.time.LocalTime expireTime
 ) {
     public NewOrder {
         orderType = orderType == null ? (price == null ? OrderType.MARKET : OrderType.LIMIT) : orderType;
@@ -29,6 +31,11 @@ public record NewOrder(
     public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
                     TimeInForce timeInForce, long quantity, BigDecimal price, StpMode stpMode) {
         this(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, 0);
+    }
+
+    public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
+                    TimeInForce timeInForce, long quantity, BigDecimal price, StpMode stpMode, long displayQty) {
+        this(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, null);
     }
 
     public static NewOrder limit(String participant, String clOrdId, String symbol, Side side, long quantity, String price) {
@@ -41,15 +48,20 @@ public record NewOrder(
     }
 
     public NewOrder withTimeInForce(TimeInForce tif) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime);
     }
 
     public NewOrder withStpMode(StpMode mode) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime);
     }
 
     /** An iceberg: only {@code peak} is displayed at a time. */
     public NewOrder withDisplayQty(long peak) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime);
+    }
+
+    /** Good till date: expires at {@code time} on the virtual clock. */
+    public NewOrder goodTill(java.time.LocalTime time) {
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, TimeInForce.GTD, quantity, price, stpMode, displayQty, time);
     }
 }

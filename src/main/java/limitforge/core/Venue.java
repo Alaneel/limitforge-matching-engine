@@ -32,6 +32,9 @@ public final class Venue {
     private final List<Event> events = new ArrayList<>();
     private final List<Consumer<Event>> listeners = new ArrayList<>();
     private final List<FlowState> flows = new ArrayList<>();
+    /** Working GTD orders by expire time, then order id (entries of finished orders are skipped lazily). */
+    private final java.util.TreeSet<Order> expiries = new java.util.TreeSet<>(
+        java.util.Comparator.comparing((Order o) -> o.expireAt).thenComparingLong(o -> o.orderId));
     /**
      * Largest accepted order quantity. Book and auction totals are sums of quantities in a long;
      * this cap keeps millions of maximum-size orders far from overflow.
@@ -103,7 +106,17 @@ public final class Venue {
                 if (candidate.next != null && (flow == null || candidate.next.isBefore(flow.next))) flow = candidate;
             }
             boolean flowDue = flow != null && !flow.next.isAfter(time);
-            if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))) {
+            while (!expiries.isEmpty() && !expiries.first().isWorking()) expiries.pollFirst();
+            Order expiring = expiries.isEmpty() ? null : expiries.first();
+            boolean expiryDue = expiring != null && !expiring.expireAt.isAfter(time);
+            if (expiryDue && (!scheduleDue || !expiring.expireAt.isAfter(scheduled))
+                && (!flowDue || !expiring.expireAt.isAfter(flow.next))) {
+                // An order is no longer valid at its expire time, so it expires before anything else at that instant.
+                expiries.pollFirst();
+                now = expiring.expireAt;
+                terminate(expiring, CancelReason.EXPIRED, null);
+                publishMarketData(states.get(expiring.symbol));
+            } else if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))) {
                 // A phase change at the same instant as a flow tick happens first.
                 now = scheduled;
                 if (schedulePhase == Phase.OPENING_CALL) {
@@ -192,6 +205,17 @@ public final class Venue {
                     ? "Immediate-or-cancel and fill-or-kill orders cannot be icebergs" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
         }
+        if (request.timeInForce() == TimeInForce.GTD) {
+            if (request.expireTime() == null) {
+                return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Good-till-date orders need an expire time");
+            }
+            if (!request.expireTime().isAfter(now)) {
+                return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Expire time " + request.expireTime()
+                    + " is not after the current time " + now);
+            }
+        } else if (request.expireTime() != null) {
+            return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Only good-till-date orders take an expire time");
+        }
         String tifProblem = tifProblem(state, request);
         if (tifProblem != null) {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
@@ -209,9 +233,10 @@ public final class Venue {
             : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
             request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
-            now, nextPriority++, request.displayQty());
+            now, nextPriority++, request.displayQty(), request.expireTime());
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
+        if (order.expireAt != null) expiries.add(order);
         if (order.side == Side.SELL && participant.positionCheck()) reserve(order, order.leavesQty);
         emit(new Event.OrderAccepted(seq(), now, order.orderId, who, order.clOrdId, order.symbol, order.side,
             order.type, order.tif, order.price, order.quantity));
@@ -570,8 +595,8 @@ public final class Venue {
                 if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
                 if (order.isMarket() || order.tif == TimeInForce.AT_THE_CLOSE) {
                     terminate(order, CancelReason.AUCTION_REMAINDER, null);
-                } else if (order.tif != TimeInForce.GTC) {
-                    terminate(order, CancelReason.EXPIRED, null);
+                } else if (order.tif != TimeInForce.GTC && order.tif != TimeInForce.GTD) {
+                    terminate(order, CancelReason.EXPIRED, null); // GTD orders expire at their own time, even after the close
                 }
             }
             changePhase(state, Phase.CLOSED);

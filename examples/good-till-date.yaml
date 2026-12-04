@@ -1,0 +1,44 @@
+name: Good-till-date orders
+description: >
+  A GTD order expires at its expire time on the virtual clock, to the second. At that instant it
+  is no longer valid, so it expires before an auction due at the same time. One that expires after
+  the close survives the close, as a GTC order would.
+venue: {start: "10:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01"}
+steps:
+  - buy: {id: Q1, by: ALGO, qty: 100, price: "49.90", tif: GTD, expire: "10:00:30"}
+  - buy: {id: Q2, by: ALGO, qty: 100, price: "49.80", tif: GTD, expire: "17:00:00"}
+  - at: "10:00:29"
+  - expect:
+      orders: {Q1: NEW}
+      book: {bids: [["49.90", 100], ["49.80", 100]]}
+  - at: "10:00:30"
+  - expect:
+      events:
+        - {type: OrderCancelled, clOrdId: Q1, reason: EXPIRED}
+      orders: {Q1: EXPIRED}
+      book: {bids: [["49.80", 100]]}
+
+  - buy: {id: BAD1, by: ALGO, qty: 100, price: "49.80", tif: GTD}
+  - buy: {id: BAD2, by: ALGO, qty: 100, price: "49.80", tif: GTD, expire: "09:00:00"}
+  - buy: {id: BAD3, by: ALGO, qty: 100, price: "49.80", expire: "11:00:00"}
+  - expect:
+      rejects:
+        - {clOrdId: BAD1, code: INVALID_EXPIRE_TIME}
+        - {clOrdId: BAD2, code: INVALID_EXPIRE_TIME}
+        - {clOrdId: BAD3, code: INVALID_EXPIRE_TIME}
+
+  # Q3 would cross S3 in the closing auction, but it expires at 16:05:00, just before the auction.
+  - buy: {id: Q3, by: ALGO, qty: 50, price: "49.85", tif: GTD, expire: "16:05:00"}
+  - {at: "16:01:00", sell: {id: S3, by: MM, qty: 50, price: "49.85"}}
+  - expect:
+      indication: {price: "49.85", paired: 50}
+  - at: "16:05:00"
+  - expect:
+      auction: {auction: CLOSING, volume: 0}
+      orders: {Q3: EXPIRED, S3: EXPIRED, Q2: NEW}   # S3 is a day order; Q2 lives until 17:00
+      phase: CLOSED
+  - at: "17:00:00"
+  - expect:
+      orders: {Q2: EXPIRED}
