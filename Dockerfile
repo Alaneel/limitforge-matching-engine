@@ -6,7 +6,8 @@ ARG VERSION=
 RUN if [ -n "$VERSION" ]; then \
       mvn --batch-mode --no-transfer-progress versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false; \
     fi
-RUN mvn --batch-mode --no-transfer-progress dependency:go-offline
+# Full plugin coordinates: no prefix lookup in Central's metadata (a CI run once failed on that step).
+RUN mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.6.1:go-offline
 COPY src ./src
 RUN mvn --batch-mode --no-transfer-progress package -DskipTests
 
