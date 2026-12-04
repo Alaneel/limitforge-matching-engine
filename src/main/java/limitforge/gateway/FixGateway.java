@@ -63,6 +63,7 @@ final class FixGateway implements Application {
     });
     private final AtomicLong execIds = new AtomicLong();
     private final LocalDate sessionDate = LocalDate.now(ZoneOffset.UTC);
+    private final MarketDataFeed marketData = new MarketDataFeed(this, sessionDate);
     private SocketAcceptor acceptor;
     private int port;
 
@@ -132,7 +133,13 @@ final class FixGateway implements Application {
     @Override
     public void onLogout(SessionID sessionId) {
         String participant = sessionId.getTargetCompID();
-        if (sessions.remove(participant, sessionId)) live.disconnected(participant);
+        if (sessions.remove(participant, sessionId)) {
+            try {
+                live.disconnected(participant);
+            } catch (IllegalStateException e) {
+                log.debug("venue already stopped; ignoring logout of {}", participant);
+            }
+        }
         log.info("FIX logout {}", participant);
     }
 
@@ -165,6 +172,14 @@ final class FixGateway implements Application {
             case MsgType.ORDER_CANCEL_REQUEST -> live.applyFromFix(new Command.Cancel(participant,
                 message.getString(41), message.getString(11)));
             case MsgType.ORDER_CANCEL_REPLACE_REQUEST -> replace(message, participant, sessionId);
+            case MsgType.MARKET_DATA_REQUEST -> live.query(venue -> {
+                try {
+                    marketData.request(message, participant, sessionId, venue);
+                } catch (FieldNotFound e) {
+                    throw new IllegalArgumentException("MarketDataRequest is missing tag " + e.field, e);
+                }
+                return null;
+            });
             default -> throw new UnsupportedMessageType();
         }
     }
@@ -256,6 +271,7 @@ final class FixGateway implements Application {
     // ------------------------------------------------------------------ events → FIX (event-loop thread)
 
     void onEvent(Event event, Venue venue) {
+        marketData.onEvent(event);
         Message message = toFix(event, venue);
         if (message == null) return;
         String participant = participantOf(event);
@@ -264,12 +280,28 @@ final class FixGateway implements Application {
         deliver(participant, sessionId, message);
     }
 
+    /** Event-loop thread: publishes market data for whatever the last command changed. */
+    void flushMarketData(Venue venue) {
+        marketData.flush(venue);
+    }
+
+    /** Event-loop thread. */
+    void marketDataDisconnected(String participant) {
+        marketData.disconnected(participant);
+    }
+
+    /** Event-loop thread: the venue was reset; subscribers get a fresh snapshot. */
+    void marketDataReset(Venue venue) {
+        marketData.reset();
+        marketData.flush(venue);
+    }
+
     /**
      * Sends after the participant's configured delay, never ahead of a message queued earlier for
      * the same participant: lowering the delay must not reorder the stream. Messages wait in a FIFO
      * per participant and are only ever sent from its head.
      */
-    private void deliver(String participant, SessionID sessionId, Message message) {
+    void deliver(String participant, SessionID sessionId, Message message) {
         long delay = TimeUnit.MILLISECONDS.toNanos(ackDelays.getOrDefault(participant, 0L));
         synchronized (pending) {
             java.util.ArrayDeque<Pending> queue = pending.computeIfAbsent(participant, p -> new java.util.ArrayDeque<>());

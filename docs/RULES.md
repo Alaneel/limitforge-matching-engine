@@ -113,6 +113,20 @@ defines no auction value for it.
 An OrderCancelReplaceRequest may change quantity and price only. A changed OrdType or
 TimeInForce, or a fractional OrderQty, is refused with an OrderCancelReject rather than ignored.
 
+### Market data
+
+MarketDataRequest (V) with SubscriptionRequestType 0 (snapshot) or 1 (snapshot + updates), any
+MarketDepth (0 = full book), and MDEntryTypes from 0 bid, 1 offer, 2 trade, 4 opening price,
+5 closing price, 7 high, 8 low, 9 VWAP, A imbalance, B volume. Updates are full refreshes (W):
+one per command that changed the instrument, and only if what the subscriber asked for changed.
+Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
+snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)
+and, in Text (58), the paired quantity and surplus side. Every entry carries TradingSessionSubID
+(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted. Incremental refresh
+(MDUpdateType 1) and other entry types are refused with MarketDataRequestReject (Y) and the
+matching MDReqRejReason. Market data goes through the same per-participant queue as execution
+reports, so fault-injected delays apply to it too.
+
 Fault injection: `POST /faults {by, ackDelayMs}` delays every message to that participant.
 Changing the delay never reorders messages already queued.
 

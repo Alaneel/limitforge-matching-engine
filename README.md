@@ -56,6 +56,7 @@ LimitForge is built for the test, not the exchange:
 | | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
 | --- | --- | --- | --- |
 | Your system connects over FIX 4.4 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
+| Market data over FIX: depth, trades, auction imbalance | ✅ | rarely | ✅ |
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
@@ -75,7 +76,8 @@ not replay real market microstructure.
 
 ## Quick start
 
-Requires Java 17 and Maven.
+Requires Java 17 and Maven. (Pushing a version tag publishes a ready-built jar to GitHub Releases
+and an image to `ghcr.io/alaneel/limitforge`; until the first release, build from source.)
 
 ```bash
 mvn -q package -DskipTests
@@ -108,6 +110,8 @@ or with Docker: `docker compose up`.
 - **FIX 4.4** on port 9876. TargetCompID `LIMITFORGE`; your SenderCompID is your participant id.
   NewOrderSingle (D), OrderCancelRequest (F) and OrderCancelReplaceRequest (G) in; ExecutionReport (8)
   and OrderCancelReject (9) out. Both sides of a trade carry the same SecondaryExecID (527).
+  MarketDataRequest (V) subscribes to full-refresh snapshots (W): book depth with order counts,
+  trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance during auctions.
 - **HTTP control API** on port 8080. `POST /steps` takes the same steps as a scenario file — your
   test can place the other side of the book, move the clock, halt the symbol, and `expect` the
   outcome. `GET /` lists every route.
@@ -139,6 +143,21 @@ The clock is manual by default: it moves only when the test says so, which makes
 as reproducible as scenario files. `--clock realtime --speed 60` runs it at one virtual minute per
 second instead. When a FIX session logs out, its working orders are cancelled
 (cancel-on-disconnect).
+
+## From a Java test
+
+No Docker, no HTTP: start a venue inside JUnit, point your FIX engine at it, and assert in the same
+syntax as scenario files. A failed `expect` throws `AssertionError` with the order's story.
+
+```java
+try (TestVenue venue = TestVenue.start(Path.of("src/test/resources/venue.yaml"))) {
+    oms.connect("localhost", venue.fixPort());          // TargetCompID LIMITFORGE
+    venue.advanceTo("09:31:00");
+    venue.step("sell: {id: S1, by: MM, symbol: XYZ, qty: 100, price: '50.10'}");
+    oms.buy("XYZ", 100, "50.10");                       // ClOrdID ORD-1
+    venue.expect("orders: {MY-OMS/ORD-1: FILLED}");
+}
+```
 
 ## Scenario files
 
