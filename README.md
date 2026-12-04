@@ -159,6 +159,10 @@ curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by"
 ```
 
 ```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "gapNext": 3}'       # skip 3 sequence numbers: your engine must ask for a resend
+```
+
+```bash
 curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "disconnect": true}'  # drop the connection
 ```
 

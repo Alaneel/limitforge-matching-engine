@@ -1093,6 +1093,28 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aSequenceGapIsFilledAndTheReportArrivesAgainAsAPossibleDuplicate() throws Exception {
+        FixClient client = connect("GAPPY");
+        post("/faults", "{\"by\": \"GAPPY\", \"gapNext\": 3}");
+        client.send(newOrder("G1", '1', 10, "99.00"));
+        List<Message> reports = new ArrayList<>();
+        reports.add(client.next(MsgType.EXECUTION_REPORT));
+        Message more;
+        while ((more = client.inbox.poll(1, TimeUnit.SECONDS)) != null) reports.add(more);
+        assertTrue(client.admin.contains("out 2"), "the client asked for a resend: " + client.admin);
+        assertTrue(client.admin.contains("in 4 gap fill"), "the venue filled the gap: " + client.admin);
+        java.util.Set<String> execIds = new java.util.HashSet<>();
+        for (Message report : reports) execIds.add(report.getString(17));
+        assertEquals(1, execIds.size(), "one report, possibly delivered twice: " + reports);
+        if (reports.size() > 1) assertTrue(reports.get(1).getHeader().getBoolean(43), "the resend has PossDupFlag");
+
+        // The session carries on normally; the fault was used up.
+        client.send(newOrder("G2", '1', 10, "98.00"));
+        assertEquals("G2", client.next(MsgType.EXECUTION_REPORT).getString(11));
+        assertNull(client.inbox.poll(500, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
     void aMassStatusRequestReportsEveryWorkingOrder() throws Exception {
         FixClient client = connect("RECON");
         client.send(newOrder("A", '1', 10, "99.00"));
@@ -1501,6 +1523,8 @@ public class GatewayEndToEndTest {
     /** A minimal FIX 4.4 initiator that queues every application message it receives. */
     public static final class FixClient implements Application {
         final BlockingQueue<Message> inbox = new LinkedBlockingQueue<>();
+        /** Session-level messages seen, as "in 4" / "out 2" (direction and MsgType). */
+        final List<String> admin = java.util.Collections.synchronizedList(new ArrayList<>());
         private final CountDownLatch loggedOn = new CountDownLatch(1);
         /** One permit per logon after the first, and per logout. */
         public final java.util.concurrent.Semaphore logons = new java.util.concurrent.Semaphore(0);
@@ -1566,10 +1590,21 @@ public class GatewayEndToEndTest {
 
         @Override
         public void toAdmin(Message message, SessionID sessionId) {
+            admin.add("out " + type(message));
         }
 
         @Override
         public void fromAdmin(Message message, SessionID sessionId) {
+            admin.add("in " + type(message));
+        }
+
+        private static String type(Message message) {
+            try {
+                String type = message.getHeader().getString(MsgType.FIELD);
+                return message.isSetField(123) && message.getBoolean(123) ? type + " gap fill" : type;
+            } catch (FieldNotFound e) {
+                return "?";
+            }
         }
 
         @Override

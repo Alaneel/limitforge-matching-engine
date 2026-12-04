@@ -414,6 +414,7 @@ Fault injection over `POST /faults {by, …}`:
 | `ackDelayMs` | delays every message to the participant; changing the delay never reorders messages already queued |
 | `rejectNext` | the next orders are rejected with code `INJECTED` (journaled as `failNext`) |
 | `dropNext` | the next order-entry responses (any ExecutionReport except a status answer, including unsolicited ones such as fills and trade cancels; OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
+| `gapNext` | the next order-entry response goes out with a MsgSeqNum that many higher than expected, as if messages were lost. The client's FIX engine must send a ResendRequest; the venue answers with a SequenceReset-GapFill (123=Y) for the numbers never sent, then the session carries on. An engine that asks for more than the gap also gets the stored report again with PossDupFlag (43)=Y |
 | `duplicateNext` | the next order-entry responses are each sent twice: the copy follows the original with the same body (same ExecID) and PossResend (97)=Y, as after a gateway failover. A client must recognise it by ExecID and not count a fill twice |
 | `disconnect: true` | closes the participant's FIX connection without a Logout, as a network failure would; cancel-on-disconnect applies, and the client may log on again |
 

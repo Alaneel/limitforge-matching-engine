@@ -57,6 +57,8 @@ final class FixGateway implements Application {
     private final Map<String, Long> ackDelays = new ConcurrentHashMap<>();
     private final Map<String, Integer> drops = new ConcurrentHashMap<>();
     private final Map<String, Integer> duplicates = new ConcurrentHashMap<>();
+    /** participant → how many sequence numbers to skip before its next order-entry response */
+    private final Map<String, Integer> gaps = new ConcurrentHashMap<>();
     private final Map<String, java.util.ArrayDeque<Pending>> pending = new java.util.HashMap<>();
     private final ScheduledExecutorService outbound = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "limitforge-fix-out");
@@ -154,6 +156,18 @@ final class FixGateway implements Application {
     void duplicateNext(String participant, int count) {
         if (count <= 0) duplicates.remove(participant);
         else duplicates.put(participant, count);
+    }
+
+    /**
+     * Fault injection: the participant's next order-entry response goes out with a MsgSeqNum
+     * {@code skip} higher than the one expected, as after messages lost on the way. The client's
+     * FIX engine must detect the gap and send a ResendRequest; the venue's engine answers with a
+     * SequenceReset-GapFill for the numbers never sent. A client that asks for more than the gap
+     * also gets the stored report again with PossDupFlag (43)=Y and must count it once.
+     */
+    void gapNext(String participant, int skip) {
+        if (skip <= 0) gaps.remove(participant);
+        else gaps.put(participant, skip);
     }
 
     boolean connected(String participant) {
@@ -672,18 +686,24 @@ final class FixGateway implements Application {
             copy.getHeader().setBoolean(97, true); // PossResend
             log.info("fault injection: duplicated {} to {}", message, participant);
         }
-        enqueue(participant, sessionId, message, copy);
+        int gap = orderEntryResponse(message) ? java.util.Objects.requireNonNullElse(gaps.remove(participant), 0) : 0;
+        if (gap > 0) log.info("fault injection: skipping {} sequence numbers before {} to {}", gap, message, participant);
+        enqueue(participant, sessionId, message, copy, gap);
     }
 
     /** Queues a message (and its injected duplicate, if any) behind the participant's earlier messages. */
     private void enqueue(String participant, SessionID sessionId, Message message, Message copy) {
+        enqueue(participant, sessionId, message, copy, 0);
+    }
+
+    private void enqueue(String participant, SessionID sessionId, Message message, Message copy, int gap) {
         long delay = TimeUnit.MILLISECONDS.toNanos(ackDelays.getOrDefault(participant, 0L));
         synchronized (pending) {
             java.util.ArrayDeque<Pending> queue = pending.computeIfAbsent(participant, p -> new java.util.ArrayDeque<>());
             long due = System.nanoTime() + delay;
             if (!queue.isEmpty() && queue.peekLast().due() > due) due = queue.peekLast().due();
-            queue.addLast(new Pending(due, sessionId, message));
-            if (copy != null) queue.addLast(new Pending(due, sessionId, copy));
+            queue.addLast(new Pending(due, sessionId, message, gap));
+            if (copy != null) queue.addLast(new Pending(due, sessionId, copy, 0));
             outbound.schedule(() -> drain(participant), due - System.nanoTime(), TimeUnit.NANOSECONDS);
         }
     }
@@ -696,10 +716,25 @@ final class FixGateway implements Application {
                 ready.add(queue.pollFirst());
             }
         }
-        for (Pending item : ready) send(item.message(), item.sessionId());
+        for (Pending item : ready) {
+            if (item.gap() > 0) skipSequenceNumbers(item.sessionId(), item.gap());
+            send(item.message(), item.sessionId());
+        }
     }
 
-    private record Pending(long due, SessionID sessionId, Message message) {
+    private record Pending(long due, SessionID sessionId, Message message, int gap) {
+    }
+
+    private static void skipSequenceNumbers(SessionID sessionId, int skip) {
+        Session session = Session.lookupSession(sessionId);
+        if (session == null) return;
+        try {
+            synchronized (session) {
+                session.setNextSenderMsgSeqNum(session.getStore().getNextSenderMsgSeqNum() + skip);
+            }
+        } catch (java.io.IOException e) {
+            log.warn("cannot skip sequence numbers on {}: {}", sessionId, e.getMessage());
+        }
     }
 
     private void send(Message message, SessionID sessionId) {
