@@ -59,15 +59,15 @@ From T7 Xetra §5.2.1. A stop (market) or stop limit order carries a stop price.
   queue positions. It is acknowledged as `NEW`.
 - It triggers when a trade, in continuous trading or an auction, is at or above the stop price
   for a buy, at or below for a sell. Only trades after it was entered (or its stop price last
-  amended) count; a stop price already passed waits for the next trade beyond it. After the close
-  nothing triggers.
+  amended) count; a stop price already passed waits for the next trade beyond it. Nothing
+  triggers at or after the close, so the closing auction's trades trigger no stops.
 - Triggered, it enters as an incoming market (stop) or limit (stop limit) order with a new time
   priority, under every rule an incoming order meets: self-trade prevention, price ranges and
   volatility interruptions, market orders with no liquidity cancelled (`NO_LIQUIDITY`). In a call
   phase it joins the book for the auction.
 - Stops triggered by the same trades enter in the order they were entered. Trades they make can
   trigger further stops, which enter next (a cascade), all within the command that started it.
-  Each trigger is an `OrderTriggered` event with the trade price that reached it.
+  Each trigger is an `OrderTriggered` event with the price of the first trade that reached it.
 - Only DAY, GTC and GTD: "execution conditions and trading restrictions are not supported for
   stop orders" (§5.2.1), so IOC, FOK, at-the-open and at-the-close are rejected
   `INVALID_TIME_IN_FORCE`. A missing or off-tick stop price, or a stop price on another order
@@ -278,6 +278,7 @@ mass cancel in 4.2):
 | ExecType I (order status) | ExecTransType 3 status, ExecType = the order's OrdStatus |
 | TimeInForce 7 at the close | OrdType 5 market on close or B limit on close (accepted inbound on either version) |
 | OrdRejReason / CxlRejReason codes 4.2 lacks | 0 / 2 broker option; the reason is still in Text |
+| ExecRestatementReason 8 on a triggered stop | dropped (4.2 defines 0–5); the restatement and its Text stay |
 | SecondaryExecID, LastLiquidityInd, OrdStatusReqID, TradingSessionSubID | omitted (not in 4.2) |
 
 Fields are dropped by checking QuickFIX/J's FIX42 dictionary, and a test client validating

@@ -74,7 +74,7 @@ public sealed interface Event {
     record OrderReplaced(
         long seq, LocalTime time, long orderId, String participant, String clOrdId, String origClOrdId,
         String symbol, Side side, BigDecimal price, long quantity, long cumQty, long leavesQty,
-        boolean priorityKept, OrderStatus status
+        boolean priorityKept, OrderStatus status, BigDecimal stopPrice
     ) implements Event {
     }
 

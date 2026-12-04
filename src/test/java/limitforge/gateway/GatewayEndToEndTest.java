@@ -458,6 +458,23 @@ public class GatewayEndToEndTest {
         assertEquals('F', fill.getChar(150));
         assertEquals("100.20", fill.getString(31));
         assertEquals('3', fill.getChar(40));
+
+        // A FIX 4.2 session gets the same restatement, without the ExecRestatementReason 4.2 lacks.
+        FixClient old = new FixClient("OLD-STOP", live.fixPort(), "FIX.4.2");
+        clients.add(old);
+        Message oldStop = newOrder("OS1", '1', 10, "100.00");
+        oldStop.setChar(21, '1');                                       // HandlInst: required in 4.2
+        oldStop.setChar(40, '3');
+        oldStop.removeField(44);
+        oldStop.setString(99, "100.30");
+        old.send(oldStop);
+        assertEquals('0', old.next(MsgType.EXECUTION_REPORT).getChar(150));
+        post("/steps", "[{\"sell\": {\"id\": \"A3\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 20, \"price\": \"100.30\"}},"
+            + "{\"buy\": {\"id\": \"B2\", \"by\": \"FUND\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.30\"}}]");
+        Message oldRestated = old.next(MsgType.EXECUTION_REPORT);   // arrives only if valid FIX 4.2
+        assertEquals('D', oldRestated.getChar(150));
+        assertFalse(oldRestated.isSetField(378));
+        assertEquals('2', old.next(MsgType.EXECUTION_REPORT).getChar(150), "then the fill (ExecType 2 in 4.2)");
     }
 
     @Test
