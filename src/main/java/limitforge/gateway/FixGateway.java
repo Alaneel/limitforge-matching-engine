@@ -653,6 +653,18 @@ final class FixGateway implements Application {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MinQty(110) must be a whole number");
             return;
         }
+        boolean postOnly = false;
+        if (message.isSetField(18)) {
+            // ExecInst is a list of values; 6 (participate don't initiate) is the only one supported.
+            for (String value : message.getString(18).trim().split(" +")) {
+                if (!value.equals("6")) {
+                    sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode,
+                        "ExecInst(18) " + value + " is not supported; only 6 (post-only)");
+                    return;
+                }
+                postOnly = true;
+            }
+        }
         Object expiry = expiry(message);
         if (expiry instanceof String problem) {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
@@ -660,7 +672,8 @@ final class FixGateway implements Application {
         }
         Expiry expires = (Expiry) expiry;
         NewOrder order = new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
-            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day(), minQty);
+            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day(), minQty,
+            postOnly);
         live.applyFromFix(new Command.Submit(order), venue -> pendingNew = pendingStates.contains(participant) ? order : null, null);
     }
 
@@ -785,6 +798,7 @@ final class FixGateway implements Application {
             order.timeInForce(), order.expireDay(),
             order.expireTime());
         if (order.minQty() != 0) er.setString(110, Long.toString(order.minQty()));
+        if (order.postOnly()) er.setString(18, "6");
         return er;
     }
 
@@ -1067,6 +1081,7 @@ final class FixGateway implements Application {
         describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
             order.timeInForce(), order.expireDay(), order.expireTime());
         if (order.minQty() != null) er.setString(110, Long.toString(order.minQty()));
+        if (order.postOnly() != null) er.setString(18, "6");
         return er;
     }
 

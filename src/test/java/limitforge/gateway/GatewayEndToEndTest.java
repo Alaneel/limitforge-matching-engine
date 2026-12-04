@@ -1305,6 +1305,37 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aPostOnlyOrderOverFix44And42() throws Exception {
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("POST-" + version, live.fixPort(), version);
+            clients.add(client);
+            Message order = handled(newOrder("P1", '1', 50, "100.09"));
+            order.setString(18, "6");
+            client.send(order);
+            Message ack = client.next(MsgType.EXECUTION_REPORT);       // arrives only if valid for the version
+            assertEquals('0', ack.getChar(150));
+            assertEquals("6", ack.getString(18), version + ": ExecInst echoed");
+
+            Message crossing = handled(newOrder("P2", '1', 50, "100.10"));
+            crossing.setString(18, "6");
+            client.send(crossing);
+            Message rejected = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('8', rejected.getChar(150));
+            assertTrue(rejected.getString(58).startsWith("WOULD_TAKE_LIQUIDITY"), rejected.getString(58));
+
+            Message other = handled(newOrder("P3", '1', 50, "100.00"));
+            other.setString(18, "6 G");
+            client.send(other);
+            assertEquals("ExecInst(18) G is not supported; only 6 (post-only)",
+                client.next(MsgType.EXECUTION_REPORT).getString(58));
+        }
+        JsonNode p1 = get("/orders/POST-FIX.4.4/P1");
+        assertTrue(p1.toString().contains("\"postOnly\":true"), p1.toString());
+    }
+
+    @Test
     void minQtyOnAnImmediateOrCancelOrderOverFix44And42() throws Exception {
         post("/clock", "{\"to\": \"09:31:00\"}");
         post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");

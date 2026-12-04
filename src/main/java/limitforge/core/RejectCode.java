@@ -21,6 +21,9 @@ public enum RejectCode {
     NOT_REPLACEABLE,
     INVALID_DISPLAY_QTY,
     INVALID_MIN_QTY,
+    INVALID_POST_ONLY,
+    /** A post-only order (new, or amended to a new price) that would trade on arrival. */
+    WOULD_TAKE_LIQUIDITY,
     INVALID_EXPIRE_TIME,
     THROTTLED,
     INVALID_STOP_PRICE,

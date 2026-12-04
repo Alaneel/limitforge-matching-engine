@@ -22,6 +22,11 @@ public enum CancelReason {
     SELF_TRADE,
     /** Market or auction-only order that was not executed in its auction. */
     AUCTION_REMAINDER,
+    /**
+     * Post-only order still resting when a call phase began (an auction, a volatility interruption
+     * or a halt): whatever trades there is not passive (T7 Xetra 5.3).
+     */
+    POST_ONLY_CALL_PHASE,
     /** Day order (or other non-GTC order) still open when the market closed. */
     EXPIRED,
     /** Cancelled by the venue operator. */

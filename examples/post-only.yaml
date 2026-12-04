@@ -1,0 +1,40 @@
+name: Post-only orders
+description: >
+  A post-only order (Xetra calls it book-or-cancel; FIX ExecInst 6) only ever adds liquidity. It is
+  accepted only in continuous trading and only if it would not trade on arrival; an amend to a
+  price that would trade is refused and the order stays as it was. Whatever trades in an auction
+  is not passive, so a resting post-only order leaves the book when a call phase starts: a halt,
+  a volatility interruption or the closing call.
+venue: {start: "09:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  # In the opening call it is refused.
+  - buy: {id: EARLY, by: MM, qty: 100, price: "49.95", postOnly: true}
+  - expect: {events: [{type: OrderRejected, code: TIF_NOT_ALLOWED_IN_PHASE}]}
+  - sell: {id: ASK, by: FUND, qty: 100, price: "50.05", tif: GTC}
+  - at: "09:30:00"
+
+  # A bid at the best offer would take liquidity: rejected, nothing trades.
+  - buy: {id: TAKE, by: MM, qty: 100, price: "50.05", postOnly: true}
+  - expect:
+      events: [{type: OrderRejected, id: TAKE, code: WOULD_TAKE_LIQUIDITY}]
+      orders: {ASK: {cum: 0}}
+  # One tick below rests in the book.
+  - buy: {id: BID, by: MM, qty: 100, price: "50.04", postOnly: true}
+  - expect: {orders: {BID: {status: NEW, postOnly: true}}, book: {XYZ: {bids: [["50.04", 100]], asks: [["50.05", 100]]}}}
+  # Amending it up to the offer is refused; the order keeps its price and place.
+  - amend: {id: BID, by: MM, as: BID2, price: "50.05"}
+  - expect:
+      events: [{type: CancelRejected, code: WOULD_TAKE_LIQUIDITY}]
+      orders: {BID: {status: NEW, price: "50.04"}}
+
+  # It trades when someone sells into it, as the maker.
+  - sell: {id: HIT, by: FUND, qty: 40, price: "50.04"}
+  - expect: {orders: {BID: {status: PARTIALLY_FILLED, cum: 40}, HIT: FILLED}}
+
+  # A halt is a call phase: the rest of the post-only bid is deleted; the GTC offer stays for the re-opening.
+  - halt: XYZ
+  - expect:
+      events: [{type: OrderCancelled, id: BID, reason: POST_ONLY_CALL_PHASE}]
+      orders: {BID: {status: CANCELLED, cum: 40}, ASK: NEW}

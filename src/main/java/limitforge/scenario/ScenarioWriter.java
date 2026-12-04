@@ -114,6 +114,7 @@ public final class ScenarioWriter {
             if (order.stpMode() != null) body.put("stp", order.stpMode().name());
             if (order.displayQty() != 0) body.put("display", order.displayQty());
             if (order.minQty() != 0) body.put("minQty", order.minQty());
+            if (order.postOnly()) body.put("postOnly", true);
             if (order.expireTime() != null) body.put("expire", Json.time(order.expireTime()));
             if (order.expireDay() != null) body.put("expireDay", order.expireDay());
             if (order.stopPrice() != null) body.put("stop", order.stopPrice());

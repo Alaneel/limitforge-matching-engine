@@ -272,7 +272,7 @@ public final class ScenarioParser {
         switch (action) {
             case "buy", "sell" -> {
                 checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire",
-                    "expireDay", "stop", "minQty"));
+                    "expireDay", "stop", "minQty", "postOnly"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
                 BigDecimal stop = decimal(node.path("stop"), path + ".stop");
                 String typeText = node.path("type").asText(null);
@@ -296,7 +296,8 @@ public final class ScenarioParser {
                     node.hasNonNull("expire") ? time(node.get("expire"), path + ".expire", null) : null,
                     stop,
                     node.hasNonNull("expireDay") ? day(node.get("expireDay"), path + ".expireDay") : null,
-                    node.has("minQty") ? quantity(node.get("minQty"), path + ".minQty") : 0));
+                    node.has("minQty") ? quantity(node.get("minQty"), path + ".minQty") : 0,
+                    flag(node.path("postOnly"), path + ".postOnly")));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));
@@ -448,6 +449,13 @@ public final class ScenarioParser {
         } catch (NumberFormatException e) {
             throw new ScenarioException(path + ": '" + node.asText() + "' is not a number", e);
         }
+    }
+
+    /** An optional true/false; absent means false. */
+    private static boolean flag(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return false;
+        if (!node.isBoolean()) throw new ScenarioException(path + ": expected true or false, got " + node);
+        return node.asBoolean();
     }
 
     private static long quantity(JsonNode node, String path) {

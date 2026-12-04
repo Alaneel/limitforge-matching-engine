@@ -162,6 +162,20 @@ class OrderFlowTest(unittest.TestCase):
         self.assertEqual((corrected[150], corrected[19], corrected[31], corrected[14]), ("G", fill[17], "100.05", "10"))
         self.assertEqual(float(corrected[6]), 100.05)
 
+    def test_a_post_only_order_never_takes_liquidity(self):
+        """A post-only order that would trade is rejected; one behind the touch rests, then leaves at a halt."""
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.10"}})
+        self.fix.buy("P1", "DEMO", 10, "100.10", post_only=True)
+        rejected = self.fix.receive()
+        self.assertEqual(rejected[150], "8")
+        self.assertTrue(rejected[58].startswith("WOULD_TAKE_LIQUIDITY"), rejected[58])
+        self.fix.buy("P2", "DEMO", 10, "100.09", post_only=True)
+        ack = self.fix.receive()
+        self.assertEqual((ack[150], ack[18]), ("0", "6"))
+        self.venue.steps({"halt": "DEMO"})
+        cancelled = self.fix.receive()
+        self.assertEqual((cancelled[150], cancelled[58]), ("4", "POST_ONLY_CALL_PHASE"))
+
     def test_a_failed_expectation_explains_the_order(self):
         self.fix.buy("B1", "DEMO", 10, "99.00")
         self.fix.receive()

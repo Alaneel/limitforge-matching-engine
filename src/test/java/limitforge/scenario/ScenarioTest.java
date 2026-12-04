@@ -646,6 +646,100 @@ class ScenarioTest {
     }
 
     @Test
+    void aPostOnlyOrderOnlyRestsAndLeavesTheBookWhenACallPhaseStarts() {
+        String yaml = """
+            venue: {start: "09:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              # Not in the opening call: whatever trades in an auction is not passive.
+              - buy: {id: EARLY, by: FUND, qty: 10, price: "49.00", postOnly: true}
+              - expect: {events: [{type: OrderRejected, code: TIF_NOT_ALLOWED_IN_PHASE}]}
+              - sell: {id: ASK, by: MM, qty: 50, price: "50.00", tif: GTC}
+              - at: "09:30:00"
+              - buy: {id: CROSS, by: FUND, qty: 10, price: "50.00", postOnly: true}
+              - expect: {events: [{type: OrderRejected, code: WOULD_TAKE_LIQUIDITY}], orders: {ASK: {cum: 0}}}
+              - buy: {id: BID, by: FUND, qty: 10, price: "49.99", postOnly: true}
+              - expect: {orders: {BID: {status: NEW, postOnly: true}}}
+              # Amended to a price that would trade: refused, and the order stays as it was.
+              - amend: {id: BID, by: FUND, as: BID2, price: "50.00"}
+              - expect:
+                  events: [{type: CancelRejected, code: WOULD_TAKE_LIQUIDITY}]
+                  orders: {BID: {status: NEW, price: "49.99"}}
+              - amend: {id: BID, by: FUND, as: BID3, price: "49.98", qty: 20}
+              - expect: {orders: {BID3: {status: NEW, price: "49.98", qty: 20}}}
+              # It trades when someone else takes it.
+              - sell: {id: HIT, by: MM, qty: 5, price: "49.98"}
+              - expect: {orders: {BID3: {status: PARTIALLY_FILLED, cum: 5}, HIT: FILLED}}
+              # A halt is a call phase: the rest of the post-only order is deleted, the GTC offer stays.
+              - halt: XYZ
+              - expect:
+                  orders: {BID3: {status: CANCELLED, cum: 5}, ASK: NEW}
+                  events: [{type: OrderCancelled, id: BID3, reason: POST_ONLY_CALL_PHASE}]
+              - resume: XYZ
+              - sell: {id: GTC_ASK, by: MM, qty: 10, price: "50.50", tif: GTC, postOnly: true}
+              - sell: {id: DAY_ASK, by: MM, qty: 10, price: "50.60", postOnly: true}
+              - at: "16:00:00"
+              - expect: {orders: {GTC_ASK: CANCELLED, DAY_ASK: CANCELLED}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        String explained = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "BID3")));
+        assertTrue(explained.contains("post-only orders leave the book"), explained);
+        Scenario original = ScenarioParser.parse(yaml, null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("postOnly: true"), written);
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(written, null)).passed(), "the written scenario runs the same");
+
+        String base = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+            """;
+        for (String[] bad : new String[][] {
+            {"buy: {id: B, by: F, qty: 10, postOnly: true}", "Only limit orders"},
+            {"buy: {id: B, by: F, qty: 10, price: \"50.00\", stop: \"50.00\", postOnly: true}", "Only limit orders"},
+            {"buy: {id: B, by: F, qty: 10, price: \"50.00\", tif: IOC, postOnly: true}", "only be DAY, GTC or GTD"}}) {
+            ScenarioRunner.Result rejected = ScenarioRunner.run(ScenarioParser.parse(base + "  - " + bad[0]
+                + "\n  - expect: {events: [{type: OrderRejected, code: INVALID_POST_ONLY}]}\n", null));
+            assertTrue(rejected.passed(), bad[0] + ": " + rejected.failures() + " " + rejected.error());
+            String text = rejected.venue().events().stream().filter(e -> e instanceof Event.OrderRejected)
+                .map(e -> ((Event.OrderRejected) e).text()).findFirst().orElse("");
+            assertTrue(text.contains(bad[1]), bad[0] + ": " + text);
+        }
+        ScenarioException notABoolean = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
+            base + "  - buy: {id: B, by: F, qty: 10, price: \"50.00\", postOnly: yes please}\n", null));
+        assertTrue(notABoolean.getMessage().contains("postOnly"), notABoolean.getMessage());
+    }
+
+    @Test
+    void aPostOnlyOrderIsDeletedWhenAVolatilityInterruptionOrTheNextOpeningCallStarts() {
+        String yaml = """
+            venue: {start: "09:00:00"}
+            instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: "1"}]
+            steps:
+              - at: "09:30:00"
+              - buy: {id: P, by: FUND, qty: 10, price: "49.00", tif: GTC, postOnly: true}
+              - sell: {id: S, by: MM, qty: 10, price: "49.50"}
+              # 49.00 is 2% away from 50.00: the trade would leave the range and interrupts trading.
+              - sell: {id: AGG, by: MM2, qty: 20, price: "49.00"}
+              - expect:
+                  phase: {XYZ: VOLATILITY_INTERRUPTION}
+                  orders: {P: {status: CANCELLED, cum: 0}}
+                  events: [{type: OrderCancelled, id: P, reason: POST_ONLY_CALL_PHASE}]
+              - at: "10:30:00"
+              - buy: {id: G, by: FUND, qty: 10, price: "48.00", tif: GTC, postOnly: true}
+              - expect: {orders: {G: NEW}}
+              - nextDay: true
+              - expect:
+                  phase: {XYZ: OPENING_CALL}
+                  orders: {G: CANCELLED}
+                  events: [{type: OrderCancelled, id: G, reason: POST_ONLY_CALL_PHASE}]
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
     void anEarlyCloseDayRunsTheClosingCallAndAuctionEarlier() {
         String yaml = """
             venue: {start: "09:00:00", closingCall: "16:00:00", close: "16:05:00", date: "2027-12-23", earlyCloses: {"2027-12-24": "13:00"}}
