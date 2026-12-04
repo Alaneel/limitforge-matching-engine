@@ -1,0 +1,60 @@
+name: Stop orders
+description: >
+  A stop order waits off the book, invisible to everyone, until a trade reaches its stop price
+  (at or above it for a buy, at or below for a sell). It then enters as a market order (stop) or a
+  limit order (stop limit), with a new time priority, and its own trades can trigger further
+  stops. As on Xetra, stop orders cannot be IOC, FOK, at-the-open or at-the-close.
+venue: {start: "10:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - sell: {id: A1, by: MM, qty: 100, price: "50.10"}
+  - sell: {id: A2, by: MM, qty: 100, price: "50.20"}
+  - sell: {id: A3, by: MM, qty: 100, price: "50.30"}
+  - buy: {id: STOP1, by: ALGO, qty: 100, stop: "50.10"}                    # stop (market)
+  - buy: {id: STOP2, by: ALGO, qty: 50, stop: "50.20"}
+  - sell: {id: PROTECT, by: ALGO, qty: 50, stop: "49.80", price: "49.70"}  # stop limit
+  - expect:
+      book: {bids: [], asks: [["50.10", 100], ["50.20", 100], ["50.30", 100]]}   # stops are invisible
+      orders: {STOP1: {status: NEW, triggered: false, stop: "50.10"}}
+
+  # FUND's trade at 50.10 triggers STOP1, which buys at 50.20 and so triggers STOP2.
+  - buy: {id: B1, by: FUND, qty: 100, price: "50.10"}
+  - expect:
+      trades:
+        - {qty: 100, price: "50.10", buyer: FUND}
+        - {qty: 100, price: "50.20", buyer: ALGO}
+        - {qty: 50, price: "50.30", buyer: ALGO}
+      events:
+        - {type: OrderTriggered, clOrdId: STOP1, tradePrice: "50.10"}
+        - {type: OrderTriggered, clOrdId: STOP2, tradePrice: "50.20"}
+      orders: {STOP1: {status: FILLED, triggered: true}, STOP2: FILLED, PROTECT: {triggered: false}}
+
+  # Trail the protective stop up by hand; a trade at 50.00 then triggers it. As a limit order at
+  # 49.90 it takes the 49.95 bid and rests with the rest.
+  - amend: {id: PROTECT, by: ALGO, stop: "50.00", price: "49.90", as: PROTECT2}
+  - buy: {id: BID1, by: MM, qty: 30, price: "49.95"}
+  - buy: {id: BID2, by: MM, qty: 10, price: "50.00"}
+  - sell: {id: S1, by: FUND, qty: 10, price: "50.00"}
+  - expect:
+      trades:
+        - {qty: 10, price: "50.00", seller: FUND}
+        - {qty: 30, price: "49.95", seller: ALGO}
+      orders: {PROTECT2: {status: PARTIALLY_FILLED, cum: 30, leaves: 20, stop: "50.00"}}
+      book: {bids: [], asks: [["49.90", 20], ["50.30", 50]]}
+
+  - buy: {id: BAD1, by: ALGO, qty: 10, stop: "51.00", tif: IOC}
+  - buy: {id: BAD2, by: ALGO, qty: 10, stop: "51.005"}
+  - buy: {id: BAD3, by: ALGO, qty: 10, price: "51.00", stop: "51.00", type: LIMIT}
+  - expect:
+      rejects:
+        - {clOrdId: BAD1, code: INVALID_TIME_IN_FORCE}
+        - {clOrdId: BAD2, code: INVALID_STOP_PRICE}
+        - {clOrdId: BAD3, code: INVALID_STOP_PRICE}
+
+  # A day stop that never triggered expires at the close; it took no part in the auction.
+  - buy: {id: LATE, by: ALGO, qty: 10, stop: "60.00"}
+  - at: "16:05:00"
+  - expect:
+      events:
+        - {type: OrderCancelled, clOrdId: LATE, reason: EXPIRED}

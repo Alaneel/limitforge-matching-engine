@@ -15,7 +15,12 @@ public sealed interface Command {
     record Cancel(String participant, String clOrdId, String as) implements Command {
     }
 
-    record Amend(String participant, String clOrdId, String as, Long quantity, BigDecimal price) implements Command {
+    record Amend(String participant, String clOrdId, String as, Long quantity, BigDecimal price, BigDecimal stopPrice)
+        implements Command {
+        public Amend(String participant, String clOrdId, String as, Long quantity, BigDecimal price) {
+            this(participant, clOrdId, as, quantity, price, null);
+        }
+
     }
 
     record Halt(String symbol) implements Command {

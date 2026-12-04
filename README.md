@@ -61,7 +61,7 @@ LimitForge is built for the test, not the exchange:
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
-| Self-trade prevention, cancel/replace priority rules, iceberg orders, risk rejects, message throttles | ✅ | partial | ✅ |
+| Self-trade prevention, cancel/replace priority rules, iceberg and stop orders, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
 | Live session → replayable scenario file | ✅ | ✗ | separate product |
@@ -199,6 +199,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [background-flow](examples/background-flow.yaml) | a passive order filled over time by a seeded, moving market |
 | [closing-auction-imbalance](examples/closing-auction-imbalance.yaml) | hidden MOC orders, imbalance indications, closing price selection |
 | [iceberg-orders](examples/iceberg-orders.yaml) | peaks, refills to the back of the queue, hidden quantity in auctions |
+| [stop-orders](examples/stop-orders.yaml) | stops off the book, triggering and cascades, a hand-trailed stop limit, rejects, expiry |
 | [good-till-date](examples/good-till-date.yaml) | expiry to the second on the virtual clock, before a same-instant auction, after the close |
 | [halt-and-reopen](examples/halt-and-reopen.yaml) | trading halt, indicative price during the halt, re-opening auction |
 | [volatility-interruption](examples/volatility-interruption.yaml) | price ranges: IOC/FOK cut back, interruption auctions, an extended interruption, an extended closing auction |
@@ -212,8 +213,8 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 
 The rules are written down with their sources in [docs/RULES.md](docs/RULES.md). In short:
 
-- Price-time priority; limit, market and iceberg orders; DAY, GTC, GTD, IOC, FOK, at-the-open
-  and at-the-close.
+- Price-time priority; limit, market, iceberg, stop and stop limit orders; DAY, GTC, GTD, IOC,
+  FOK, at-the-open and at-the-close.
 - Opening call → opening auction → continuous trading → closing call → closing auction. Auction
   price: maximum executable volume, then minimum surplus, then the surplus side, then the reference
   price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in

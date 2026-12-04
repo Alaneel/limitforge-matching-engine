@@ -224,11 +224,15 @@ public final class ScenarioParser {
                                    Map<String, Integer> amendments) {
         switch (action) {
             case "buy", "sell" -> {
-                checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire"));
+                checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire",
+                    "stop"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
+                BigDecimal stop = decimal(node.path("stop"), path + ".stop");
                 String typeText = node.path("type").asText(null);
-                OrderType type = typeText == null ? (price == null ? OrderType.MARKET : OrderType.LIMIT)
-                    : parseEnum(OrderType.class, typeText, path + ".type");
+                // Without 'type': a stop price makes a stop (no price) or stop limit order.
+                OrderType type = typeText != null ? parseEnum(OrderType.class, typeText, path + ".type")
+                    : stop != null ? (price == null ? OrderType.STOP : OrderType.STOP_LIMIT)
+                    : price == null ? OrderType.MARKET : OrderType.LIMIT;
                 String symbol = node.path("symbol").asText(onlySymbol);
                 if (symbol == null) throw new ScenarioException(path + ": symbol is required when there are several instruments");
                 return new Command.Submit(new NewOrder(
@@ -242,7 +246,8 @@ public final class ScenarioParser {
                     price,
                     stp(node.path("stp"), path + ".stp", null),
                     node.has("display") ? quantity(node.get("display"), path + ".display") : 0,
-                    node.hasNonNull("expire") ? time(node.get("expire"), path + ".expire", null) : null));
+                    node.hasNonNull("expire") ? time(node.get("expire"), path + ".expire", null) : null,
+                    stop));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));
@@ -250,16 +255,19 @@ public final class ScenarioParser {
                     node.path("as").asText(null));
             }
             case "amend" -> {
-                checkKeys(node, path, Set.of("id", "by", "as", "qty", "price"));
+                checkKeys(node, path, Set.of("id", "by", "as", "qty", "price", "stop"));
                 JsonNode qty = node.path("qty");
                 BigDecimal price = decimal(node.path("price"), path + ".price");
-                if (qty.isMissingNode() && price == null) throw new ScenarioException(path + ": give qty, price or both");
+                BigDecimal stop = decimal(node.path("stop"), path + ".stop");
+                if (qty.isMissingNode() && price == null && stop == null) {
+                    throw new ScenarioException(path + ": give qty, price, stop or a combination");
+                }
                 String id = required(node, "id", path).asText();
                 String by = required(node, "by", path).asText();
                 // Without 'as', the new client order id is <id>#2, <id>#3, … (the order stays addressable by any of its ids).
                 int version = amendments.merge(by + "\u0000" + id, 1, Integer::sum) + 1;
                 return new Command.Amend(by, id, node.path("as").asText(id + "#" + version),
-                    qty.isMissingNode() ? null : quantity(qty, path + ".qty"), price);
+                    qty.isMissingNode() ? null : quantity(qty, path + ".qty"), price, stop);
             }
             case "halt" -> {
                 return new Command.Halt(symbolOf(node, path, onlySymbol));

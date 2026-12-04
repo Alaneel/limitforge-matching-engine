@@ -85,9 +85,9 @@ steps:
 
 | Action | Fields | Notes |
 | --- | --- | --- |
-| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire` | No `price` → market order. `display` makes it an iceberg showing that much at a time. `tif: GTD` needs `expire` (a time). `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `stop` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `tif: GTD` needs `expire` (a time). `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
-| `amend` | `id`, `by`, `qty`, `price`, `as` | Cancel/replace. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
+| `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
 | `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |

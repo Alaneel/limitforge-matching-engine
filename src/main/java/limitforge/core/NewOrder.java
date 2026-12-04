@@ -9,6 +9,7 @@ import java.math.BigDecimal;
  * @param stpMode  overrides the participant's / venue's self-trade prevention mode; may be null
  * @param displayQty iceberg peak size (FIX MaxFloor), or 0 for a fully visible order
  * @param expireTime when a {@code GTD} order expires (virtual time of day); null otherwise
+ * @param stopPrice  trigger price of a stop or stop limit order; null otherwise
  */
 public record NewOrder(
     String participant,
@@ -21,11 +22,21 @@ public record NewOrder(
     BigDecimal price,
     StpMode stpMode,
     long displayQty,
-    java.time.LocalTime expireTime
+    java.time.LocalTime expireTime,
+    BigDecimal stopPrice
 ) {
     public NewOrder {
-        orderType = orderType == null ? (price == null ? OrderType.MARKET : OrderType.LIMIT) : orderType;
+        if (orderType == null) {
+            orderType = stopPrice != null ? (price == null ? OrderType.STOP : OrderType.STOP_LIMIT)
+                : price == null ? OrderType.MARKET : OrderType.LIMIT;
+        }
         timeInForce = timeInForce == null ? TimeInForce.DAY : timeInForce;
+    }
+
+    public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
+                    TimeInForce timeInForce, long quantity, BigDecimal price, StpMode stpMode, long displayQty,
+                    java.time.LocalTime expireTime) {
+        this(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, null);
     }
 
     public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
@@ -48,20 +59,26 @@ public record NewOrder(
     }
 
     public NewOrder withTimeInForce(TimeInForce tif) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime, stopPrice);
     }
 
     public NewOrder withStpMode(StpMode mode) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime, stopPrice);
     }
 
     /** An iceberg: only {@code peak} is displayed at a time. */
     public NewOrder withDisplayQty(long peak) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime, stopPrice);
     }
 
     /** Good till date: expires at {@code time} on the virtual clock. */
     public NewOrder goodTill(java.time.LocalTime time) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, TimeInForce.GTD, quantity, price, stpMode, displayQty, time);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, TimeInForce.GTD, quantity, price, stpMode, displayQty, time, stopPrice);
+    }
+
+    /** A stop (no price) or stop limit order triggered at {@code stop}. */
+    public NewOrder withStopPrice(String stop) {
+        return new NewOrder(participant, clOrdId, symbol, side, price == null ? OrderType.STOP : OrderType.STOP_LIMIT,
+            timeInForce, quantity, price, stpMode, displayQty, expireTime, new BigDecimal(stop));
     }
 }

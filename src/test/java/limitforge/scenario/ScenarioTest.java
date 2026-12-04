@@ -98,7 +98,7 @@ class ScenarioTest {
     @Test
     void writtenScenariosReadBackToTheSameEvents() {
         for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
-            "examples/volatility-interruption.yaml")) {
+            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);

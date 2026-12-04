@@ -12,6 +12,8 @@ import java.util.List;
  *                   0 for orders that are not resting in the book; counts only displayed quantity
  * @param displayQty iceberg peak size, or null for a fully visible order
  * @param expireTime when a GTD order expires, or null
+ * @param stopPrice  a stop order's trigger price, or null
+ * @param triggered  for stop orders, whether a trade has reached the stop price; null otherwise
  */
 public record OrderView(
     long orderId,
@@ -31,6 +33,8 @@ public record OrderView(
     LocalTime acceptedAt,
     long queueAhead,
     Long displayQty,
-    LocalTime expireTime
+    LocalTime expireTime,
+    BigDecimal stopPrice,
+    Boolean triggered
 ) {
 }

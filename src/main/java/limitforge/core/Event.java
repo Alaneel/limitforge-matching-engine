@@ -32,7 +32,17 @@ public sealed interface Event {
 
     record OrderAccepted(
         long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol,
-        Side side, OrderType orderType, TimeInForce timeInForce, BigDecimal price, long quantity
+        Side side, OrderType orderType, TimeInForce timeInForce, BigDecimal price, long quantity, BigDecimal stopPrice
+    ) implements Event {
+    }
+
+    /**
+     * A stop order's stop price was reached by a trade at {@code tradePrice}: it now enters the book
+     * as an incoming market or limit order with a new time priority.
+     */
+    record OrderTriggered(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol, Side side,
+        BigDecimal stopPrice, BigDecimal tradePrice
     ) implements Event {
     }
 

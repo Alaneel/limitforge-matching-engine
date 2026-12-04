@@ -200,12 +200,25 @@ public final class Venue {
                 + instrument.lotSize() + ", at most " + MAX_QUANTITY);
         }
         BigDecimal price = null;
-        if (request.orderType() == OrderType.LIMIT) {
+        if (request.orderType().hasLimit()) {
             RejectCode problem = checkPrice(state, request.price());
             if (problem != null) return reject(request, problem, priceProblem(problem, state, request.price()));
             price = instrument.normalise(request.price());
         } else if (request.price() != null) {
-            return reject(request, RejectCode.INVALID_PRICE, "Market orders must not have a price");
+            return reject(request, RejectCode.INVALID_PRICE, "Market and stop market orders must not have a price");
+        }
+        BigDecimal stopPrice = null;
+        if (request.orderType().isStop()) {
+            String problem = stopProblem(state, request.stopPrice());
+            if (problem != null) return reject(request, RejectCode.INVALID_STOP_PRICE, problem);
+            TimeInForce tif = request.timeInForce();
+            if (tif != TimeInForce.DAY && tif != TimeInForce.GTC && tif != TimeInForce.GTD) {
+                // T7 Xetra 5.2.1: execution conditions and trading restrictions are not supported for stop orders.
+                return reject(request, RejectCode.INVALID_TIME_IN_FORCE, "Stop orders may only be DAY, GTC or GTD");
+            }
+            stopPrice = instrument.normalise(request.stopPrice());
+        } else if (request.stopPrice() != null) {
+            return reject(request, RejectCode.INVALID_STOP_PRICE, "Only stop and stop limit orders take a stop price");
         }
         if (instrument.currency() != null && !participant.currencies().isEmpty()
             && !participant.currencies().contains(instrument.currency())) {
@@ -253,31 +266,42 @@ public final class Venue {
             : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
             request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
-            now, nextPriority++, request.displayQty(), request.expireTime());
+            now, nextPriority++, request.displayQty(), request.expireTime(), stopPrice);
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
         if (order.side == Side.SELL && participant.positionCheck()) reserve(order, order.leavesQty);
         emit(new Event.OrderAccepted(seq(), now, order.orderId, who, order.clOrdId, order.symbol, order.side,
-            order.type, order.tif, order.price, order.quantity));
+            order.type, order.tif, order.price, order.quantity, order.stopPrice));
 
+        if (order.waiting) {
+            state.stops.put(order.orderId, order);
+            return view(order);
+        }
         if (order.tif == TimeInForce.AT_THE_CLOSE && schedulePhase.ordinal() < Phase.CLOSING_CALL.ordinal()) {
             order.held = true;
             state.heldForClose.put(order.prioritySeq, order);
             return view(order);
         }
+        enter(state, order);
+        triggerStops(state);
+        return view(order);
+    }
+
+    /** An incoming order (new, or a stop just triggered) meets the book. */
+    private void enter(InstrumentState state, Order order) {
         if (state.phase.isCall()) {
             state.book.add(order);
             publishMarketData(state);
-            return view(order);
+            return;
         }
         if (order.tif == TimeInForce.FOK && !fillable(state, order, false)) {
             terminate(order, CancelReason.FOK_UNFILLED, null);
-            return view(order);
+            return;
         }
         if (order.tif == TimeInForce.FOK && !fillable(state, order, true)) {
             terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
-            return view(order);
+            return;
         }
         Breach breach = matchAggressor(state, order);
         if (order.isWorking()) {
@@ -297,7 +321,48 @@ public final class Venue {
             }
         }
         publishMarketData(state);
-        return view(order);
+    }
+
+    // ------------------------------------------------------------------ stop orders
+
+    private String stopProblem(InstrumentState state, BigDecimal stop) {
+        if (stop == null || stop.signum() <= 0) return "Stop orders need a positive stop price";
+        if (!state.instrument.isOnTick(stop)) {
+            return "Stop price " + stop.toPlainString() + " is not a multiple of the tick size "
+                + state.instrument.tickSize().toPlainString();
+        }
+        return null;
+    }
+
+    /**
+     * Triggers the stop orders whose stop price the instrument's trades since the last call have
+     * reached: a buy stop when a trade was at or above its stop price, a sell stop at or below
+     * (T7 Xetra 5.2.1). Triggered orders enter in order of entry, each with a new time priority,
+     * and their own trades can trigger further stops. After the close nothing triggers.
+     */
+    private void triggerStops(InstrumentState state) {
+        while (state.tradeHigh != null) {
+            BigDecimal high = state.tradeHigh;
+            BigDecimal low = state.tradeLow;
+            state.tradeHigh = null;
+            state.tradeLow = null;
+            if (state.phase == Phase.CLOSED || state.stops.isEmpty()) return;
+            List<Order> triggered = new ArrayList<>();
+            for (Order stop : state.stops.values()) {
+                if (stop.side == Side.BUY ? high.compareTo(stop.stopPrice) >= 0 : low.compareTo(stop.stopPrice) <= 0) {
+                    triggered.add(stop);
+                }
+            }
+            for (Order order : triggered) {
+                if (!order.waiting || !order.isWorking()) continue;
+                state.stops.remove(order.orderId);
+                order.waiting = false;
+                order.prioritySeq = nextPriority++;
+                emit(new Event.OrderTriggered(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
+                    order.side, order.stopPrice, order.side == Side.BUY ? high : low));
+                enter(state, order);
+            }
+        }
     }
 
     /**
@@ -345,6 +410,16 @@ public final class Venue {
      * @param price    new limit price, or null to keep it
      */
     public void replace(String participant, String origClOrdId, String newClOrdId, Long quantity, BigDecimal price) {
+        replace(participant, origClOrdId, newClOrdId, quantity, price, null);
+    }
+
+    /**
+     * As {@link #replace(String, String, String, Long, BigDecimal)}, also changing a waiting stop
+     * order's stop price ({@code stopPrice} null keeps it). Once triggered, a stop order amends like
+     * the market or limit order it became.
+     */
+    public void replace(String participant, String origClOrdId, String newClOrdId, Long quantity, BigDecimal price,
+                        BigDecimal stopPrice) {
         Order order = find(participant, origClOrdId);
         Participant sender = participants.get(participant);
         if (sender != null && throttled(sender)) {
@@ -368,7 +443,7 @@ public final class Venue {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.TOO_LATE, "Order is already " + order.status);
             return;
         }
-        if (order.isMarket()) {
+        if (order.isMarket() && !order.waiting) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.NOT_REPLACEABLE, "Market orders cannot be amended");
             return;
         }
@@ -383,6 +458,21 @@ public final class Venue {
                 "Quantity must be a positive multiple of the lot size " + state.instrument.lotSize() + ", at most "
                     + MAX_QUANTITY);
             return;
+        }
+        if (price != null && !order.type.hasLimit()) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INVALID_PRICE,
+                "Stop market orders have no limit price");
+            return;
+        }
+        BigDecimal newStop = order.stopPrice;
+        if (stopPrice != null && (!order.waiting || stopPrice.compareTo(order.stopPrice) != 0)) {
+            String problem = !order.type.isStop() ? "Only stop and stop limit orders take a stop price"
+                : !order.waiting ? "The stop order has already been triggered" : stopProblem(state, stopPrice);
+            if (problem != null) {
+                replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INVALID_STOP_PRICE, problem);
+                return;
+            }
+            newStop = state.instrument.normalise(stopPrice);
         }
         BigDecimal newPrice = order.price;
         if (price != null) {
@@ -407,6 +497,26 @@ public final class Venue {
             return;
         }
 
+        if (order.waiting) {
+            // Off the book: nothing to re-queue; the order gets its time priority when triggered.
+            if (order.side == Side.SELL && owner.positionCheck()) reserve(order, extra);
+            String previous = order.clOrdId;
+            adoptClOrdId(order, newClOrdId);
+            order.price = newPrice;
+            order.stopPrice = newStop;
+            if (newQuantity <= order.cumQty) { // cannot happen before triggering, but keep the matrix rule
+                order.quantity = order.cumQty;
+                order.leavesQty = 0;
+                order.status = OrderStatus.FILLED;
+                state.stops.remove(order.orderId);
+            } else {
+                order.quantity = newQuantity;
+                order.leavesQty = newLeaves;
+            }
+            emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
+                order.side, order.price, order.quantity, order.cumQty, order.leavesQty, true, order.status));
+            return;
+        }
         boolean priceChanged = newPrice.compareTo(order.price) != 0;
         boolean keepsPriority = !priceChanged && newQuantity <= order.quantity;
         boolean inBook = state.book.contains(order);
@@ -447,6 +557,7 @@ public final class Venue {
             if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
         }
         publishMarketData(state);
+        triggerStops(state);
     }
 
     /** Stops continuous trading in one instrument; orders collect for a re-opening auction. */
@@ -476,6 +587,7 @@ public final class Venue {
         state.halted = false;
         if (schedulePhase == Phase.CONTINUOUS) {
             if (auction(state, AuctionType.REOPENING)) changePhase(state, Phase.CONTINUOUS);
+            triggerStops(state);
         } else {
             changePhase(state, schedulePhase);
         }
@@ -636,6 +748,7 @@ public final class Venue {
             if (state.halted) continue;
             if (auction(state, AuctionType.OPENING)) changePhase(state, Phase.CONTINUOUS);
             publishMarketData(state);
+            triggerStops(state);
         }
     }
 
@@ -672,7 +785,7 @@ public final class Venue {
     private void finishClose(InstrumentState state) {
         for (Order order : new ArrayList<>(ordersById.values())) {
             if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
-            if (order.isMarket() || order.tif == TimeInForce.AT_THE_CLOSE) {
+            if ((order.isMarket() && !order.waiting) || order.tif == TimeInForce.AT_THE_CLOSE) {
                 terminate(order, CancelReason.AUCTION_REMAINDER, null);
             } else if (order.tif != TimeInForce.GTC && order.tif != TimeInForce.GTD) {
                 terminate(order, CancelReason.EXPIRED, null); // GTD orders expire at their own time, even after the close
@@ -770,6 +883,7 @@ public final class Venue {
         }
         changePhase(state, Phase.CONTINUOUS);
         publishMarketData(state);
+        triggerStops(state);
     }
 
     private void uncross(InstrumentState state, AuctionType type) {
@@ -981,6 +1095,7 @@ public final class Venue {
     private void terminate(Order order, CancelReason reason, String origClOrdId) {
         InstrumentState state = states.get(order.symbol);
         if (state.book.contains(order)) state.book.remove(order);
+        if (order.waiting) state.stops.remove(order.orderId);
         if (order.held) {
             state.heldForClose.remove(order.prioritySeq);
             order.held = false;
@@ -1293,6 +1408,11 @@ public final class Venue {
         AuctionType interrupted;
         /** End of the interruption's call phase; null when there is none or it is extended. */
         LocalTime interruptionEnds;
+        /** Stop orders waiting for their stop price, by order id (= order of entry). */
+        final TreeMap<Long, Order> stops = new TreeMap<>();
+        /** Highest and lowest trade price since stops were last checked; null when there was no trade. */
+        BigDecimal tradeHigh;
+        BigDecimal tradeLow;
         Event.BookTop lastTop;
         Event.AuctionIndication lastIndication;
         Event.AuctionCompleted lastAuction;
@@ -1313,6 +1433,8 @@ public final class Venue {
         }
 
         void recordTrade(BigDecimal price, long qty) {
+            tradeHigh = tradeHigh == null || price.compareTo(tradeHigh) > 0 ? price : tradeHigh;
+            tradeLow = tradeLow == null || price.compareTo(tradeLow) < 0 ? price : tradeLow;
             referencePrice = price;
             last = price;
             high = high == null || price.compareTo(high) > 0 ? price : high;

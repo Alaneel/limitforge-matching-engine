@@ -18,7 +18,12 @@ public final class EventText {
         }
         if (event instanceof Event.OrderAccepted e) {
             return e.participant() + " " + e.clOrdId() + " accepted: " + side(e.side()) + " " + e.quantity() + " " + e.symbol()
-                + " @ " + price(e.price()) + " " + e.timeInForce();
+                + " @ " + price(e.price()) + (e.stopPrice() == null ? "" : " stop " + e.stopPrice().toPlainString())
+                + " " + e.timeInForce();
+        }
+        if (event instanceof Event.OrderTriggered e) {
+            return e.participant() + " " + e.clOrdId() + " triggered: stop " + e.stopPrice().toPlainString()
+                + " reached by a trade at " + e.tradePrice().toPlainString();
         }
         if (event instanceof Event.OrderRejected e) {
             return e.participant() + " " + e.clOrdId() + " rejected " + e.code() + ": " + e.text();
