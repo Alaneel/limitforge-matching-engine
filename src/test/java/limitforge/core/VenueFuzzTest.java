@@ -100,10 +100,11 @@ class VenueFuzzTest {
             if (event instanceof Event.ShortSaleRestricted restricted) {
                 restrictedThrough.put(restricted.symbol(), restricted.throughDay());
             }
-            // Under the test a short sale (not exempt) may not trade at or below the best bid, so it is
-            // never the aggressor in continuous trading: it would hit bids.
+            // Under the test a short sale (not exempt) may not trade at or below the best displayed bid,
+            // so in continuous trading it only takes hidden bids above it: never a displayed one.
             if (event instanceof Event.Trade trade && trade.auction() == null && trade.aggressor() == Side.SELL
                 && venue.order(trade.sellOrderId()).shortSale() == ShortSale.SHORT
+                && !venue.order(trade.buyOrderId()).hidden() && venue.order(trade.buyOrderId()).orderType() != OrderType.MIDPOINT_PEG
                 && restrictedThrough.getOrDefault(trade.symbol(), 0) >= today[0]) {
                 breaches.add("short sale hit the bid under the price test: " + trade);
             }
