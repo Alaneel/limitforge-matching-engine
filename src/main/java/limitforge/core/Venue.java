@@ -1516,24 +1516,40 @@ public final class Venue {
                 emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                     order.side, old, target, limit));
             }
-            // A move down can reach hidden bids above the best displayed bid: it trades with them, as
-            // a new order at that price would.
-            boolean traded = false;
-            for (Order order : moves) {
-                if (state.phase != Phase.CONTINUOUS) break; // an interruption stopped continuous trading
-                if (!order.isWorking() || !state.book.contains(order)) continue;
-                state.book.remove(order);
-                long before = order.leavesQty;
-                Breach breach = matchAggressor(state, order);
-                traded |= order.leavesQty != before;
-                if (order.isWorking()) state.book.add(order);
-                if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
-            }
-            if (traded) triggerStops(state);
+            // A move down can reach hidden bids above the best displayed bid. It trades with them, as a
+            // new order at that price would, once midpoint pegs have followed the new quotes.
+            state.movedShortSales.addAll(moves);
         } finally {
             state.repricing = false;
         }
         return true;
+    }
+
+    /**
+     * Lets short sales moved down by the price test trade with the hidden bids they now reach (a
+     * new price is a new order), after pegs have moved to the new midpoint, so none trades with a
+     * peg at a midpoint that no longer holds. Returns whether anything traded.
+     */
+    private boolean matchMovedShortSales(InstrumentState state) {
+        if (state.movedShortSales.isEmpty()) return false;
+        List<Order> moved = new ArrayList<>(state.movedShortSales);
+        state.movedShortSales.clear();
+        boolean traded = false;
+        for (Order order : moved) {
+            if (state.phase != Phase.CONTINUOUS) break; // an interruption stopped continuous trading
+            if (!order.isWorking() || !state.book.contains(order)) continue;
+            state.book.remove(order);
+            long before = order.leavesQty;
+            Breach breach = matchAggressor(state, order);
+            traded |= order.leavesQty != before;
+            if (order.isWorking()) {
+                order.showPeak(); // a partly filled iceberg rests with a fresh peak
+                state.book.add(order);
+            }
+            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+        }
+        if (traded) triggerStops(state);
+        return traded;
     }
 
     /**
@@ -1830,7 +1846,9 @@ public final class Venue {
                 startShortSaleTest(state, price);
             }
             boolean moved = repriceShortSales(state);
-            if (!repricePegs(state) && !moved && state.triggeredAt == null) break;
+            boolean pegged = repricePegs(state);
+            boolean traded = matchMovedShortSales(state);
+            if (!pegged && !moved && !traded && state.triggeredAt == null) break;
         }
         OrderBook book = state.book;
         BigDecimal bid = book.displayedBestPrice(Side.BUY);
@@ -2150,6 +2168,8 @@ public final class Venue {
         /** The best bid when continuous trading last ended: re-pricing short sales in a call phase. */
         BigDecimal lastContinuousBid;
         boolean repricing;
+        /** Short sales the price test moved down, to trade with hidden bids they reach once pegs have moved. */
+        final List<Order> movedShortSales = new ArrayList<>();
         /** Working midpoint pegs by order id, in the book or waiting for a midpoint (entries may be done: skipped). */
         final TreeMap<Long, Order> pegs = new TreeMap<>();
         boolean repegging;

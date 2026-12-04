@@ -901,6 +901,31 @@ class ScenarioTest {
                   orders: {SH: FILLED, DARK: FILLED}
             """, null));
         assertTrue(follow.passed(), follow.failures() + " " + follow.error());
+        // A short sale moved down meets pegs only after they follow the new quotes: none at an old midpoint.
+        ScenarioRunner.Result stale = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - restrictShortSales: XYZ
+              - buy: {id: B2, by: MM, qty: 100, price: "49.90"}
+              - buy: {id: B1, by: MM, qty: 100, price: "50.04"}
+              - sell: {id: S, by: HEDGE, qty: 10, price: "49.95", short: true}
+              - buy: {id: PEG, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - expect: {orders: {S: {price: "50.05"}, PEG: {price: "50.045"}}}
+              - cancel: {id: B1, by: MM}
+              - expect: {noTrades: true, orders: {S: {price: "49.95"}, PEG: {price: "49.925"}}}
+            """, null));
+        assertTrue(stale.passed(), stale.failures() + " " + stale.error());
+        // An iceberg short sale that trades when moved rests with a fresh peak.
+        ScenarioRunner.Result iceberg = ScenarioRunner.run(ScenarioParser.parse(head + """
+              - restrictShortSales: XYZ
+              - buy: {id: B2, by: MM, qty: 100, price: "49.90"}
+              - buy: {id: B1, by: MM, qty: 100, price: "50.04"}
+              - sell: {id: S, by: HEDGE, qty: 1000, display: 100, price: "49.95", short: true}
+              - buy: {id: H, by: FUND, qty: 150, price: "50.00", hidden: true}
+              - cancel: {id: B1, by: MM}
+              - expect:
+                  trades: [{price: "50.00", qty: 150}]
+                  book: {XYZ: {asks: [["49.95", 100]]}}
+            """, null));
+        assertTrue(iceberg.passed(), iceberg.failures() + " " + iceberg.error());
         // Fill-or-kill counts an iceberg's reserve before hidden orders at its price: they come after it.
         ScenarioRunner.Result fok = ScenarioRunner.run(ScenarioParser.parse(head + """
               - sell: {id: ICE, by: MM, qty: 100, price: "50.00", display: 10}
