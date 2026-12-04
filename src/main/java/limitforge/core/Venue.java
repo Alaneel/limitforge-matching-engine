@@ -912,6 +912,7 @@ public final class Venue {
             state.lowerBand = null;
             state.upperBand = null;
             state.lastBand = null;
+            state.lastShortFloor = null;
             state.uncrossPrice = null;
             state.pauseBand = null;
             state.luldPause = false;
@@ -1534,7 +1535,9 @@ public final class Venue {
         BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.displayedBestPrice(Side.BUY)
             : state.phase.isCall() ? state.lastContinuousBid : null;
         if (bid == null) return null;
-        return state.instrument.tickAbove(bid);
+        BigDecimal floor = state.instrument.tickAbove(bid);
+        if (restricted(state)) state.lastShortFloor = floor;
+        return floor;
     }
 
     /** The operator starts the short sale price test, as the listing market would: today and the next trading day. */
@@ -1553,8 +1556,9 @@ public final class Venue {
      * Where a limit order on {@code order}'s side with limit {@code limit} works now: inside the
      * Limit Up-Limit Down bands in continuous trading (a buy at most the upper band, a sell at least
      * the lower one), and for a short sale (not exempt) under the price test above the best bid.
-     * With no bid to keep above, a short sale stays at {@code current} (null for an order arriving:
-     * its own limit).
+     * With no bid to keep above, a short sale the test held stays where it is: at {@code current},
+     * up to the last floor (null for an order arriving: its own limit). One held only by a band
+     * still follows the band.
      */
     private BigDecimal workingPrice(InstrumentState state, Order order, BigDecimal limit, BigDecimal current) {
         boolean bands = bandsActive(state);
@@ -1562,7 +1566,8 @@ public final class Venue {
         BigDecimal price = bands ? limit.max(state.lowerBand) : limit;
         if (order.shortSale == ShortSale.SHORT && restricted(state)) {
             BigDecimal floor = shortSaleFloor(state);
-            BigDecimal least = floor != null ? floor : current;
+            BigDecimal least = floor != null ? floor
+                : current != null && state.lastShortFloor != null ? current.min(state.lastShortFloor) : null;
             if (least != null) price = price.max(least);
         }
         return price;
@@ -1720,7 +1725,9 @@ public final class Venue {
         state.lowerBand = lower;
         state.upperBand = upper;
         state.limitsDirty = true;
-        if (changed || announce) {
+        if (state.deferBand) {
+            state.bandPending = true; // sent after the phase change
+        } else if (changed || announce) {
             state.lastBand = new Event.PriceBand(seq(), now, instrument.symbol(), reference, lower, upper);
             emit(state.lastBand);
         }
@@ -1893,15 +1900,17 @@ public final class Venue {
     }
 
     /**
-     * When a pause (or extension) starting now ends: in five minutes, but one in the last 10 minutes
-     * before the closing call is not reopened: it lasts until the closing call (LULD Plan VII(C)).
-     * Null past midnight.
+     * When a pause (or extension) starting now ends: in five minutes, unless that is in the last 10
+     * minutes before the closing call: then there is no reopening auction, and the pause lasts until
+     * the closing call (LULD Plan VII(C), 12th Amendment: no reopening after 3:50 p.m.). Null past
+     * midnight.
      */
     private LocalTime pauseEnd() {
         LocalTime closingCall = schedule().closingCall();
         LocalTime lastTen = LocalTime.ofNanoOfDay(Math.max(0, closingCall.toNanoOfDay() - Duration.ofMinutes(10).toNanos()));
-        if (!now.isBefore(lastTen) && now.isBefore(closingCall)) return closingCall;
-        return later(now, PAUSE_SECONDS);
+        LocalTime end = later(now, PAUSE_SECONDS);
+        if (now.isBefore(closingCall) && (end == null || end.isAfter(lastTen))) return closingCall;
+        return end;
     }
 
     private static BigDecimal collarStep(BigDecimal band) {
@@ -1911,7 +1920,10 @@ public final class Venue {
     /** The Limit Up-Limit Down bands in effect now; null outside continuous trading or without bands. */
     public Event.PriceBand priceBand(String symbol) {
         InstrumentState state = state(symbol);
-        return bandsActive(state) ? state.lastBand : null;
+        if (!bandsActive(state)) return null;
+        // Continuous trading is just starting: its bands are set, their event (seq 0 here) not sent yet.
+        return state.bandPending ? new Event.PriceBand(0, now, symbol, state.luldReference, state.lowerBand, state.upperBand)
+            : state.lastBand;
     }
 
     /** The symbol's Limit Up-Limit Down state (NORMAL without bands or outside continuous trading). */
@@ -2023,10 +2035,21 @@ public final class Venue {
         if (state.phase == Phase.CONTINUOUS) state.lastContinuousBid = state.book.displayedBestPrice(Side.BUY);
         state.phase = phase;
         state.limitsDirty = true; // bands apply in continuous trading only
-        emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
+        // The new bands are set first, so whoever sees continuous trading start sees its bands, not the
+        // old ones; their event follows the phase change.
         if (phase == Phase.CONTINUOUS) {
+            state.deferBand = true;
             startBands(state);
-        } else if (state.limitState != LimitState.NORMAL) {
+            state.deferBand = false;
+        }
+        emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
+        if (state.bandPending) {
+            state.bandPending = false;
+            state.lastBand = new Event.PriceBand(seq(), now, state.instrument.symbol(), state.luldReference,
+                state.lowerBand, state.upperBand);
+            emit(state.lastBand);
+        }
+        if (phase != Phase.CONTINUOUS && state.limitState != LimitState.NORMAL) {
             state.limitState = LimitState.NORMAL;
             state.limitSince = null;
             state.limitBand = null;
@@ -2562,6 +2585,11 @@ public final class Venue {
         int shortSaleTestThrough;
         /** A trade that starts the short sale price test once the current order or auction is done. */
         BigDecimal triggeredAt;
+        /**
+         * The last floor the price test held short sales at today: with no bid, an order it holds
+         * stays there, while one held only by a band still follows the band.
+         */
+        BigDecimal lastShortFloor;
         /** The best bid when continuous trading last ended: re-pricing short sales in a call phase. */
         BigDecimal lastContinuousBid;
         boolean repricing;
@@ -2595,6 +2623,9 @@ public final class Venue {
         /** The price of the last auction (null if it did not trade), until continuous trading starts after it. */
         BigDecimal uncrossPrice;
         Event.PriceBand lastBand;
+        /** Continuous trading is starting: its bands are sent after the phase change. */
+        boolean deferBand;
+        boolean bandPending;
         /**
          * The bands or the phase changed (or a post-only order is waiting to move back): resting
          * orders may need to move. Without it, a deep book is not walked on every update.

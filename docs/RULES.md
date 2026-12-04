@@ -435,7 +435,10 @@ unless an instrument sets `luld: 1` or `luld: 2` (the Plan's Tier 1 and Tier 2 N
   enough, it trades with what it reaches, as a new order at that price would. An amend through a
   band is accepted at the band. A post-only order is judged at the price asked for, as under the
   short sale price test, and does not move back to a price where it would trade. A short sale
-  under the price test rests at the higher of the lower band and one tick above the bid. A
+  under the price test rests at the higher of the lower band and one tick above the bid; with no
+  bid, one the test held stays where it is, while one held only by the band follows it. An amend
+  that changes only the limit of an order held at the band keeps its time priority, since its
+  working price does not change. A
   midpoint peg is held inside the bands (a buy peg at most the upper band). Market orders and
   IOC and FOK orders trade up to the band; what cannot trade inside it is cancelled
   (`PRICE_BAND`), as at NYSE and Cboe (Nasdaq posts a market order's remainder at the band
@@ -454,17 +457,24 @@ unless an instrument sets `luld: 1` or `luld: 2` (the Plan's Tier 1 and Tier 2 N
   from the lower band less 5% (less $0.15 at $3.00 or less) to the upper band; for a limit up,
   from the lower band to the upper band plus as much. If its price is outside them, the pause is
   extended by five minutes and the collar on that side widened by the same step, again and again
-  (a new `VolatilityInterruption`, its price the auction price). A pause that starts in the last
-  10 minutes before the closing call is not reopened: it lasts until the closing call, which takes
-  over as for any interruption. At one instant, these checks come after the end of an
-  interruption and before background flow.
+  (a new `VolatilityInterruption`, its price the auction price, and a new `SecurityStatus` with
+  the new end). There is no reopening in the last 10 minutes before the closing call (after 3:50
+  p.m. on the default schedule, as the Plan's 12th Amendment has it): a pause or extension that
+  would end then lasts until the closing call, which takes over as for any interruption. When
+  continuous trading starts again, the new bands are set before the phase change, so its
+  `SecurityStatus` already carries them; the `PriceBand` event follows the `PhaseChanged`. At one
+  instant, these checks come after the end of an interruption and before background flow.
 - **Outside continuous trading** there are no bands: in auctions, halts and pauses orders work at
   their own limits, and a limit state ends when continuous trading does.
 
 Simplifications: the bands are this venue's own, from its own trades and quotes, where the Plan's
 come from the consolidated tape and the national best bid and offer; no straddle state; no
 tripled bands after a failed reopening; reopening after a regulatory halt uses the halt's auction
-price rather than the five-minute rule; leveraged ETP multipliers and the overnight bands
+price rather than the five-minute rule, and with no opening price the previous close is the
+reference at once (the Plan waits five minutes and takes their mean); each start of continuous
+trading begins a new five-minute window; a pause is extended only for an auction price outside
+the collars (Nasdaq also counts unexecuted market orders as an imbalance); busted and corrected
+trades stay in the five-minute mean at their original price; leveraged ETP multipliers and the overnight bands
 (Section VIII, from December 2026) are not modelled. A limit state ends when the quote leaves the
 band, which here happens only by execution or cancellation, as the Plan requires.
 
@@ -639,7 +649,8 @@ SecurityStatusReqID (324) is echoed, and TransactTime is the venue's virtual tim
 
 With Limit Up-Limit Down bands in effect, HighPx (332) and LowPx (333) carry the upper and lower
 band, and Text adds them and any limit state ("; price band 95.00 - 105.00; limit up"). A
-subscriber gets a new message each time the bands change or a limit state starts or ends.
+subscriber gets a new message each time the bands change, a limit state starts or ends, or a
+trading pause is extended (with its new end in Text).
 
 FIX 4.4 has no pre-close value, so the closing call is 21 as well; 625 tells the two apart. The
 FIX 4.2 SecurityStatus has no 21, 625 or Text, so a 4.2 subscriber gets the call phases without a

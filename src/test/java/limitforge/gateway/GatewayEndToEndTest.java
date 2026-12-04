@@ -1670,14 +1670,35 @@ public class GatewayEndToEndTest {
             Message oldNow = old.next(MsgType.SECURITY_STATUS);         // arrives only if valid FIX 4.2
             assertEquals(0, new BigDecimal("105.00").compareTo(oldNow.getDecimal(332)));
 
-            // A buy through the upper band rests at it: the best bid is at the band, a limit up.
-            client.send(newOrder("U1", '1', 10, "110.00"));
+            // A sell through the lower band rests at it: the best offer is at the band, a limit down.
+            client.send(newOrder("U1", '2', 10, "90.00"));
             assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
             Message moved = client.next(MsgType.EXECUTION_REPORT);
-            assertEquals(0, new BigDecimal("105.00").compareTo(moved.getDecimal(44)), "re-priced to the band: " + moved);
-            assertEquals("REPRICED 110.00 -> 105.00 (price band; own limit 110.00)", moved.getString(58));
-            Message limitUp = client.next(MsgType.SECURITY_STATUS);
-            assertTrue(limitUp.getString(58).endsWith("; limit up"), limitUp.getString(58));
+            assertEquals(0, new BigDecimal("95.00").compareTo(moved.getDecimal(44)), "re-priced to the band: " + moved);
+            assertEquals("REPRICED 90.00 -> 95.00 (price band; own limit 90.00)", moved.getString(58));
+            Message limitDown = client.next(MsgType.SECURITY_STATUS);
+            assertTrue(limitDown.getString(58).endsWith("; limit down"), limitDown.getString(58));
+
+            // 15 seconds later: a pause, without bands; the order works at its own limit in the auction.
+            post(started, "/clock", "{\"to\": \"10:00:15\"}");
+            Message paused = client.next(MsgType.SECURITY_STATUS);
+            assertEquals(2, paused.getInt(326));
+            assertFalse(paused.isSetField(332), "no bands in a pause");
+            assertTrue(paused.getString(58).contains("at 10:05:15"), paused.getString(58));
+            assertEquals('D', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            // The auction would price at 90.10, below the 90.25 collar: extended, and subscribers are told the new end.
+            post(started, "/steps", "{\"buy\": {\"id\": \"Y\", \"by\": \"FUND\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"90.10\"}}");
+            post(started, "/clock", "{\"to\": \"10:05:15\"}");
+            Message extended = client.next(MsgType.SECURITY_STATUS);
+            assertTrue(extended.getString(58).contains("at 10:10:15"), extended.getString(58));
+            // Reopened at 90.10 (U1 filled): one status, already with the new bands around 90.10.
+            post(started, "/clock", "{\"to\": \"10:10:15\"}");
+            assertEquals('F', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            Message reopened = client.next(MsgType.SECURITY_STATUS);
+            assertEquals(3, reopened.getInt(326));
+            assertEquals(0, new BigDecimal("94.61").compareTo(reopened.getDecimal(332)), reopened.toString());
+            assertEquals(0, new BigDecimal("85.60").compareTo(reopened.getDecimal(333)), reopened.toString());
+            assertNull(client.inbox.poll(500, TimeUnit.MILLISECONDS), "no second status with the same bands");
         } finally {
             started.close();
         }
@@ -2173,6 +2194,16 @@ public class GatewayEndToEndTest {
 
     private JsonNode post(String path, String body) throws Exception {
         return Json.JSON.readTree(http.send(request("POST", path, body), HttpResponse.BodyHandlers.ofString()).body());
+    }
+
+    /** POST to another venue started by the test. */
+    private JsonNode post(LiveVenue venue, String path, String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + venue.httpPort() + path))
+            .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        JsonNode answer = Json.JSON.readTree(http.send(request, HttpResponse.BodyHandlers.ofString()).body());
+        assertTrue(answer.path("ok").asBoolean(true), answer.toString());
+        return answer;
     }
 
     private JsonNode get(String path) throws Exception {

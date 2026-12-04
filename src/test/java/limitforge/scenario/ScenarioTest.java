@@ -1014,6 +1014,55 @@ class ScenarioTest {
     }
 
     @Test
+    void limitUpLimitDownCasesFromTheReview() {
+        // A short sale held at the band (no bid, so no price test floor) follows the band as a long sale does.
+        passes("""
+            venue: {start: "15:30:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - restrictShortSales: XYZ
+              - sell: {id: SS, by: A, qty: 100, price: "40.00", short: true, hidden: true}
+              - sell: {id: LS, by: B, qty: 100, price: "40.00", hidden: true}
+              - expect: {orders: {SS: {price: "47.50"}, LS: {price: "47.50"}}}
+              - at: "15:36:00"
+              - expect:
+                  events: [{type: PriceBand, lower: "45.00", upper: "55.00"}]
+                  orders: {SS: {price: "45.00"}, LS: {price: "45.00"}}
+            """);
+        // Held by the price test, a short sale still stays where it is when the bid goes away.
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - restrictShortSales: XYZ
+              - buy: {id: BID, by: MM, qty: 100, price: "49.00"}
+              - sell: {id: SS, by: A, qty: 100, price: "48.00", short: true}
+              - expect: {orders: {SS: {price: "49.01"}}}
+              - cancel: {id: BID, by: MM}
+              - expect: {orders: {SS: {price: "49.01"}}}
+            """);
+        // A pause whose reopening would come after 15:50 does not reopen: it runs into the closing call.
+        passes("""
+            venue: {start: "15:46:45"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - sell: {id: S1, by: MM, qty: 100, price: "40.00"}
+              - at: "15:47:00"
+              - expect: {events: [{type: VolatilityInterruption, range: LULD, endsAt: "16:00:00"}]}
+              - buy: {id: B1, by: X, qty: 100, price: "46.00"}
+              - at: "15:53:00"
+              - expect: {phase: VOLATILITY_INTERRUPTION, noTrades: true}
+              - at: "16:00:00"
+              - expect: {phase: CLOSING_CALL}
+            """);
+        // explain says why a long sale was re-priced: the band, not the short sale price test.
+        ScenarioRunner.Result luld = ScenarioRunner.run(ScenarioParser.parse(Path.of("examples/luld.yaml")));
+        String dump = String.join("\n", Explainer.explain(luld.venue(), Expectations.findOrder(luld.venue(), "DUMP2")));
+        assertTrue(dump.contains("priced through the Limit Up-Limit Down lower band"), dump);
+        assertFalse(dump.contains("under the short sale price test"), dump);
+    }
+
+    @Test
     void hiddenOrderCasesFromTheReview() {
         String head = """
             venue: {start: "10:00:00"}

@@ -30,6 +30,8 @@ final class SecurityStatusFeed {
     /** key participant + '\0' + SecurityStatusReqID */
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
     private final Map<String, Phase> lastPhase = new HashMap<>();
+    /** The bands and limit state in the last status sent to a symbol's subscribers. */
+    private final Map<String, String> sentBands = new HashMap<>();
     /** Instruments that have been in continuous trading today: only those can "resume". */
     private final java.util.Set<String> continuousToday = new java.util.HashSet<>();
 
@@ -62,15 +64,26 @@ final class SecurityStatusFeed {
 
     void onEvent(Event event, Venue venue) {
         if (event instanceof Event.DayStarted) continuousToday.clear();
-        // An interruption extended until resumed changes no phase, but its end time is gone.
-        if (event instanceof Event.VolatilityInterruption vi && vi.endsAt() == null
+        // The venue's first phases came before this feed saw any event (a venue started in continuous
+        // trading): learn the phase the first time the symbol shows up, so a resume is still a resume.
+        String symbol = event.symbol();
+        if (symbol != null && !lastPhase.containsKey(symbol) && !(event instanceof Event.PhaseChanged)) {
+            lastPhase.put(symbol, venue.phase(symbol));
+            if (venue.phase(symbol) == Phase.CONTINUOUS) continuousToday.add(symbol);
+        }
+        // An interruption extended until resumed, or a Limit Up-Limit Down pause extended by five
+        // minutes, changes no phase, but its end time does.
+        if (event instanceof Event.VolatilityInterruption vi && (vi.endsAt() == null || "LULD".equals(vi.range()))
             && venue.phase(vi.symbol()) == Phase.VOLATILITY_INTERRUPTION) {
             publish(vi.symbol(), venue, false);
             return;
         }
         // New Limit Up-Limit Down bands or a limit state: the same status with the new band prices.
+        // Not again when the status just sent already had them (the phase change that started continuous trading).
         if (event instanceof Event.PriceBand || event instanceof Event.LimitStateChanged) {
-            if (venue.phase(event.symbol()) == Phase.CONTINUOUS) publish(event.symbol(), venue, false);
+            if (venue.phase(event.symbol()) == Phase.CONTINUOUS && !bandKey(event.symbol(), venue).equals(sentBands.get(event.symbol()))) {
+                publish(event.symbol(), venue, false);
+            }
             return;
         }
         if (!(event instanceof Event.PhaseChanged change)) return;
@@ -81,7 +94,14 @@ final class SecurityStatusFeed {
         publish(change.symbol(), venue, resumed);
     }
 
+    /** The bands and limit state a status for the symbol carries now ("" without bands). */
+    private static String bandKey(String symbol, Venue venue) {
+        Event.PriceBand band = venue.priceBand(symbol);
+        return band == null ? "" : band.lower().toPlainString() + "/" + band.upper().toPlainString() + "/" + venue.limitState(symbol);
+    }
+
     private void publish(String symbol, Venue venue, boolean resumed) {
+        sentBands.put(symbol, bandKey(symbol, venue));
         for (Subscription sub : subscriptions.values()) {
             if (sub.symbol().equals(symbol)) {
                 gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), sub.symbol(), venue, resumed));
