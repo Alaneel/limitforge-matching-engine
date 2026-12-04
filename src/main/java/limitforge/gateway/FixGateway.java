@@ -66,6 +66,7 @@ final class FixGateway implements Application {
     private final AtomicLong execIds = new AtomicLong();
     private final LocalDate sessionDate = LocalDate.now(ZoneOffset.UTC);
     private final MarketDataFeed marketData = new MarketDataFeed(this, sessionDate);
+    private final SecurityStatusFeed securityStatus = new SecurityStatusFeed(this, sessionDate);
     private SocketAcceptor acceptor;
     private int port;
 
@@ -256,6 +257,14 @@ final class FixGateway implements Application {
                     marketData.request(message, participant, sessionId, venue);
                 } catch (FieldNotFound e) {
                     throw new IllegalArgumentException("MarketDataRequest is missing tag " + e.field, e);
+                }
+                return null;
+            });
+            case MsgType.SECURITY_STATUS_REQUEST -> live.query(venue -> {
+                try {
+                    securityStatus.request(message, participant, sessionId, venue);
+                } catch (FieldNotFound e) {
+                    throw new IllegalArgumentException("SecurityStatusRequest is missing tag " + e.field, e);
                 }
                 return null;
             });
@@ -469,6 +478,7 @@ final class FixGateway implements Application {
 
     void onEvent(Event event, Venue venue) {
         marketData.onEvent(event);
+        securityStatus.onEvent(event, venue);
         Message message = toFix(event, venue);
         if (message == null) return;
         String participant = participantOf(event);
@@ -485,12 +495,14 @@ final class FixGateway implements Application {
     /** Event-loop thread. */
     void marketDataDisconnected(String participant) {
         marketData.disconnected(participant);
+        securityStatus.disconnected(participant);
     }
 
     /** Event-loop thread: the venue was reset; subscribers get a fresh snapshot. */
     void marketDataReset(Venue venue) {
         marketData.reset();
         marketData.flush(venue);
+        securityStatus.reset(venue);
     }
 
     /**
