@@ -1,0 +1,113 @@
+package limitforge.scenario;
+
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.List;
+import limitforge.core.Instrument;
+import limitforge.core.NewOrder;
+import limitforge.core.OrderType;
+import limitforge.core.Participant;
+import limitforge.core.Side;
+import limitforge.core.VenueConfig;
+
+/** Writes a configuration and a list of steps back out as a scenario file that {@link ScenarioParser} reads. */
+public final class ScenarioWriter {
+    private ScenarioWriter() {
+    }
+
+    public static String write(String name, String description, VenueConfig config, List<Step> steps) {
+        ObjectNode root = Json.object();
+        root.put("name", name);
+        if (description != null) root.put("description", description);
+        ObjectNode venue = root.putObject("venue");
+        venue.put("start", Json.time(config.startTime()));
+        venue.put("open", Json.time(config.schedule().open()));
+        venue.put("closingCall", Json.time(config.schedule().closingCall()));
+        venue.put("close", Json.time(config.schedule().close()));
+        venue.put("stp", config.defaultStpMode().name());
+        venue.put("autoRegister", config.autoRegister());
+        ArrayNode instruments = root.putArray("instruments");
+        for (Instrument instrument : config.instruments()) {
+            ObjectNode node = instruments.addObject();
+            node.put("symbol", instrument.symbol());
+            node.put("tick", instrument.tickSize());
+            node.put("lot", instrument.lotSize());
+            if (instrument.currency() != null) node.put("currency", instrument.currency());
+            if (instrument.referencePrice() != null) node.put("reference", instrument.referencePrice());
+            if (instrument.collarPercent() != null) node.put("collarPercent", instrument.collarPercent());
+        }
+        if (!config.participants().isEmpty()) {
+            ArrayNode participants = root.putArray("participants");
+            for (Participant participant : config.participants()) {
+                ObjectNode node = participants.addObject();
+                node.put("id", participant.id());
+                if (!participant.stpGroup().equals(participant.id())) node.put("stpGroup", participant.stpGroup());
+                if (participant.stpMode() != null) node.put("stp", participant.stpMode().name());
+                if (participant.positionCheck()) node.put("positionCheck", true);
+                if (!participant.currencies().isEmpty()) {
+                    ArrayNode currencies = node.putArray("currencies");
+                    participant.currencies().forEach(currencies::add);
+                }
+                if (participant.maxOrderQty() > 0) node.put("maxOrderQty", participant.maxOrderQty());
+                if (!participant.positions().isEmpty()) {
+                    ObjectNode positions = node.putObject("positions");
+                    participant.positions().forEach(positions::put);
+                }
+            }
+        }
+        ArrayNode out = root.putArray("steps");
+        for (Step step : steps) out.add(step(step));
+        try {
+            return Json.YAML.writeValueAsString(root);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static ObjectNode step(Step step) {
+        ObjectNode node = Json.object();
+        if (step.at() != null) node.put("at", Json.time(step.at()));
+        Command command = step.command();
+        if (command instanceof Command.Submit submit) {
+            NewOrder order = submit.order();
+            ObjectNode body = node.putObject(order.side() == Side.BUY ? "buy" : "sell");
+            body.put("id", order.clOrdId());
+            body.put("by", order.participant());
+            body.put("symbol", order.symbol());
+            body.put("qty", order.quantity());
+            if (order.price() != null) body.put("price", order.price());
+            if (order.orderType() == OrderType.LIMIT && order.price() == null) body.put("type", "LIMIT");
+            if (order.orderType() == OrderType.MARKET && order.price() != null) body.put("type", "MARKET");
+            body.put("tif", order.timeInForce().name());
+            if (order.stpMode() != null) body.put("stp", order.stpMode().name());
+        } else if (command instanceof Command.Cancel cancel) {
+            ObjectNode body = node.putObject("cancel");
+            body.put("id", cancel.clOrdId());
+            body.put("by", cancel.participant());
+            if (cancel.as() != null) body.put("as", cancel.as());
+        } else if (command instanceof Command.Amend amend) {
+            ObjectNode body = node.putObject("amend");
+            body.put("id", amend.clOrdId());
+            body.put("by", amend.participant());
+            body.put("as", amend.as());
+            if (amend.quantity() != null) body.put("qty", amend.quantity());
+            if (amend.price() != null) body.put("price", amend.price());
+        } else if (command instanceof Command.Halt halt) {
+            node.put("halt", halt.symbol());
+        } else if (command instanceof Command.Resume resume) {
+            node.put("resume", resume.symbol());
+        } else if (command instanceof Command.FailNext fail) {
+            ObjectNode body = node.putObject("failNext");
+            body.put("by", fail.participant());
+            body.put("count", fail.count());
+            if (fail.text() != null) body.put("text", fail.text());
+        } else if (command instanceof Command.CancelAll all) {
+            ObjectNode body = node.putObject("cancelAll");
+            body.put("by", all.participant());
+            if (all.reason() != limitforge.core.CancelReason.ADMIN) body.put("reason", all.reason().name());
+        } else if (command instanceof Command.Expect expect) {
+            node.set("expect", expect.spec());
+        }
+        return node;
+    }
+}

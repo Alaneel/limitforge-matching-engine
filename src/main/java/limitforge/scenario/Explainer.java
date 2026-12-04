@@ -1,0 +1,163 @@
+package limitforge.scenario;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import limitforge.core.AuctionType;
+import limitforge.core.BookLevel;
+import limitforge.core.Event;
+import limitforge.core.OrderType;
+import limitforge.core.OrderView;
+import limitforge.core.Phase;
+import limitforge.core.Side;
+import limitforge.core.Venue;
+
+/**
+ * Answers "what happened to this order, and why is it (not) filled?" from the event log and the
+ * venue's current state.
+ */
+public final class Explainer {
+    private Explainer() {
+    }
+
+    public static List<String> explain(Venue venue, OrderView order) {
+        List<String> lines = new ArrayList<>();
+        String label = order.clOrdIds().get(0);
+        long enteredQty = order.quantity();
+        BigDecimal enteredPrice = order.price();
+        long acceptedSeq = 0;
+        for (Event event : venue.events()) {
+            if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
+                enteredQty = e.quantity();
+                enteredPrice = e.price();
+                acceptedSeq = e.seq();
+                break;
+            }
+        }
+        lines.add(label + ": " + order.side().name().toLowerCase() + " " + enteredQty + " " + order.symbol() + " @ "
+            + EventText.price(enteredPrice) + " " + order.timeInForce() + " by " + order.participant()
+            + " (venue order " + order.orderId() + ")");
+        Map<Long, Event.Trade> trades = new HashMap<>();
+        boolean done = false;
+        for (Event event : venue.events()) {
+            if (done) break;
+            if (event instanceof Event.Trade trade) trades.put(trade.tradeId(), trade);
+            if (event instanceof Event.AuctionCompleted auction && auction.symbol().equals(order.symbol())
+                && auction.seq() > acceptedSeq) {
+                String note = auctionNote(order, auction, venue);
+                if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
+            }
+            String note = describeFor(order, event, trades);
+            if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
+            done = endsOrder(order, event);
+        }
+        lines.add("  now: " + order.status() + ", filled " + order.cumQty() + ", leaves " + order.leavesQty()
+            + (order.avgPrice() == null ? "" : ", avg " + order.avgPrice().toPlainString()));
+        if (!order.status().isDone()) lines.addAll(whyResting(venue, order));
+        return lines;
+    }
+
+    private static boolean endsOrder(OrderView order, Event event) {
+        if (event instanceof Event.Fill e) return e.orderId() == order.orderId() && e.status().isDone();
+        if (event instanceof Event.OrderCancelled e) return e.orderId() == order.orderId();
+        if (event instanceof Event.OrderReplaced e) return e.orderId() == order.orderId() && e.status().isDone();
+        return false;
+    }
+
+    private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades) {
+        if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
+            return "accepted";
+        }
+        if (event instanceof Event.Fill e && e.orderId() == order.orderId()) {
+            Event.Trade trade = trades.get(e.tradeId());
+            String contra = trade == null ? "?" : order.side() == Side.BUY ? trade.seller() : trade.buyer();
+            String how = switch (e.liquidity()) {
+                case AUCTION -> "in the " + (trade == null ? "" : trade.auction().name().toLowerCase() + " ") + "auction";
+                case MAKER -> "resting, hit by an incoming order";
+                case TAKER -> "on arrival against the book";
+            };
+            return "filled " + e.quantity() + " @ " + e.price().toPlainString() + " against " + contra + " (" + how
+                + "), leaves " + e.leavesQty();
+        }
+        if (event instanceof Event.OrderReplaced e && e.orderId() == order.orderId()) {
+            return "amended (" + e.origClOrdId() + " → " + e.clOrdId() + ") to " + e.quantity() + " @ " + e.price().toPlainString()
+                + (e.priorityKept() ? ", kept its place in the queue (quantity only went down)"
+                    : ", went to the back of the queue (price changed or quantity went up)");
+        }
+        if (event instanceof Event.OrderCancelled e && e.orderId() == order.orderId()) {
+            return "cancelled " + e.cancelledQty() + ": " + switch (e.reason()) {
+                case REQUESTED -> "by its owner";
+                case IOC_REMAINDER -> "immediate-or-cancel remainder";
+                case FOK_UNFILLED -> "fill-or-kill could not be filled completely on arrival";
+                case NO_LIQUIDITY -> "market order ran out of liquidity";
+                case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
+                case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
+                case EXPIRED -> "day order expired at the close";
+                case ADMIN -> "cancelled by the venue operator";
+                case CANCEL_ON_DISCONNECT -> "owner's session disconnected";
+            };
+        }
+        if (event instanceof Event.CancelRejected e && e.participant().equals(order.participant())
+            && order.clOrdIds().contains(e.origClOrdId())) {
+            return e.responseTo().name().toLowerCase() + " request rejected: " + e.code() + " (" + e.text() + ")";
+        }
+        return null;
+    }
+
+    private static String auctionNote(OrderView order, Event.AuctionCompleted auction, Venue venue) {
+        if (auction.price() == null) {
+            return auction.auction().name().toLowerCase() + " auction did not uncross: " + auction.explanation();
+        }
+        boolean eligible = order.orderType() == OrderType.MARKET || (order.side() == Side.BUY
+            ? order.price().compareTo(auction.price()) >= 0 : order.price().compareTo(auction.price()) <= 0);
+        String head = auction.auction().name().toLowerCase() + " auction at " + auction.price().toPlainString() + " ("
+            + auction.rule() + ")";
+        if (!eligible) {
+            return head + ": not executable, its limit " + order.price().toPlainString() + " is "
+                + (order.side() == Side.BUY ? "below" : "above") + " the auction price";
+        }
+        boolean filledHere = false;
+        for (Event event : venue.events()) {
+            if (event instanceof Event.Fill fill && fill.orderId() == order.orderId()
+                && fill.liquidity() == limitforge.core.Liquidity.AUCTION && fill.time().equals(auction.time())
+                && fill.seq() > auction.seq()) {
+                filledHere = true;
+            }
+        }
+        if (!filledHere && auction.surplusSide() == order.side()) {
+            return head + ": executable but unfilled — its side had a surplus of " + auction.surplusQty()
+                + " and orders with better price or earlier time came first";
+        }
+        return filledHere ? head + ": " + auction.explanation() : null;
+    }
+
+    private static List<String> whyResting(Venue venue, OrderView order) {
+        List<String> lines = new ArrayList<>();
+        Phase phase = venue.phase(order.symbol());
+        if (order.timeInForce().name().equals("AT_THE_CLOSE") && phase != Phase.CLOSING_CALL && phase != Phase.CLOSED) {
+            lines.add("  why: at-the-close orders wait, hidden, for the closing call (" + AuctionType.CLOSING + " auction)");
+        } else if (order.orderType() == OrderType.LIMIT && order.leavesQty() > 0) {
+            List<BookLevel> own = venue.depth(order.symbol(), order.side());
+            long betterPriced = 0;
+            for (BookLevel level : own) {
+                boolean better = order.side() == Side.BUY ? level.price().compareTo(order.price()) > 0
+                    : level.price().compareTo(order.price()) < 0;
+                if (better) betterPriced += level.quantity();
+            }
+            List<BookLevel> contra = venue.depth(order.symbol(), order.side().opposite());
+            String opposite = contra.isEmpty() ? "no " + (order.side() == Side.BUY ? "offers" : "bids")
+                : "best " + (order.side() == Side.BUY ? "offer" : "bid") + " " + contra.get(0).price().toPlainString();
+            lines.add("  why: resting at " + order.price().toPlainString() + " with " + order.queueAhead()
+                + " ahead at the same price and " + betterPriced + " at better prices; " + opposite + " (" + phase + ")");
+            if (phase == Phase.CONTINUOUS && !contra.isEmpty()) {
+                BigDecimal best = contra.get(0).price();
+                lines.add("  needs: a " + (order.side() == Side.BUY ? "seller at " : "buyer at ")
+                    + order.price().toPlainString() + (order.side() == Side.BUY ? " or lower" : " or higher")
+                    + " (the book is " + best.subtract(order.price()).abs().toPlainString() + " away)");
+            }
+        }
+        return lines;
+    }
+}

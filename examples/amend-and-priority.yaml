@@ -1,0 +1,40 @@
+name: Cancel/replace and time priority
+description: >
+  Reducing quantity keeps an order's place in the queue; raising quantity or changing price
+  sends it to the back (as in Binance's "keep priority" amend). Replacing below
+  the filled quantity completes the order (FIX 4.4 order state matrix C.3.b). Each replace
+  gets a new ClOrdID; the order can be found by any of them.
+venue: {start: "10:00:00", open: "09:30:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", lot: 1, currency: USD}
+steps:
+  - sell: {id: A1, by: A, symbol: XYZ, qty: 100, price: "10.00"}
+  - sell: {id: B1, by: B, symbol: XYZ, qty: 100, price: "10.00"}
+  - sell: {id: C1, by: C, symbol: XYZ, qty: 100, price: "10.00"}
+  - expect:
+      orders: {A1: {ahead: 0}, B1: {ahead: 100}, C1: {ahead: 200}}
+
+  - amend: {id: A1, by: A, qty: 50}           # smaller: keeps its place
+  - amend: {id: B1, by: B, qty: 200}          # larger: back of the queue
+  - expect:
+      events:
+        - {type: OrderReplaced, id: "A1#2", priorityKept: true}
+        - {type: OrderReplaced, id: "B1#2", priorityKept: false}
+      orders: {A1: {ahead: 0, leaves: 50}, C1: {ahead: 50}, B1: {ahead: 150}}
+      book: {asks: [["10.00", 350]]}
+
+  - buy: {id: T1, by: T, symbol: XYZ, qty: 120, price: "10.00"}
+  - expect:
+      trades:
+        - {qty: 50, seller: A}
+        - {qty: 70, seller: C}
+
+  - cancel: {id: A1, by: A}
+  - expect:
+      events: [{type: CancelRejected, code: TOO_LATE}]
+
+  # C has 70 filled; replacing down to 60 leaves nothing to work, so the order is done.
+  - amend: {id: C1, by: C, qty: 60}
+  - expect:
+      orders: {C1: {status: FILLED, cum: 70, leaves: 0}}
+      book: {asks: [["10.00", 200]]}

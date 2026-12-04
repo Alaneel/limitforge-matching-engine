@@ -1,15 +1,15 @@
+# A test venue for your trading system: FIX on localhost:9876, control API on localhost:8080.
+# Point your FIX engine at it with TargetCompID=LIMITFORGE; your SenderCompID is your participant id.
 services:
-  api:
-    build:
-      context: .
-    image: limitforge-api:local
+  venue:
+    build: .
+    image: limitforge:local
+    command: ["serve", "--bind", "0.0.0.0", "--venue", "/app/examples/closing-auction-imbalance.yaml"]
     ports:
+      - "127.0.0.1:9876:9876"
       - "127.0.0.1:8080:8080"
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

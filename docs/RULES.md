@@ -1,0 +1,141 @@
+# Market model
+
+What LimitForge does, and where each rule comes from. The goal is a venue that behaves like a
+real one in the ways that break client software; where LimitForge simplifies, this page says so.
+
+## Trading day
+
+| Time | Phase | What happens |
+| --- | --- | --- |
+| `start` … `open` | `OPENING_CALL` | Orders are collected without matching; indicative prices are published. |
+| `open` | opening auction | One uncrossing at a single price, then `CONTINUOUS`. Unfilled market and at-the-open orders are cancelled (`AUCTION_REMAINDER`). |
+| `open` … `closingCall` | `CONTINUOUS` | Price-time priority matching. At-the-close orders are held, hidden. |
+| `closingCall` … `close` | `CLOSING_CALL` | Held at-the-close orders join; collection without matching; indications. |
+| `close` | closing auction | Uncrossing, then `CLOSED`. Unfilled market and at-the-close orders end with `AUCTION_REMAINDER`, DAY orders expire, GTC orders stay. |
+
+A **halt** (`HALTED`) is a call phase: orders are accepted and indications published, but nothing
+trades. **Resume** runs a re-opening auction and returns to continuous trading.
+
+Simplifications: there is one trading day; call phases end exactly on schedule (Xetra ends them
+at a random point after a minimum duration — LimitForge does not, to stay deterministic); there
+are no volatility interruptions or extended auctions.
+
+## Orders
+
+- Types: limit, market. Time in force: DAY, GTC, IOC, FOK (continuous trading only), at-the-open
+  (opening call only), at-the-close.
+- A market order that finds no liquidity in continuous trading is cancelled (`NO_LIQUIDITY`); an
+  IOC remainder is cancelled (`IOC_REMAINDER`); a FOK that cannot fill completely is cancelled
+  without trading (`FOK_UNFILLED`).
+- Admission checks, in order: known participant, ClOrdID present and unused, known symbol, side,
+  injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
+  within the collar around the reference price), currency permitted, maximum order quantity,
+  phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
+  failing check is the reject code.
+- The reference price is the instrument's configured reference until the first trade, then the
+  last trade price (auction or continuous).
+
+## Auction price
+
+From Deutsche Börse, *T7 Release 14.1 Market Model for the Trading Venue Xetra*, §8.1.1 (the
+auction process) and §11.1.1 (the price rules) with the worked examples in §11.1.2:
+
+1. The price with the **maximum executable volume**.
+2. If several: the one with the **minimum surplus** (unmatched quantity at that price).
+3. If several: if the surplus is on the buy side at all of them, the **highest**; if on the sell
+   side at all of them, the **lowest**.
+4. Otherwise the reference price decides. If the surplus is on the buy side at some prices and
+   on the sell side at others, the range first narrows to the prices from the highest one with a
+   buy surplus to the lowest one with a sell surplus ("the lowest limit with an ask surplus or the
+   highest limit with a bid surplus is chosen", §11.1.1). Then: the **reference price** if it lies
+   within the range; the highest price if the reference is at or above it; the lowest if at or
+   below. If there is no surplus at any of the prices, the same applies to the whole range.
+5. If only market orders can execute, the reference price.
+
+Every tick is a candidate, not only order limits, so rule 4 can produce a price at which no order
+was entered. LimitForge evaluates the book as price ranges (including the unbounded ranges above
+the highest and below the lowest limit), which is exact and fast. `AuctionCompleted` events carry
+the rule that decided, a sentence explaining it, and the full candidate table.
+[AuctionClearingTest](../src/test/java/limitforge/core/AuctionClearingTest.java) checks each
+worked example from the Xetra document.
+
+Allocation: market orders first, then by price, then by time. Self-trade prevention does not apply
+to auction executions.
+
+**Indications** (`AuctionIndication`) are published whenever the indicative price, paired quantity,
+surplus or reference price changes during a call phase — the content of Nasdaq's Net Order
+Imbalance Indicator (paired shares, imbalance shares and side, reference price; *Nasdaq
+TotalView-ITCH 5.0*, §1.6), without NOII's fixed 10-second/1-second cadence.
+
+## Self-trade prevention
+
+Self-trade prevention applies when the **incoming** order's mode is not `NONE` and the resting
+order belongs to the same `stpGroup` (by default each participant is its own group). The mode
+comes from the order, else the participant, else the venue (`venue.stp`, default `NONE`) — so
+putting participants in one group has no effect until a mode is set. Continuous trading only. As
+on Binance Spot and Coinbase Exchange, the incoming order's mode decides:
+
+| Mode | Effect | Binance | Coinbase |
+| --- | --- | --- | --- |
+| `CANCEL_TAKER` | cancel the incoming order's remainder | `EXPIRE_TAKER` | `cn` |
+| `CANCEL_MAKER` | cancel the resting order, keep matching | `EXPIRE_MAKER` | `co` |
+| `CANCEL_BOTH` | cancel both | `EXPIRE_BOTH` | `cb` |
+
+Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implemented.
+
+## Cancel and replace
+
+- Reducing quantity keeps time priority; increasing quantity or changing price loses it
+  (as in Binance's keep-priority amend; other venues' rules were not checked).
+- Replacing to a quantity at or below the filled quantity completes the order: `ExecType=Replaced`,
+  `OrdStatus=Filled`, `OrderQty=CumQty` (FIX 4.4 order state change matrices, scenario C.3.b).
+- Cancelling or replacing a finished order is rejected `TOO_LATE`; an unknown order `UNKNOWN_ORDER`.
+  Market orders cannot be replaced.
+
+## FIX 4.4 mapping
+
+| Event | Message | Key fields |
+| --- | --- | --- |
+| accepted | ExecutionReport | ExecType=0 New |
+| fill | ExecutionReport | ExecType=F Trade, LastPx, LastQty, LastLiquidityInd (1 added, 2 removed; omitted for auction fills), SecondaryExecID shared by both sides of the trade |
+| replaced | ExecutionReport | ExecType=5, OrigClOrdID |
+| cancelled | ExecutionReport | ExecType=4, Text = reason |
+| expired | ExecutionReport | ExecType=C |
+| rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
+| cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
+
+Inbound messages are validated against the standard FIX 4.4 dictionary, and outbound messages
+stay within it, because client engines that validate reject anything else (the whole message, not
+just the field). So the trade id goes in SecondaryExecID (527), since `TrdMatchID` (880) is not
+part of the FIX 4.4 ExecutionReport; and auction fills carry no LastLiquidityInd, since FIX 4.4
+defines no auction value for it.
+
+An OrderCancelReplaceRequest may change quantity and price only. A changed OrdType or
+TimeInForce, or a fractional OrderQty, is refused with an OrderCancelReject rather than ignored.
+
+Fault injection: `POST /faults {by, ackDelayMs}` delays every message to that participant.
+Changing the delay never reorders messages already queued.
+
+## Determinism
+
+The venue is a single-threaded state machine. Its only inputs are commands and clock moves; there
+is no randomness and no wall-clock time. In `serve`, FIX and HTTP requests are applied one at a
+time on one event-loop thread, in arrival order, and journaled with the virtual time at which they
+were applied, so the journal replays to the same events.
+[VenueFuzzTest](../src/test/java/limitforge/core/VenueFuzzTest.java) runs 60,000 random
+operations (orders, cancels, amends, halts, clock moves) across 40 seeds. After each one it checks
+that the continuous book is never crossed, no market order rests outside a call phase, positions
+net to the starting holdings, a position-checked participant never goes short, event sequence
+numbers have no gaps, and every trade produces exactly two fills; every 25 operations it checks
+that no order is overfilled and that filled plus open quantity equals order quantity. It also
+checks that equal seeds produce identical event logs.
+
+## Sources
+
+- Deutsche Börse, T7 Release 14.1 Market Model for the Trading Venue Xetra (2026-05-04):
+  <https://www.cashmarket.deutsche-boerse.com/resource/blob/4942824/7f80f5406aab402eb2e5e2436ce0821a/data/T7_Release_14.1_-_Market_Model%20_Xetra.pdf>
+- Nasdaq TotalView-ITCH 5.0: <https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHspecification.pdf>
+- Binance Spot STP FAQ: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
+- Binance order amend keep priority: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
+- Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>
+- FIX 4.4 order state change matrices (OnixS mirror): <https://www.onixs.biz/fix-dictionary/4.4/app_d.html>

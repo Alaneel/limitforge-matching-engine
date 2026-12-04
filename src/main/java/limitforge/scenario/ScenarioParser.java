@@ -1,0 +1,338 @@
+package limitforge.scenario;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import limitforge.core.Instrument;
+import limitforge.core.NewOrder;
+import limitforge.core.OrderType;
+import limitforge.core.Participant;
+import limitforge.core.Schedule;
+import limitforge.core.Side;
+import limitforge.core.StpMode;
+import limitforge.core.TimeInForce;
+import limitforge.core.VenueConfig;
+
+/** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
+public final class ScenarioParser {
+    private static final Set<String> ACTIONS = Set.of(
+        "buy", "sell", "cancel", "amend", "halt", "resume", "failNext", "cancelAll", "expect");
+
+    private ScenarioParser() {
+    }
+
+    public static Scenario parse(Path file) {
+        try {
+            return parse(Files.readString(file), file);
+        } catch (IOException e) {
+            throw new ScenarioException("Cannot read " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    public static Scenario parse(String text, Path source) {
+        JsonNode root;
+        try {
+            root = Json.YAML.readTree(text);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new ScenarioException(where(source) + "not valid YAML: " + e.getOriginalMessage(), e);
+        } catch (IOException e) {
+            throw new ScenarioException(where(source) + "cannot read: " + e.getMessage(), e);
+        }
+        if (root == null || !root.isObject()) throw new ScenarioException(where(source) + "expected a mapping at the top level");
+        checkKeys(root, "scenario", Set.of("name", "description", "venue", "instruments", "participants", "steps"));
+        try {
+            String name = root.path("name").asText(source == null ? "scenario" : source.getFileName().toString());
+            String description = root.path("description").asText(null);
+            VenueConfig config = config(root);
+            List<Step> steps = parseSteps(root.path("steps"), config, new java.util.HashMap<>());
+            return new Scenario(name, description, config, steps, source);
+        } catch (ScenarioException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // A shape the parser did not anticipate is still the file's fault, not a crash.
+            throw new ScenarioException(where(source) + "invalid scenario: " + e, e);
+        }
+    }
+
+    /** Parses only the venue part (venue, instruments, participants), e.g. for {@code limitforge serve}. */
+    public static VenueConfig parseVenue(Path file) {
+        try {
+            JsonNode root = Json.YAML.readTree(Files.readString(file));
+            if (root == null || !root.isObject()) throw new ScenarioException(where(file) + "expected a mapping");
+            return config(root);
+        } catch (IOException e) {
+            throw new ScenarioException("Cannot read " + file + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static VenueConfig config(JsonNode root) {
+        JsonNode venue = root.path("venue");
+        if (!venue.isMissingNode()) {
+            checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister"));
+        }
+        Schedule defaults = Schedule.DEFAULT;
+        Schedule schedule = new Schedule(
+            time(venue.path("open"), "venue.open", defaults.open()),
+            time(venue.path("closingCall"), "venue.closingCall", defaults.closingCall()),
+            time(venue.path("close"), "venue.close", defaults.close()));
+        VenueConfig.Builder builder = VenueConfig.builder()
+            .schedule(schedule)
+            .startTime(time(venue.path("start"), "venue.start", LocalTime.of(8, 0)))
+            .stpMode(stp(venue.path("stp"), "venue.stp", StpMode.NONE))
+            .autoRegister(venue.path("autoRegister").asBoolean(true));
+
+        JsonNode instruments = root.path("instruments");
+        if (!instruments.isArray() || instruments.isEmpty()) {
+            throw new ScenarioException("instruments: list at least one instrument, e.g. - {symbol: ABC, tick: 0.01, lot: 100}");
+        }
+        for (int i = 0; i < instruments.size(); i++) {
+            JsonNode node = instruments.get(i);
+            String path = "instruments[" + i + "]";
+            if (node.isTextual()) {
+                builder.instrument(new Instrument(node.asText(), null, 1, null, null, null));
+                continue;
+            }
+            checkKeys(node, path, Set.of("symbol", "tick", "lot", "currency", "reference", "collarPercent"));
+            try {
+                builder.instrument(new Instrument(
+                    required(node, "symbol", path).asText(),
+                    decimal(node.path("tick"), path + ".tick"),
+                    node.path("lot").asLong(1),
+                    node.path("currency").asText(null),
+                    decimal(node.path("reference"), path + ".reference"),
+                    decimal(node.path("collarPercent"), path + ".collarPercent")));
+            } catch (IllegalArgumentException e) {
+                throw new ScenarioException(path + ": " + e.getMessage(), e);
+            }
+        }
+
+        JsonNode participants = root.path("participants");
+        if (!participants.isMissingNode() && !participants.isNull() && !participants.isArray()) {
+            throw new ScenarioException("participants: expected a list, e.g. - {id: ALGO, maxOrderQty: 1000}");
+        }
+        for (int i = 0; i < participants.size(); i++) {
+            JsonNode node = participants.get(i);
+            String path = "participants[" + i + "]";
+            if (node.isTextual()) {
+                builder.participant(Participant.of(node.asText()));
+                continue;
+            }
+            checkKeys(node, path, Set.of("id", "stpGroup", "stp", "positionCheck", "currencies", "maxOrderQty", "positions"));
+            Set<String> currencies = new LinkedHashSet<>();
+            node.path("currencies").forEach(c -> currencies.add(c.asText()));
+            Map<String, Long> positions = new TreeMap<>();
+            node.path("positions").fields().forEachRemaining(e -> positions.put(e.getKey(), e.getValue().asLong()));
+            builder.participant(new Participant(
+                required(node, "id", path).asText(),
+                node.path("stpGroup").asText(null),
+                stp(node.path("stp"), path + ".stp", null),
+                node.path("positionCheck").asBoolean(false),
+                currencies,
+                node.path("maxOrderQty").asLong(0),
+                positions));
+        }
+        try {
+            return builder.build();
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Parses a list of steps (the {@code steps:} section, or a body posted to a live server).
+     *
+     * @param amendments counts amendments per order to generate default ids; keep one map per session
+     */
+    public static List<Step> parseSteps(JsonNode steps, VenueConfig config, Map<String, Integer> amendments) {
+        if (steps.isMissingNode()) return List.of();
+        if (!steps.isArray()) throw new ScenarioException("steps: expected a list");
+        List<Step> out = new ArrayList<>();
+        String onlySymbol = config.instruments().size() == 1 ? config.instruments().get(0).symbol() : null;
+        for (int i = 0; i < steps.size(); i++) {
+            int number = i + 1;
+            JsonNode node = steps.get(i);
+            String path = "step " + number;
+            if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {at: \"09:30:00\"}");
+            LocalTime at = time(node.path("at"), path + ".at", null);
+            String action = null;
+            for (Iterator<String> names = node.fieldNames(); names.hasNext(); ) {
+                String key = names.next();
+                if (key.equals("at")) continue;
+                if (!ACTIONS.contains(key)) {
+                    throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
+                        Map.of("buy", 1, "sell", 1, "cancel", 1, "amend", 1, "halt", 1, "resume", 1, "failNext", 1,
+                            "cancelAll", 1, "expect", 1)).keySet()));
+                }
+                if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
+                action = key;
+            }
+            if (action == null && at == null) throw new ScenarioException(path + ": empty step");
+            Command command = action == null ? null : command(action, node.get(action), path + "." + action, onlySymbol, amendments);
+            out.add(new Step(number, at, command));
+        }
+        return out;
+    }
+
+    private static Command command(String action, JsonNode node, String path, String onlySymbol,
+                                   Map<String, Integer> amendments) {
+        switch (action) {
+            case "buy", "sell" -> {
+                checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp"));
+                BigDecimal price = decimal(node.path("price"), path + ".price");
+                String typeText = node.path("type").asText(null);
+                OrderType type = typeText == null ? (price == null ? OrderType.MARKET : OrderType.LIMIT)
+                    : parseEnum(OrderType.class, typeText, path + ".type");
+                String symbol = node.path("symbol").asText(onlySymbol);
+                if (symbol == null) throw new ScenarioException(path + ": symbol is required when there are several instruments");
+                return new Command.Submit(new NewOrder(
+                    required(node, "by", path).asText(),
+                    required(node, "id", path).asText(),
+                    symbol,
+                    action.equals("buy") ? Side.BUY : Side.SELL,
+                    type,
+                    tif(node.path("tif"), path + ".tif"),
+                    quantity(required(node, "qty", path), path + ".qty"),
+                    price,
+                    stp(node.path("stp"), path + ".stp", null)));
+            }
+            case "cancel" -> {
+                checkKeys(node, path, Set.of("id", "by", "as"));
+                return new Command.Cancel(required(node, "by", path).asText(), required(node, "id", path).asText(),
+                    node.path("as").asText(null));
+            }
+            case "amend" -> {
+                checkKeys(node, path, Set.of("id", "by", "as", "qty", "price"));
+                JsonNode qty = node.path("qty");
+                BigDecimal price = decimal(node.path("price"), path + ".price");
+                if (qty.isMissingNode() && price == null) throw new ScenarioException(path + ": give qty, price or both");
+                String id = required(node, "id", path).asText();
+                String by = required(node, "by", path).asText();
+                // Without 'as', the new client order id is <id>#2, <id>#3, … (the order stays addressable by any of its ids).
+                int version = amendments.merge(by + "\u0000" + id, 1, Integer::sum) + 1;
+                return new Command.Amend(by, id, node.path("as").asText(id + "#" + version),
+                    qty.isMissingNode() ? null : quantity(qty, path + ".qty"), price);
+            }
+            case "halt" -> {
+                return new Command.Halt(symbolOf(node, path, onlySymbol));
+            }
+            case "resume" -> {
+                return new Command.Resume(symbolOf(node, path, onlySymbol));
+            }
+            case "failNext" -> {
+                checkKeys(node, path, Set.of("by", "count", "text"));
+                return new Command.FailNext(required(node, "by", path).asText(), node.path("count").asInt(1),
+                    node.path("text").asText(null));
+            }
+            case "cancelAll" -> {
+                if (node.isTextual()) return new Command.CancelAll(node.asText(), null);
+                checkKeys(node, path, Set.of("by", "reason"));
+                JsonNode reason = node.path("reason");
+                return new Command.CancelAll(required(node, "by", path).asText(), reason.isMissingNode() ? null
+                    : parseEnum(limitforge.core.CancelReason.class, reason.asText(), path + ".reason"));
+            }
+            case "expect" -> {
+                if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping");
+                checkKeys(node, path, Expectations.KEYS);
+                return new Command.Expect(node);
+            }
+            default -> throw new IllegalStateException(action);
+        }
+    }
+
+    private static String symbolOf(JsonNode node, String path, String onlySymbol) {
+        if (node.isTextual()) return node.asText();
+        if (node.isNull() || node.isMissingNode() || (node.isObject() && node.isEmpty())) {
+            if (onlySymbol == null) throw new ScenarioException(path + ": name the symbol");
+            return onlySymbol;
+        }
+        return required(node, "symbol", path).asText();
+    }
+
+    static TimeInForce tif(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return TimeInForce.DAY;
+        String text = node.asText().trim().toUpperCase(Locale.ROOT).replace('-', '_');
+        return switch (text) {
+            case "OPG", "AT_OPEN", "MOO", "LOO" -> TimeInForce.AT_THE_OPEN;
+            case "ATC", "AT_CLOSE", "MOC", "LOC" -> TimeInForce.AT_THE_CLOSE;
+            default -> parseEnum(TimeInForce.class, text, path);
+        };
+    }
+
+    private static StpMode stp(JsonNode node, String path, StpMode fallback) {
+        if (node.isMissingNode() || node.isNull()) return fallback;
+        return parseEnum(StpMode.class, node.asText(), path);
+    }
+
+    static <E extends Enum<E>> E parseEnum(Class<E> type, String text, String path) {
+        String normalised = text.trim().toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+        try {
+            return Enum.valueOf(type, normalised);
+        } catch (IllegalArgumentException e) {
+            List<String> names = new ArrayList<>();
+            for (E constant : type.getEnumConstants()) names.add(constant.name());
+            throw new ScenarioException(path + ": '" + text + "' is not one of " + names, e);
+        }
+    }
+
+    static LocalTime time(JsonNode node, String path, LocalTime fallback) {
+        if (node.isMissingNode() || node.isNull()) return fallback;
+        if (!node.isTextual()) {
+            throw new ScenarioException(path + ": write times as quoted strings, e.g. \"09:30:00\" (got " + node + ")");
+        }
+        try {
+            return LocalTime.parse(node.asText().trim());
+        } catch (DateTimeParseException e) {
+            throw new ScenarioException(path + ": '" + node.asText() + "' is not a time like \"09:30:00\"", e);
+        }
+    }
+
+    static BigDecimal decimal(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        try {
+            if (node.isNumber()) return node.decimalValue();
+            return new BigDecimal(node.asText().trim());
+        } catch (NumberFormatException e) {
+            throw new ScenarioException(path + ": '" + node.asText() + "' is not a number", e);
+        }
+    }
+
+    private static long quantity(JsonNode node, String path) {
+        if (node.isIntegralNumber()) return node.asLong();
+        if (node.isTextual() && node.asText().matches("\\d+")) return Long.parseLong(node.asText());
+        throw new ScenarioException(path + ": expected a whole number, got " + node);
+    }
+
+    private static JsonNode required(JsonNode node, String key, String path) {
+        JsonNode value = node.path(key);
+        if (value.isMissingNode() || value.isNull() || (value.isTextual() && value.asText().isBlank())) {
+            throw new ScenarioException(path + ": '" + key + "' is required");
+        }
+        return value;
+    }
+
+    private static void checkKeys(JsonNode node, String path, Set<String> allowed) {
+        if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping");
+        for (Iterator<String> names = node.fieldNames(); names.hasNext(); ) {
+            String key = names.next();
+            if (!allowed.contains(key)) {
+                throw new ScenarioException(path + ": unknown key '" + key + "' (allowed: " + String.join(", ", new java.util.TreeSet<>(allowed)) + ")");
+            }
+        }
+    }
+
+    private static String where(Path source) {
+        return source == null ? "" : source + ": ";
+    }
+}

@@ -1,0 +1,68 @@
+package limitforge.scenario;
+
+import java.math.BigDecimal;
+import limitforge.core.Event;
+
+/** One readable line per event, for terminals and failure reports. */
+public final class EventText {
+    private EventText() {
+    }
+
+    public static String line(Event event) {
+        return String.format("%-8s #%-4d %s", Json.time(event.time()), event.seq(), describe(event));
+    }
+
+    public static String describe(Event event) {
+        if (event instanceof Event.PhaseChanged e) {
+            return e.symbol() + " phase → " + e.phase();
+        }
+        if (event instanceof Event.OrderAccepted e) {
+            return e.participant() + " " + e.clOrdId() + " accepted: " + side(e.side()) + " " + e.quantity() + " " + e.symbol()
+                + " @ " + price(e.price()) + " " + e.timeInForce();
+        }
+        if (event instanceof Event.OrderRejected e) {
+            return e.participant() + " " + e.clOrdId() + " rejected " + e.code() + ": " + e.text();
+        }
+        if (event instanceof Event.Fill e) {
+            return e.participant() + " " + e.clOrdId() + " filled " + e.quantity() + " @ " + price(e.price()) + " (" + e.liquidity()
+                + ", cum " + e.cumQty() + ", leaves " + e.leavesQty() + ")";
+        }
+        if (event instanceof Event.OrderCancelled e) {
+            return e.participant() + " " + e.origClOrdId() + " cancelled " + e.cancelledQty() + " (" + e.reason() + ")";
+        }
+        if (event instanceof Event.OrderReplaced e) {
+            return e.participant() + " " + e.origClOrdId() + " → " + e.clOrdId() + " amended to " + e.quantity() + " @ "
+                + price(e.price()) + (e.priorityKept() ? " (keeps priority)" : " (loses priority)");
+        }
+        if (event instanceof Event.CancelRejected e) {
+            return e.participant() + " " + e.responseTo().name().toLowerCase() + " of " + e.origClOrdId() + " rejected "
+                + e.code() + ": " + e.text();
+        }
+        if (event instanceof Event.Trade e) {
+            String how = e.auction() != null ? e.auction() + " auction" : side(e.aggressor()) + " aggressor";
+            return "TRADE " + e.symbol() + " " + e.quantity() + " @ " + price(e.price()) + "  " + e.buyer() + " buys from "
+                + e.seller() + " (" + how + ")";
+        }
+        if (event instanceof Event.BookTop e) {
+            return e.symbol() + " top " + (e.bidPrice() == null ? "—" : e.bidQty() + " @ " + price(e.bidPrice())) + " / "
+                + (e.askPrice() == null ? "—" : e.askQty() + " @ " + price(e.askPrice()));
+        }
+        if (event instanceof Event.AuctionIndication e) {
+            return e.symbol() + " " + e.auction() + " indicative " + price(e.price()) + ", paired " + e.pairedQty()
+                + (e.surplusSide() == null ? ", no surplus" : ", surplus " + e.surplusQty() + " " + e.surplusSide());
+        }
+        if (event instanceof Event.AuctionCompleted e) {
+            return e.symbol() + " " + e.auction() + " auction " + (e.price() == null ? "did not uncross"
+                : "uncrossed at " + price(e.price()) + " for " + e.volume()) + " [" + e.rule() + "]";
+        }
+        return event.toString();
+    }
+
+    static String price(BigDecimal price) {
+        return price == null ? "MKT" : price.toPlainString();
+    }
+
+    private static String side(Object side) {
+        return side == null ? "" : side.toString().toLowerCase();
+    }
+}

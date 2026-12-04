@@ -1,0 +1,44 @@
+name: Closing auction with market-on-close imbalance
+description: >
+  Market-on-close orders stay hidden until the closing call starts. During the call the venue
+  publishes the indicative price, paired quantity and imbalance (like Nasdaq's NOII) whenever
+  they change. The close is the price that executes the most shares, then the one that leaves
+  the smallest surplus (Xetra T7 14.1 §11.1.1).
+venue: {start: "15:50:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", lot: 1, currency: USD, reference: "50.00"}
+steps:
+  # Continuous trading: a resting book.
+  - sell: {id: S1, by: MM, symbol: XYZ, qty: 300, price: "50.10"}
+  - sell: {id: S2, by: MM, symbol: XYZ, qty: 200, price: "50.20"}
+  - buy:  {id: B1, by: MM, symbol: XYZ, qty: 300, price: "49.90"}
+
+  # Market-on-close orders entered early are accepted but do not show in the book yet.
+  - {at: "15:55:00", buy: {id: MOC1, by: FUND, symbol: XYZ, qty: 400, tif: MOC}}
+  - expect:
+      book: {bids: [["49.90", 300]], asks: [["50.10", 300], ["50.20", 200]]}
+      indication: none
+
+  # 16:00 — closing call. MOC1 joins the auction book. 400 shares can only execute at 50.20
+  # or above (300 offered at 50.10, 200 more at 50.20), so the indicative price jumps to 50.20.
+  - at: "16:00:00"
+  - expect:
+      phase: CLOSING_CALL
+      indication: {price: "50.20", paired: 400, surplus: 100, surplusSide: SELL}
+
+  # A limit-on-close sell at 50.00 lets all 400 execute at 50.10 instead.
+  - {at: "16:02:00", sell: {id: S3, by: ARB, symbol: XYZ, qty: 300, price: "50.00", tif: LOC}}
+  - expect:
+      indication: {price: "50.10", paired: 400, surplus: 200, surplusSide: SELL}
+
+  - at: "16:05:00"
+  - expect:
+      auction: {auction: CLOSING, price: "50.10", volume: 400}
+      trades:
+        - {qty: 300, price: "50.10", buyer: FUND, seller: ARB, auction: CLOSING}
+        - {qty: 100, price: "50.10", buyer: FUND, seller: MM, auction: CLOSING}
+      orders:
+        MOC1: FILLED
+        S1: {status: EXPIRED, cum: 100}
+      stats: {close: "50.10"}
+      phase: CLOSED

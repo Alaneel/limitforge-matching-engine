@@ -1,0 +1,30 @@
+name: Trading halt and re-opening auction
+description: >
+  A halted instrument keeps accepting orders but does not trade; it publishes indicative
+  prices like a call phase. Resuming re-opens it through an auction, then continuous trading
+  continues.
+venue: {start: "11:00:00", open: "09:30:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.05", lot: 10, currency: EUR, reference: "20.00"}
+steps:
+  - buy:  {id: B1, by: P1, symbol: XYZ, qty: 100, price: "19.95"}
+  - sell: {id: S1, by: P2, symbol: XYZ, qty: 100, price: "20.05"}
+  - halt: XYZ
+  - expect:
+      phase: HALTED
+
+  # News: buyers and sellers now cross, but nothing trades during the halt.
+  - {at: "11:05:00", buy:  {id: B2, by: P3, symbol: XYZ, qty: 200, price: "20.50"}}
+  - {at: "11:06:00", sell: {id: S2, by: P4, symbol: XYZ, qty: 150, price: "20.30"}}
+  - expect:
+      noTrades: true
+      indication: {auction: REOPENING, price: "20.30", paired: 200, surplus: 50, surplusSide: SELL}
+
+  - {at: "11:10:00", resume: XYZ}
+  - expect:
+      auction: {auction: REOPENING, price: "20.30", volume: 200}
+      trades:
+        - {qty: 100, price: "20.30", buyer: P3, seller: P2, auction: REOPENING}
+        - {qty: 100, price: "20.30", buyer: P3, seller: P4, auction: REOPENING}
+      phase: CONTINUOUS
+      book: {bids: [["19.95", 100]], asks: [["20.30", 50]]}

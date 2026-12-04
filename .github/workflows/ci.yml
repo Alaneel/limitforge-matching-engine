@@ -17,118 +17,51 @@ jobs:
     name: Build and test (Java 17)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
           cache: maven
 
-      - name: Verify project
-        run: mvn --batch-mode --no-transfer-progress clean verify
+      # Unit tests, the venue fuzz test, FIX/HTTP end-to-end tests, and every example scenario.
+      - name: Verify
+        run: mvn --batch-mode --no-transfer-progress verify
 
-      - name: Replay a documented experiment with the packaged CLI
-        run: |
-          set -o pipefail
-          java -jar target/limitforge-engine-1.0.0.jar --simulate examples/rulebook/opening-boundary/after.json |
-            jq -es --slurpfile expected examples/rulebook/opening-boundary/expected-after.json '. == $expected'
-          case_dir=examples/rulebook/opening-boundary
-          java -jar target/limitforge-engine-1.0.0.jar --compare "$case_dir/before.json" "$case_dir/after.json" |
-            jq -es 'map([(.inputChanges[].path), (.outputChanges[].path)]) == [["/orders/1/time", "/executions/0/price", "/openPrices/SIA"]]'
-          java -jar target/limitforge-engine-1.0.0.jar --explain-auctions examples/auction-lab/reference-at-close.json |
-            jq -e '.auctions[1].decision.reason == "NEAREST_REFERENCE" and .simulation.closePrices.SIA == 31.9'
-          python3 scripts/auction-lab-fixtures.py --check
-          python3 scripts/package-auction-replay.py
+      # The way a user's CI would run it: the packaged CLI over scenario files, with a JUnit report.
+      - name: Run example scenarios with the CLI
+        run: java -jar target/limitforge.jar test examples --junit target/limitforge-report.xml
 
-      - name: Attach the offline auction lab for review
+      - name: Keep the scenario report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: auction-lab-replay
-          path: target/auction-lab-replay.html
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Verify dashboard session fixture
-        run: |
-          java -Dsession.report=/tmp/limitforge-session.json -jar target/limitforge-engine-1.0.0.jar
-          cmp /tmp/limitforge-session.json ui/public/session.json
-
-      - name: Smoke-test benchmark harness
-        run: |
-          java -Dlogback.configurationFile=logback-benchmark.xml \
-            -cp target/limitforge-engine-1.0.0.jar \
-            com.trading.benchmark.MatchingEngineBenchmark \
-            --orders 1000 --warmup 1 --iterations 2
-
-      - name: Verify the auction benchmark protocol (no speed threshold)
-        run: python3 -m unittest discover -s benchmarks/auction -p 'test_*.py' -v
-
-  dashboard:
-    name: Build and test dashboard (Node 22)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    defaults:
-      run:
-        working-directory: ui
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint dashboard
-        run: npm run lint
-
-      - name: Build and test dashboard
-        run: npm test
+          name: limitforge-report
+          path: target/limitforge-report.xml
+          if-no-files-found: ignore
 
   container:
-    name: Build and smoke-test container
+    name: Container smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
-
-      - name: Build API image
-        run: docker build --tag limitforge-api:ci .
-
-      - name: Smoke-test API image
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build --tag limitforge:ci .
+      - name: Serve, trade over HTTP, read the journal
         run: |
-          docker run --detach --name limitforge-api-ci \
-            --read-only \
-            --tmpfs /tmp:size=64m,mode=1777 \
-            --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --publish 127.0.0.1:18080:8080 \
-            limitforge-api:ci
-          trap 'docker rm --force limitforge-api-ci' EXIT
-          for attempt in {1..20}; do
-            if curl --fail --silent http://127.0.0.1:18080/health; then
-              curl --fail --silent \
-                --header 'Content-Type: application/json' \
-                --data-binary @examples/simulation-request.json \
-                http://127.0.0.1:18080/api/v1/simulations \
-                | grep --quiet '"instrument":"SIA"'
-              exit $?
-            fi
+          docker run --detach --name venue --read-only --tmpfs /tmp --cap-drop ALL \
+            --publish 127.0.0.1:18080:8080 limitforge:ci
+          trap 'docker logs venue; docker rm --force venue' EXIT
+          for attempt in $(seq 1 30); do
+            curl --fail --silent http://127.0.0.1:18080/health && break
             sleep 1
           done
-          docker logs limitforge-api-ci
-          exit 1
+          curl --fail --silent -X POST http://127.0.0.1:18080/clock -H 'Content-Type: application/json' -d '{"to": "09:31:00"}'
+          curl --fail --silent -X POST http://127.0.0.1:18080/steps -H 'Content-Type: application/json' -d '[
+            {"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 100, "price": "100.10"}},
+            {"buy":  {"id": "B1", "by": "ME", "symbol": "DEMO", "qty": 40,  "price": "100.10"}},
+            {"expect": {"trades": [{"qty": 40, "price": "100.10"}]}}
+          ]' | grep -q '"ok":true'
+          curl --fail --silent http://127.0.0.1:18080/journal | grep -q 'id: "B1"'

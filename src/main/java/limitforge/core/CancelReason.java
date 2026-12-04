@@ -1,0 +1,23 @@
+package limitforge.core;
+
+/** Why an accepted order stopped working before it was completely filled. */
+public enum CancelReason {
+    /** The owner asked for it. */
+    REQUESTED,
+    /** Immediate-or-cancel remainder. */
+    IOC_REMAINDER,
+    /** Fill-or-kill order that could not be filled completely on arrival. */
+    FOK_UNFILLED,
+    /** Market order remainder with nothing left to trade against. */
+    NO_LIQUIDITY,
+    /** Removed by self-trade prevention. */
+    SELF_TRADE,
+    /** Market or auction-only order that was not executed in its auction. */
+    AUCTION_REMAINDER,
+    /** Day order (or other non-GTC order) still open when the market closed. */
+    EXPIRED,
+    /** Cancelled by the venue operator. */
+    ADMIN,
+    /** Cancelled because the owner's session disconnected. */
+    CANCEL_ON_DISCONNECT
+}

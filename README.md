@@ -1,153 +1,190 @@
 # LimitForge
 
-**A Java exchange simulator for answering “why did this trade happen?”** Change one order field, run the same batch again, and inspect what happened to the fills, rejections and positions.
+**A deterministic exchange you can run in CI to test trading software.**
 
-**Start here, no install:** [Download the offline auction workbench (ZIP)](experiments/auction-wasm/auction-workbench.zip?raw=true), extract it, and open `index.html` in your browser. No terminal, server or account needed.
+Your OMS, algo or trading bot connects to LimitForge over FIX 4.4, exactly as it would to a venue.
+Your test drives the rest of the market from a scenario file or an HTTP API: counterparties, the
+clock, auctions, halts, rejects and disconnects. Every run is reproducible down to the event
+sequence number, and when something does not fill, LimitForge tells you why.
 
-**Can the closing price tell you which order arrived third?** Under **Starting point**, choose **Sell arrives third**, then **Buy arrives third**. Compare **Indicative price**, **Can pair** and **Excess** at steps 3 and 4. Could you identify the run from just those three values at step 4? Then look at **Added order**: what does it tell you that the result doesn't?
+```yaml
+# examples/closing-auction-imbalance.yaml (excerpt)
+steps:
+  - sell: {id: S1, by: MM, symbol: XYZ, qty: 300, price: "50.10"}
+  - sell: {id: S2, by: MM, symbol: XYZ, qty: 200, price: "50.20"}
+  - {at: "15:55:00", buy: {id: MOC1, by: FUND, symbol: XYZ, qty: 400, tif: MOC}}
+  - at: "16:00:00"                       # closing call starts; MOC orders join the auction
+  - expect:
+      indication: {price: "50.20", paired: 400, surplus: 100, surplusSide: SELL}
+  - {at: "16:02:00", sell: {id: S3, by: ARB, symbol: XYZ, qty: 300, price: "50.00", tif: LOC}}
+  - at: "16:05:00"                       # closing auction
+  - expect:
+      auction: {auction: CLOSING, price: "50.10", volume: 400}
+      orders: {MOC1: FILLED, S1: {status: EXPIRED, cum: 100}}
+```
 
-[Compare your explanation or try a one-order edit](experiments/auction-wasm/#same-close-different-path). You can also work through the four orders there without downloading anything. The browser runs a Rust/Wasm price selector; Java is the reference for the full session.
+```console
+$ limitforge test examples/
+  PASS  examples/amend-and-priority.yaml  Cancel/replace and time priority  (5 expectations, 9.8 ms)
+  PASS  examples/closing-auction-imbalance.yaml  Closing auction with market-on-close imbalance  (4 expectations, 7.2 ms)
+  ...
+6 passed, 0 failed
+```
 
-Original engine by **EricFan2002**, extended here by **Alaneel**. [Attribution](#attribution) · [MIT license](LICENSE)
+When an expectation fails, the report names the step, the field, and the order's whole story:
 
-[Architecture](docs/ARCHITECTURE.md) · [API contract](docs/API.md) · [Benchmark method](docs/BENCHMARKS.md) · [Java implementation guide](README-JAVA.md)
+```text
+  FAIL  broken.yaml  Cancel/replace and time priority
+        step 13: orders.C1.status — expected NEW, got FILLED
+            C1: sell 100 XYZ @ 10.00 DAY by C (venue order 3)
+              10:00:00  accepted
+              10:00:00  filled 70 @ 10.00 against T (resting, hit by an incoming order), leaves 30
+              10:00:00  amended (C1 → C1#2) to 70 @ 10.00, kept its place in the queue (quantity only went down)
+              now: FILLED, filled 70, leaves 0, avg 10
+```
 
-## Try a rule before reading the engine
+## Why this exists
 
-**A seller owns 200 shares. Can an order that never trades prevent another sale?**
-Two sell orders ask 33.00 and 32.00. A buyer bids 32.00. In the first run the
-expensive ask is for 100 shares; in the second it is for 200. Everything else
-is identical. Predict which orders fill, then [see both inputs, results and the explanation](examples/rulebook/README.md#1-can-an-unfilled-order-block-a-trade).
+Teams testing order-handling code today usually choose between a vendor testnet (shared, not
+reproducible, no control over the other side of the book), a hand-written mock (no matching
+semantics, so it accepts things a venue would reject and never produces a partial fill), or a
+commercial FIX simulator. Open-source matching engines are libraries for building an exchange,
+not something a client can connect to and test against.
 
-Or try the [opening-boundary case](examples/rulebook/README.md#2-can-two-trades-at-0930-have-different-prices): moving a bid by one second changes the fill price even though the reported execution time is identical.
+LimitForge is built for the test, not the exchange:
 
-**Inspect the price calculation itself.** In the [auction lab](examples/auction-lab/),
-two closing prices both match 200 shares with zero imbalance. The morning
-trade breaks the tie. Run `--explain-auctions FILE` to inspect every price
-level considered by the engine and the rule that picked the winner.
+| | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
+| --- | --- | --- | --- |
+| Your system connects over FIX 4.4 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
+| Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
+| Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
+| Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
+| Self-trade prevention, cancel/replace priority rules, risk rejects | ✅ | partial | ✅ |
+| Fault injection: rejects on demand, delayed acks, cancel-on-disconnect | ✅ | ✗ | ✅ |
+| "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
+| Live session → replayable scenario file | ✅ | ✗ | separate product |
+| Open source, runs offline in one JAR | ✅ (MIT) | ✅ | ✗ |
 
-**Try it visually:** run the command below from a checkout with Java 17 and
-Maven, then open the loopback URL printed by the JAR. Set the opening trade
-to 32.30 and rerun: watch the selected closing row move from 31.90 to 32.40.
-The engine computes your edit; no account, Node installation or external
-service is needed.
+¹ exchange-core, hftbacktest, exsim, mockexchange, Binance-local-exchange, ismailfer/exchange-simulator;
+reviewed from their READMEs in December 2026 ([notes](docs/REDESIGN_NOTES.md)). ² Based on Esprow's
+public product pages; not hands-on.
+
+What it is **not**: a production matching engine, a backtester for historical market data, or a
+latency benchmark. It models one venue's rules faithfully enough to catch client bugs; it does
+not replay real market microstructure.
+
+## Quick start
+
+Requires Java 17 and Maven.
 
 ```bash
 mvn -q package -DskipTests
-java -jar target/limitforge-engine-1.0.0.jar --auction-lab
 ```
-
-The dashboard's **Explore the auction lab** link opens the same interface
-in replay mode, with five verified examples and no backend requirement.
-Try **Just below the midpoint** and **Just above the midpoint**: two opening
-prices that JavaScript's usual number type sees as identical pick different
-closing prices. [See the two exact inputs and why the winner changes](examples/auction-lab/#can-the-30th-decimal-place-change-the-close).
-For a single HTML file you can share, run `python3 scripts/package-auction-replay.py`
-or download the `auction-lab-replay` artifact from a CI run containing this lab.
-
-For an editable offline book, use the workbench linked above. Its **Save or
-replay this auction** panel exports the inputs and resulting candidate table
-as a JSON receipt; a reviewer can [check it independently against Java](experiments/auction-wasm/#share-and-independently-verify-a-receipt)
-without compiling Rust. If changing the reference changes the close,
-[find which orders are enough to reproduce both outcomes](experiments/auction-wasm/examples/reference-witness/).
-
-**Can the candidate table tell you how many trades were recorded?** Compare
-[one buy for 100 shares with two buys for 60 and 40](experiments/auction-wasm/examples/order-split/).
-Both inputs and both complete Java reports are readable on GitHub.
-
-No installation is needed to read the cases on GitHub. To make the engine
-show **only what changed**, run this from the repository root (Java 17 + Maven):
 
 ```bash
-mvn -q package -DskipTests
-case_dir=examples/rulebook/opening-boundary
-java -jar target/limitforge-engine-1.0.0.jar --compare "$case_dir/before.json" "$case_dir/after.json"
+java -jar target/limitforge.jar test examples/
 ```
 
-The report names one input edit (`/orders/1/time`) and two output changes:
-the fill price goes from **32.20 to 32.00**, and the opening price for SIA is
-**absent** in the second run. Quantity and execution time don't appear in the
-report because neither changed. [How the comparison works](docs/API.md#compare-two-runs).
-
-**Try a third outcome.** Keep the buyer in the opening auction, but raise
-its bid from 32.20 to 32.40. Predict the clearing price before running this
-from the repository root (macOS/Linux shell). The edit writes a temporary
-copy; it does not change the checked-in case.
+Tell the story of one order:
 
 ```bash
-lesson_dir=$(mktemp -d)
-sed 's/"price": 32\.20,/"price": 32.40,/' examples/rulebook/opening-boundary/before.json > "$lesson_dir/my-open.json"
-java -jar target/limitforge-engine-1.0.0.jar --compare examples/rulebook/opening-boundary/before.json "$lesson_dir/my-open.json"
+java -jar target/limitforge.jar explain examples/code-to-connect-sample.yaml C2
 ```
 
-<details>
-<summary>What should change in the JSON?</summary>
-
-Both `/executions/0/price` and `/openPrices/SIA` should move to 32.40. The time
-is still 09:30, the quantity is still 100, and neither order is rejected.
-No API server or UI is needed. You can edit the temporary file and rerun the
-last command to test another prediction.
-
-</details>
-
-These are synthetic experiments in **LimitForge’s rules**, not predictions of
-venue behavior or real trading outcomes. [Why this focus?](docs/DESIGN_REFERENCES.md)
-
-## Explore an exchange session
-
-The engine reads clients, instruments, and orders from CSV, processes opening auction, continuous matching, and closing auction phases, then exports executions, rejected orders, positions, and instrument statistics. The dashboard presents an exported session; its committed JSON fixture is reproducible engine output, not a live exchange feed.
-
-| Entry point | What to inspect |
-|---|---|
-| [Matching engine](src/main/java/com/trading/engine/OrderMatchingEngine.java) | Order priority and phase processing |
-| [Session export](src/main/java/com/trading/report/SessionSnapshotWriter.java) | Engine output consumed by the dashboard |
-| [Simulation API](src/main/java/com/trading/api/SimulationServer.java) | Isolated batch requests and JSON responses |
-| [Tests](src/test/java/com/trading) | Engine, CSV, export, API, and FIX adapter cases |
-
-## Run locally
-
-Use Java 17+, Maven 3.6+, and the repository root as the working directory. Dashboard development additionally requires Node.js 22.13+.
+Print every event a scenario produces (add `--json` for JSON lines):
 
 ```bash
-mvn clean package
-java -jar target/limitforge-engine-1.0.0.jar
+java -jar target/limitforge.jar run examples/halt-and-reopen.yaml
 ```
 
-Input files are `input_clients.csv`, `input_instruments.csv`, and `input_orders.csv`. The run writes exchange, client, and instrument CSV reports plus `output_session.json`.
-
-To refresh the dashboard fixture and start its development server:
+## Test a live trading system
 
 ```bash
-java -Dsession.report=ui/public/session.json -jar target/limitforge-engine-1.0.0.jar
-cd ui
-npm ci
-npm run dev
+java -jar target/limitforge.jar serve --venue examples/closing-auction-imbalance.yaml
 ```
 
-The HTTP simulation API can run separately:
+or with Docker: `docker compose up`.
+
+- **FIX 4.4** on port 9876. TargetCompID `LIMITFORGE`; your SenderCompID is your participant id.
+  NewOrderSingle (D), OrderCancelRequest (F) and OrderCancelReplaceRequest (G) in; ExecutionReport (8)
+  and OrderCancelReject (9) out. Both sides of a trade carry the same SecondaryExecID (527).
+- **HTTP control API** on port 8080. `POST /steps` takes the same steps as a scenario file — your
+  test can place the other side of the book, move the clock, halt the symbol, and `expect` the
+  outcome. `GET /` lists every route.
 
 ```bash
-./scripts/run-api.sh
+curl -X POST localhost:8080/clock -H 'Content-Type: application/json' -d '{"to": "09:31:00"}'
 ```
-
-See the [request example](examples/simulation-request.json) and [API guide](docs/API.md), or run the container with `docker compose up --build`.
-
-## Measurement and boundaries
-
-The [benchmark harness](scripts/run-benchmark.sh) measures a deterministic, single-process batch of crossing orders. It excludes network transport, persistence, FIX parsing, and concurrent external clients. See [workload, environment and historical measurements](docs/BENCHMARKS.md) before using a number. Batch throughput is not a comparison with another engine’s command latency.
-
-**What if 4,096 auction orders are spread across 2 prices instead of 2,048?**
-The [auction scaling experiment](benchmarks/auction/) times two Java revisions on
-the same books and checks that each still produces the expected 1,024 fills.
-
-The experimental QuickFIX/J adapter accepts a focused subset of FIX 4.4 New Order Single messages. Immediate acceptance or conversion rejection reports do not represent a complete execution-report lifecycle: engine fills are not routed back through the FIX session. Enable it with:
 
 ```bash
-java -Dfix.enabled=true -jar target/limitforge-engine-1.0.0.jar
+curl -X POST localhost:8080/steps -H 'Content-Type: application/json' -d '[
+  {"sell": {"id": "S1", "by": "MM", "symbol": "XYZ", "qty": 100, "price": "50.10"}},
+  {"expect": {"book": {"asks": [["50.10", 100]]}}}
+]'
 ```
 
-Thread-safe collections and synchronization primitives in the implementation do not establish exchange-grade correctness or a production concurrency guarantee. Start with the [architecture and limitations](docs/ARCHITECTURE.md) before extending the matching path.
+```bash
+curl localhost:8080/orders/MY-ALGO/ORD-17      # state + explanation
+```
+
+```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "rejectNext": 2}'
+```
+
+```bash
+curl localhost:8080/journal > session.yaml      # the whole session, replayable with 'limitforge test'
+```
+
+The clock is manual by default: it moves only when the test says so, which makes live sessions
+as reproducible as scenario files. `--clock realtime --speed 60` runs it at one virtual minute per
+second instead. When a FIX session logs out, its working orders are cancelled
+(cancel-on-disconnect).
+
+## Scenario files
+
+A scenario is a venue (schedule, instruments, participants) and a list of steps. Steps are
+orders (`buy`, `sell`), `cancel`, `amend`, `halt`, `resume`, `failNext`, `cancelAll`, `expect`,
+and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every field, and
+[examples/](examples/) for working scenarios:
+
+| Example | Shows |
+| --- | --- |
+| [closing-auction-imbalance](examples/closing-auction-imbalance.yaml) | hidden MOC orders, imbalance indications, closing price selection |
+| [halt-and-reopen](examples/halt-and-reopen.yaml) | trading halt, indicative price during the halt, re-opening auction |
+| [self-trade-prevention](examples/self-trade-prevention.yaml) | cancel-taker, cancel-maker, cancel-both within an STP group |
+| [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
+| [risk-checks-and-faults](examples/risk-checks-and-faults.yaml) | collars, max size, position checks, injected rejects, kill switch |
+| [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
+
+## Market model
+
+The rules are written down with their sources in [docs/RULES.md](docs/RULES.md). In short:
+
+- Price-time priority; limit and market orders; DAY, GTC, IOC, FOK, at-the-open and at-the-close.
+- Opening call → opening auction → continuous trading → closing call → closing auction. Auction
+  price: maximum executable volume, then minimum surplus, then the surplus side, then the reference
+  price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in
+  that document.
+- Indicative price, paired quantity and imbalance published during every call phase.
+- Self-trade prevention decided by the incoming order's mode (as on Binance and Coinbase).
+- Amend: reducing quantity keeps priority; anything else loses it. Replacing below the filled
+  quantity completes the order (FIX 4.4 order state matrices).
+- Deterministic: one event loop, a virtual clock, no randomness. A seeded fuzz test checks book
+  invariants and identical replays across thousands of random orders.
+
+## Project layout
+
+```text
+src/main/java/limitforge/core       order book, matching, auctions, venue state machine
+src/main/java/limitforge/scenario   scenario parser, runner, expectations, explanations
+src/main/java/limitforge/gateway    FIX acceptor (QuickFIX/J), HTTP API, live event loop
+src/main/java/limitforge/cli        limitforge test | run | explain | serve
+examples/                           scenarios, run in CI
+```
 
 ## Attribution
 
-The original engine is EricFan2002’s work under MIT. Alaneel’s extension history includes dashboard (`c89a6c7`), engine session export (`981aee3`), benchmark (`8d8d38c`), simulation API (`f3ea82b`), and container delivery (`1764aa0`). These identify additions, rather than claiming sole authorship of the engine. See [LICENSE](LICENSE) for the original notice.
+LimitForge started as EricFan2002's solution to a matching-engine coding challenge (MIT, see
+[LICENSE](LICENSE)); Alaneel extended it. Version 2 is a rewrite with a different purpose: the
+challenge's sample day lives on as [an example scenario](examples/code-to-connect-sample.yaml),
+and the new engine reproduces its reference output.

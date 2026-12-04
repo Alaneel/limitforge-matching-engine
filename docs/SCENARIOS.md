@@ -1,0 +1,130 @@
+# Scenario files
+
+A scenario is a YAML file with a venue and a list of steps. `limitforge test` runs it and checks
+its `expect` steps; `limitforge run` prints every event; `limitforge explain FILE ID` tells one
+order's story. The HTTP API's `POST /steps` accepts the same steps.
+
+Unknown keys are errors (a typo such as `quantity:` for `qty:` is reported with its step number
+rather than silently ignored). Prices may be written as strings or numbers; they are read as exact
+decimals either way. Times are `HH:MM:SS` (quoting them is optional).
+
+## Venue
+
+```yaml
+name: Closing auction with market-on-close imbalance
+description: Optional free text.
+venue:
+  start: "15:50:00"        # virtual time when the scenario starts (default 08:00:00)
+  open: "09:30:00"         # opening auction, then continuous trading (default 09:30:00)
+  closingCall: "16:00:00"  # continuous trading ends, closing call starts (default 16:00:00)
+  close: "16:05:00"        # closing auction, then closed (default 16:05:00)
+  stp: NONE                # default self-trade prevention mode (default NONE)
+  autoRegister: true       # unknown participants are created on first use (default true)
+instruments:
+  - symbol: XYZ
+    tick: "0.01"           # price increment (default 0.01)
+    lot: 1                 # quantity increment (default 1)
+    currency: USD          # checked against participants' currencies, if they list any
+    reference: "50.00"     # reference price for collars and auctions until the first trade
+    collarPercent: 10      # reject limit prices more than 10% from the reference
+participants:              # optional; needed only for limits, STP groups or positions
+  - id: ALGO
+    stpGroup: FIRM         # STP group (default: own id); needs an STP mode to have any effect
+    stp: CANCEL_TAKER      # this participant's default STP mode
+    positionCheck: true    # sells may not exceed the position held
+    positions: {XYZ: 300}  # starting positions
+    currencies: [USD]      # instruments in other currencies are rejected
+    maxOrderQty: 1000      # larger orders are rejected
+```
+
+A scenario with one instrument may leave `symbol` out of its orders.
+
+## Steps
+
+Each step is a mapping with one action, and optionally `at` to move the clock first. A step with
+only `at` just moves the clock. Moving the clock runs every phase change and auction scheduled
+in between, in order. Time never moves backwards.
+
+```yaml
+steps:
+  - buy:  {id: B1, by: FUND, symbol: XYZ, qty: 100, price: "50.00"}
+  - {at: "10:15:00", sell: {id: S1, by: MM, qty: 100}}     # market order (no price)
+  - at: "16:05:00"
+```
+
+| Action | Fields | Notes |
+| --- | --- | --- |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp` | No `price` → market order. `tif`: `DAY` (default), `GTC`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
+| `amend` | `id`, `by`, `qty`, `price`, `as` | Cancel/replace. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
+| `halt` | symbol | Only during continuous trading. |
+| `resume` | symbol | Re-opens through an auction if the market is in continuous trading. |
+| `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
+| `cancelAll` | `by`, `reason` | Cancels every working order of the participant. `reason` defaults to `ADMIN`; use `CANCEL_ON_DISCONNECT` to model a dropped session. |
+| `expect` | see below | Checks; does not change anything. |
+
+## Expectations
+
+```yaml
+  - expect:
+      trades: [{qty: 300, price: "50.10", buyer: FUND, seller: ARB}]
+      orders: {MOC1: FILLED, S1: {status: EXPIRED, cum: 100}}
+```
+
+**Event expectations** look only at events since the previous `expect` step:
+
+| Key | Matches |
+| --- | --- |
+| `trades` | the list of trades, in order and with the same length |
+| `rejects` | the list of rejected orders, in order and with the same length |
+| `noTrades: true` | no trades |
+| `events` | events that occur in this order, possibly with others in between |
+
+**State expectations** look at the venue now:
+
+| Key | Matches |
+| --- | --- |
+| `orders` | per order id: a status (`FILLED`) or fields (`{status: …, cum: …, leaves: …, ahead: …}`). Use `participant/id` if two participants used the same id. |
+| `book` | `{bids: [[price, qty], …], asks: […]}`, aggregated by price level, best first |
+| `phase` | `OPENING_CALL`, `CONTINUOUS`, `CLOSING_CALL`, `HALTED`, `CLOSED` |
+| `positions` | `{participant: {symbol: qty}}` |
+| `auction` | the last completed auction: `auction`, `price`, `volume`, `surplus`, `surplusSide`, `rule` |
+| `indication` | the current indicative auction price during a call phase, or `none` |
+| `stats` | `open`, `close`, `high`, `low`, `last`, `volume`, `trades`, `vwap` |
+
+With several instruments, key `book`, `phase`, `auction`, `indication` and `stats` by symbol:
+`book: {XYZ: {asks: …}}`.
+
+Objects match when every field you wrote matches; fields you leave out are not checked. Write
+`none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
+`cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (quantity ahead in the queue at the
+same price), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
+reasons, …) ignore case and accept spaces or hyphens for underscores (`partially filled`); ids
+and participant names must match exactly. Run `limitforge run FILE --json` to see every field of every
+event.
+
+## Reading failures
+
+```text
+  FAIL  examples/broken.yaml  Cancel/replace and time priority
+        step 9: trades[1].seller — expected B, got C
+        step 13: orders.C1.status — expected NEW, got FILLED
+            C1: sell 100 XYZ @ 10.00 DAY by C (venue order 3)
+              10:00:00  accepted
+              ...
+```
+
+Given a directory, `limitforge test` runs every `.yaml`/`.yml` file in it. Files that share no
+top-level key with a scenario, and venue files without `steps`, are listed as `SKIP` with the
+reason; anything else that fails to parse is reported as invalid, so a misspelt key never makes a
+scenario disappear silently.
+
+Each failure names the step number (counting from 1), the path of the field and both values.
+Failures about an order include that order's story. Exit codes: 0 all passed, 1 an expectation
+failed, 2 a scenario file is invalid. `--junit report.xml` writes a JUnit XML report for CI.
+
+## Recording a session
+
+`GET /journal` on a running server returns everything it received, over FIX or HTTP, as a
+scenario file with the virtual time of each command. Add `expect` steps to turn a manual
+exploratory session, or a bug seen in an integration run, into a regression test.

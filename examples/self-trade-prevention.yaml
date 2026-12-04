@@ -1,0 +1,41 @@
+name: Self-trade prevention modes
+description: >
+  Two desks of one firm share an STP group. The incoming (taker) order's mode decides what
+  happens when it would trade with its own firm, as on Binance and Coinbase: cancel the taker,
+  cancel the resting maker and keep matching, or cancel both.
+venue: {start: "10:00:00", open: "09:30:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", lot: 1, currency: USD}
+participants:
+  - {id: DESK1, stpGroup: FIRM}
+  - {id: DESK2, stpGroup: FIRM}
+steps:
+  - sell: {id: S1, by: DESK1, symbol: XYZ, qty: 100, price: "10.00"}
+
+  - buy: {id: B1, by: DESK2, symbol: XYZ, qty: 100, price: "10.00", stp: CANCEL_TAKER}
+  - expect:
+      noTrades: true
+      events: [{type: OrderCancelled, id: B1, reason: SELF_TRADE}]
+      orders: {B1: CANCELLED, S1: NEW}
+
+  # Another firm queues behind S1. CANCEL_MAKER removes S1 and keeps matching.
+  - sell: {id: S2, by: OTHER, symbol: XYZ, qty: 50, price: "10.00"}
+  - buy: {id: B2, by: DESK2, symbol: XYZ, qty: 150, price: "10.00", stp: CANCEL_MAKER}
+  - expect:
+      trades: [{qty: 50, price: "10.00", buyer: DESK2, seller: OTHER}]
+      orders:
+        S1: {status: CANCELLED, cum: 0}
+        B2: {status: PARTIALLY_FILLED, leaves: 100}
+
+  # CANCEL_BOTH: the incoming sell and the resting buy are both cancelled.
+  - sell: {id: S3, by: DESK1, symbol: XYZ, qty: 100, price: "10.00", stp: CANCEL_BOTH}
+  - expect:
+      noTrades: true
+      orders: {S3: CANCELLED, B2: CANCELLED}
+      book: {bids: [], asks: []}
+
+  # Unrelated firms trade normally.
+  - sell: {id: S4, by: OTHER, symbol: XYZ, qty: 10, price: "10.00"}
+  - buy:  {id: B3, by: DESK1, symbol: XYZ, qty: 10, price: "10.00", stp: CANCEL_BOTH}
+  - expect:
+      trades: [{qty: 10, buyer: DESK1, seller: OTHER}]

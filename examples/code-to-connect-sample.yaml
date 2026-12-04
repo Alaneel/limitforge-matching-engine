@@ -1,0 +1,58 @@
+name: Code to Connect sample day
+description: >
+  The 17 orders from the original challenge's sample input (input_orders.csv), on one SIA
+  trading day: opening call until 09:30, continuous trading, closing call from 16:00 and the
+  closing auction at 16:10. Client limits come from input_clients.csv.
+venue:
+  start: "09:00:00"
+  open: "09:30:00"
+  closingCall: "16:00:00"
+  close: "16:10:00"
+instruments:
+  - {symbol: SIA, tick: "0.01", lot: 100, currency: SGD}
+participants:
+  - {id: A, currencies: [USD, SGD], positionCheck: true}
+  - {id: B, currencies: [USD, SGD, JPY]}
+  - {id: C, currencies: [SGD], positionCheck: true}
+  - {id: D, currencies: [USD], positionCheck: true}
+  - {id: E, currencies: [SGD]}
+steps:
+  - {at: "09:00:01", buy:  {id: A1, by: A, symbol: SIA, qty: 1500}}
+  - {at: "09:02:00", sell: {id: B1, by: B, symbol: SIA, qty: 4500, price: "32.1"}}
+  - {at: "09:05:00", buy:  {id: C1, by: C, symbol: SIA, qty: 100, price: "32"}}
+  - {at: "09:10:00", sell: {id: D1, by: D, symbol: SIA, qty: 300}}
+  - expect:
+      rejects: [{id: D1, code: CURRENCY_NOT_PERMITTED}]
+  - {at: "09:29:01", sell: {id: B2, by: B, symbol: SIA, qty: 5, price: "32.1"}}
+  - expect:
+      rejects: [{id: B2, code: INVALID_QUANTITY}]
+  - {at: "09:29:02", sell: {id: E1, by: E, symbol: SIA, qty: 1000, price: "32"}}
+  - {at: "09:29:03", buy:  {id: A2, by: A, symbol: SIA, qty: 800, price: "31.9"}}
+  - at: "09:30:00"
+  - expect:
+      # A's market order takes priority; the auction price 32.10 is set by the sell surplus.
+      auction: {auction: OPENING, price: "32.10", volume: 1500, rule: SURPLUS_SIDE}
+  - {at: "09:30:01", sell: {id: C2, by: C, symbol: SIA, qty: 100}}
+  - expect:
+      # C bought nothing in the opening auction (32.00 < 32.10), so it has nothing to sell.
+      rejects: [{id: C2, code: INSUFFICIENT_POSITION}]
+  - {at: "09:40:00", sell: {id: B3, by: B, symbol: SIA, qty: 500, price: "32.2"}}
+  - {at: "10:50:00", buy:  {id: C3, by: C, symbol: SIA, qty: 4200, price: "32.2"}}
+  - {at: "11:10:00", sell: {id: B4, by: B, symbol: SIA, qty: 100}}
+  - {at: "12:30:00", buy:  {id: E2, by: E, symbol: SIA, qty: 600, price: "31.9"}}
+  - {at: "13:50:00", sell: {id: B5, by: B, symbol: SIA, qty: 1000, price: "31"}}
+  - {at: "16:00:01", sell: {id: C4, by: C, symbol: SIA, qty: 600, price: "32"}}
+  - {at: "16:01:00", sell: {id: B6, by: B, symbol: SIA, qty: 100, price: "32.1"}}
+  - {at: "16:05:00", buy:  {id: A3, by: A, symbol: SIA, qty: 300, price: "31.9"}}
+  - {at: "16:09:59", buy:  {id: E3, by: E, symbol: SIA, qty: 2000, price: "31.8"}}
+  - at: "16:10:00"
+  - expect:
+      # Reference output from the challenge (output_*.csv).
+      auction: {auction: CLOSING, rule: NO_CROSS}
+      stats: {open: "32.1", close: none, high: "32.2", low: "31.9", volume: 6800}
+      positions:
+        A: {SIA: 2300}
+        B: {SIA: -5800}
+        C: {SIA: 4300}
+        E: {SIA: -800}
+      orders: {E3: EXPIRED, A1: FILLED}

@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<configuration>
-    <!-- The command writes one machine-readable result or an explicit stderr error. -->
-    <root level="OFF"/>
-</configuration>
