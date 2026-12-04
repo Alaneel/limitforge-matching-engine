@@ -374,7 +374,8 @@ sessions are not told; `/state` and the event log show it.
 While it applies, a short sale (not exempt) may not trade at or below the best bid. The best bid
 is the best displayed one, as Rule 201's national best bid is: hidden bids above it (hidden
 limit orders and midpoint pegs) are not a floor. A short sale may trade with them, above the
-best bid, on arrival or when it is re-priced down to them, and no re-priced offer shows where
+best bid, on arrival or when it is re-priced down to them (after midpoint pegs have followed
+the new quotes, so never at a midpoint that no longer holds), and no re-priced offer shows where
 they are. Following Nasdaq's handling:
 
 - A limit short sale priced at or below the best bid rests on the first tick above it instead
