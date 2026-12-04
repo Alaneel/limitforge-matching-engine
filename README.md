@@ -124,6 +124,8 @@ make each one happen.
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
   during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,
   interruptions and phase changes.
+- **Dates**: `--date 2027-01-08` fixes the date of trading day 1 (default: today, UTC), so FIX
+  dates are the same on every run; later days skip weekends and the venue's `holidays`.
 - **Drop copy**: `--drop-copy RISK` lets session `RISK` receive a copy of every participant's
   execution reports (`--drop-copy DESK=ALGO1,ALGO2` for some of them), with CopyMsgIndicator
   (797)=Y and the owner in OnBehalfOfCompID (115), for testing risk and post-trade systems.

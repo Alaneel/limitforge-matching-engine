@@ -4,7 +4,6 @@ import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -69,7 +68,6 @@ final class FixGateway implements Application {
     /** Venue resets so far (event-loop thread only). */
     private long resets;
     /** Date of the venue's first trading day; later days (Venue.nextDay) follow it. */
-    private final LocalDate firstDate = LocalDate.now(ZoneOffset.UTC);
     /** The venue's current trading day (event-loop thread only). */
     private int day = 1;
     private final MarketDataFeed marketData = new MarketDataFeed(this);
@@ -560,12 +558,15 @@ final class FixGateway implements Application {
      * expiry when the fields cannot be used.
      */
     private Object expiry(Message message) throws FieldNotFound {
+        limitforge.core.TradingCalendar calendar = options.venue.calendar();
         Expiry fromTime = null;
         if (message.isSetField(126)) {
             LocalDateTime time = message.getUtcTimeStamp(126);
-            fromTime = new Expiry(dayOf(time.toLocalDate()), time.toLocalTime());
+            int day = calendar.day(time.toLocalDate());
+            if (day < 1) return "ExpireTime(126) is before the first trading day, " + calendar.firstDate();
+            // On a day without trading the order is valid until after the previous day's session.
+            fromTime = new Expiry(day, calendar.isDateOfItsDay(time.toLocalDate()) ? time.toLocalTime() : null);
         }
-        if (fromTime != null && fromTime.day() < 1) return "ExpireTime(126) is before the first trading day, " + firstDate;
         if (!message.isSetField(432)) return fromTime;
         LocalDate date;
         try {
@@ -573,14 +574,10 @@ final class FixGateway implements Application {
         } catch (java.time.format.DateTimeParseException e) {
             return "ExpireDate(432) must be a date written YYYYMMDD";
         }
-        if (dayOf(date) < 1) return "ExpireDate(432) is before the first trading day, " + firstDate;
-        if (fromTime != null && fromTime.day() != dayOf(date)) return "ExpireDate(432) and ExpireTime(126) name different days";
-        return fromTime != null ? fromTime : new Expiry(dayOf(date), null);
-    }
-
-    private int dayOf(LocalDate date) {
-        long days = java.time.temporal.ChronoUnit.DAYS.between(firstDate, date) + 1;
-        return (int) Math.max(0, Math.min(Integer.MAX_VALUE, days));
+        int day = calendar.day(date);
+        if (day < 1) return "ExpireDate(432) is before the first trading day, " + calendar.firstDate();
+        if (fromTime != null && fromTime.day() != day) return "ExpireDate(432) and ExpireTime(126) name different days";
+        return fromTime != null ? fromTime : new Expiry(day, null);
     }
 
     private static Long wholeQuantity(String text) {
@@ -609,12 +606,12 @@ final class FixGateway implements Application {
 
     /** Date of the venue's current trading day, for FIX timestamps. Event-loop thread. */
     LocalDate tradeDate() {
-        return firstDate.plusDays(day - 1);
+        return options.venue.calendar().date(day);
     }
 
     /** Date of trading day {@code tradingDay}. */
     LocalDate dateOf(int tradingDay) {
-        return firstDate.plusDays(tradingDay - 1);
+        return options.venue.calendar().date(tradingDay);
     }
 
     void onEvent(Event event, Venue venue) {

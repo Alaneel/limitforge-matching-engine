@@ -48,6 +48,9 @@ public class GatewayEndToEndTest {
     private final List<FixClient> clients = new ArrayList<>();
     private final HttpClient http = HttpClient.newHttpClient();
 
+    /** A Tuesday, so the next two trading days are the next two dates. */
+    private static final java.time.LocalDate DAY_ONE = java.time.LocalDate.of(2027, 1, 5);
+
     @BeforeEach
     void start() throws Exception {
         ServerOptions options = new ServerOptions();
@@ -58,6 +61,7 @@ public class GatewayEndToEndTest {
             .participant(limitforge.core.Participant.of("BURSTY").withMaxMessagesPerSecond(2))
             .startTime(java.time.LocalTime.of(8, 0))
             .build();
+        options.date = DAY_ONE;
         options.fixPort = 0;
         options.httpPort = 0;
         options.addDropCopy("RISK");
@@ -566,8 +570,8 @@ public class GatewayEndToEndTest {
 
         client.send(newOrder("G2", '1', 10, "99.00"));
         Message dayTwo = client.next(MsgType.EXECUTION_REPORT);
-        java.time.LocalDate first = ack.getUtcTimeStamp(60).toLocalDate();
-        assertEquals(first.plusDays(1), dayTwo.getUtcTimeStamp(60).toLocalDate(), "TransactTime is on the next date");
+        assertEquals(DAY_ONE, ack.getUtcTimeStamp(60).toLocalDate());
+        assertEquals(DAY_ONE.plusDays(1), dayTwo.getUtcTimeStamp(60).toLocalDate(), "TransactTime is on the next date");
         assertEquals(java.time.LocalTime.of(8, 0), dayTwo.getUtcTimeStamp(60).toLocalTime());
 
         // The journal replays across the day boundary to the same events.
@@ -626,6 +630,53 @@ public class GatewayEndToEndTest {
         List<String> liveEvents = live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList());
         assertEquals(liveEvents, replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList(),
             "the journal's configuration includes the drop copy session");
+    }
+
+    @Test
+    void fixDatesFollowTheTradingCalendar() throws Exception {
+        // First trading day Friday 8 January 2027; Monday the 11th is a holiday.
+        live.close();
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder().instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(9, 31))
+            .calendar(new limitforge.core.TradingCalendar(null, java.util.Set.of(java.time.LocalDate.of(2027, 1, 11))))
+            .build();
+        options.date = java.time.LocalDate.of(2027, 1, 8);
+        options.fixPort = 0;
+        options.httpPort = 0;
+        live = LiveVenue.start(options);
+        FixClient client = connect("DATED");
+
+        client.send(newOrder("D1", '1', 10, "99.00"));
+        assertEquals(java.time.LocalDateTime.of(2027, 1, 8, 9, 31), client.next(MsgType.EXECUTION_REPORT).getUtcTimeStamp(60));
+        // Good till Saturday: valid until after Friday's session, so it ends with Friday's.
+        Message weekend = newOrder("G1", '1', 10, "98.00");
+        weekend.setChar(59, '6');
+        weekend.setString(432, "20270109");
+        client.send(weekend);
+        assertEquals("20270108", client.next(MsgType.EXECUTION_REPORT).getString(432));
+        // Good till Tuesday 10:00, the second trading day.
+        Message tuesday = newOrder("G2", '1', 10, "97.00");
+        tuesday.setChar(59, '6');
+        tuesday.setUtcTimeStamp(126, java.time.LocalDateTime.of(2027, 1, 12, 10, 0), true);
+        client.send(tuesday);
+        client.next(MsgType.EXECUTION_REPORT);
+
+        post("/steps", "{\"nextDay\": true}");
+        List<String> ended = new ArrayList<>();
+        ended.add(client.next(MsgType.EXECUTION_REPORT).getString(11));
+        ended.add(client.next(MsgType.EXECUTION_REPORT).getString(11));
+        assertEquals(List.of("D1", "G1"), ended, "the day order and the order good till Saturday ended on Friday");
+        post("/clock", "{\"to\": \"10:00:00\"}");
+        Message expired = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("G2", expired.getString(11));
+        assertEquals(java.time.LocalDateTime.of(2027, 1, 12, 10, 0), expired.getUtcTimeStamp(60),
+            "day 2 is Tuesday: the weekend and Monday's holiday are skipped");
+
+        // The journal keeps the calendar.
+        Scenario journal = ScenarioParser.parse(text("/journal"), null);
+        assertEquals(java.time.LocalDate.of(2027, 1, 8), journal.config().calendar().firstDate());
+        assertEquals(java.util.Set.of(java.time.LocalDate.of(2027, 1, 11)), journal.config().calendar().holidays());
     }
 
     @Test
@@ -923,7 +974,7 @@ public class GatewayEndToEndTest {
             Message order = newOrder("G1", '1', 10, "99.00");
             order.setChar(21, '1');
             order.setChar(59, '6');
-            order.setUtcTimeStamp(126, java.time.LocalDateTime.of(java.time.LocalDate.now(java.time.ZoneOffset.UTC),
+            order.setUtcTimeStamp(126, java.time.LocalDateTime.of(DAY_ONE,
                 java.time.LocalTime.of(9, 45)), true);
             client.send(order);
             Message ack = client.next(MsgType.EXECUTION_REPORT);
@@ -941,7 +992,7 @@ public class GatewayEndToEndTest {
     @Test
     void anExpireTimeOrDateOnALaterDayIsKeptUntilThatDay() throws Exception {
         FixClient client = connect("LATER");
-        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        java.time.LocalDate today = DAY_ONE;
         java.time.LocalDate tomorrow = today.plusDays(1);
         String tomorrowText = tomorrow.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
 
@@ -996,7 +1047,7 @@ public class GatewayEndToEndTest {
     @Test
     void aLiveNextDayAtATimeBeforeTheCloseAndAnExpiryBeforeTheFirstDayReplay() throws Exception {
         FixClient client = connect("EARLY");
-        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        java.time.LocalDate today = DAY_ONE;
         Message yesterday = newOrder("Y1", '1', 10, "99.00");
         yesterday.setChar(59, '6');
         yesterday.setUtcTimeStamp(126, java.time.LocalDateTime.of(today.minusDays(1), java.time.LocalTime.of(12, 0)), true);

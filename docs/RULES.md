@@ -29,8 +29,12 @@ moves through it, running the closing call and auction.
 - Statistics, message rate windows and the indicative price start afresh. Positions carry over.
 - Only the current day's trades can be busted.
 - Event times restart from the start time, and a `DayStarted` event marks the boundary. FIX
-  dates (TransactTime, ExpireTime, market data MDEntryDate) move to the next date. SendingTime
-  (52) is the FIX engine's wall-clock time.
+  dates (TransactTime, ExpireTime, market data MDEntryDate) move to the next trading date.
+  SendingTime (52) is the FIX engine's wall-clock time.
+- **Trading calendar**: day 1 is the venue's `date` (by default the date the server starts, UTC);
+  later days skip Saturdays, Sundays and the venue's `holidays`. A Friday's next day is Monday, or
+  Tuesday if Monday is a holiday. The venue itself only counts days; the calendar decides the
+  dates FIX messages carry and which day a FIX expiry date names.
 - A closing auction in a volatility interruption closes when the interruption ends, so `nextDay`
   first moves the clock through it. One whose interruption is extended (its price still outside
   the static range at the end) has not closed: `nextDay` refuses until it is resumed, after the
@@ -302,7 +306,7 @@ follows those venues; J.1 is followed for the message itself.
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
-| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day (consecutive dates from the first day); ExpireDate means the end of that day's session. Both may be sent if they name the same day; a date before the first trading day is refused by the gateway. Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
+| good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. A weekend or holiday date means the end of the last session before it (the order is valid through that date). Both may be sent if they name the same day; a date before the first trading day is refused by the gateway. Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |

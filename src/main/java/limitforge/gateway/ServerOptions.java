@@ -17,6 +17,8 @@ public final class ServerOptions {
     public LocalTime start;
     /** Realtime clock speed: 60 means one wall-clock second is one virtual minute. */
     public double speed = 1.0;
+    /** First trading date (overrides the venue file's {@code date}); null for the venue's, or today. */
+    public java.time.LocalDate date;
     /** Cancel a participant's working orders when its FIX session logs out. */
     public boolean cancelOnDisconnect = true;
     public String senderCompId = "LIMITFORGE";

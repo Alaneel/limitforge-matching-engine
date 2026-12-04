@@ -20,6 +20,8 @@ venue:
   close: "16:05:00"        # closing auction, then closed (default 16:05:00)
   stp: NONE                # default self-trade prevention mode (default NONE)
   autoRegister: true       # unknown participants are created on first use (default true)
+  date: "2027-01-08"       # date of day 1 for FIX messages (default: today, UTC); a trading date
+  holidays: ["2027-01-11"] # dates without trading; later days also skip weekends
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)
