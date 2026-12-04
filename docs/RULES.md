@@ -506,6 +506,29 @@ FIX 4.4 has no pre-close value, so the closing call is 21 as well; 625 tells the
 FIX 4.2 SecurityStatus has no 21, 625 or Text, so a 4.2 subscriber gets the call phases without a
 status, and no interruption end time or explanation.
 
+### Trading session status
+
+TradingSessionStatusRequest (g) with SubscriptionRequestType 0 (now), 1 (now and whenever the
+session moves on) or 2 (stop) answers with TradingSessionStatus (h) on the order-entry session.
+This is the venue-wide session by the schedule, whatever single instruments do (a halted
+instrument does not halt the session; use SecurityStatus for that). The venue has one session a
+day, TradingSessionID (336) `1`; TradSesReqID (335) is echoed.
+
+| Session | TradSesStatus (340) | TradingSessionSubID (625) |
+| --- | --- | --- |
+| opening call | 4 pre-open | 2 |
+| continuous trading | 2 open | 3 |
+| closing call | 5 pre-close | 4 |
+| closed | 3 closed | 5 |
+
+Each message carries today's TradSesStartTime (341, the venue's start), TradSesOpenTime (342),
+TradSesPreCloseTime (343, the closing call) and TradSesCloseTime (344), so an early close day
+shows; a new trading day sends a new status. Another TradingSessionID gets TradSesStatus 6
+(request rejected) with TradSesStatusRejReason 567 = 1 (unknown or invalid TradingSessionID).
+FIX 4.2 has neither, nor 625, so a FIX 4.2 session gets a BusinessMessageReject for an unknown
+session and the status without 625. Updates are sent when the next venue event after the change
+is processed; on a schedule change there always is one unless every instrument is halted.
+
 ### Market data
 
 MarketDataRequest (V) with SubscriptionRequestType 0 (snapshot) or 1 (snapshot + updates), any

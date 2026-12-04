@@ -163,6 +163,14 @@ class FixSession:
         return {entry[55]: {"lot": int(entry[561]), "tick": entry[58].removeprefix("tick "), "currency": entry.get(15)}
                 for entry in entries(answer, 146, 55, {15, 561, 562, 58})}
 
+    def subscribe_session(self, request_id):
+        """TradingSessionStatusRequest, subscribing: returns the current TradingSessionStatus (h)."""
+        self.send("g", [(335, request_id), (263, "1")])
+        answer = self.receive()
+        if answer.get(35) != "h":
+            raise RuntimeError(f"no trading session status: {answer}")
+        return answer
+
     def mass_cancel(self, cl_ord_id, symbol=None):
         """OrderMassCancelRequest for one instrument, or for all orders if symbol is None."""
         fields = [(11, cl_ord_id), (530, "1" if symbol else "7")]

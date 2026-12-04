@@ -779,6 +779,11 @@ public final class Venue {
         return next.isAfter(now) ? next : null;
     }
 
+    /** The venue-wide session by the schedule (opening call, continuous, closing call, closed), whatever single instruments do. */
+    public Phase sessionPhase() {
+        return schedulePhase;
+    }
+
     /** The trading day: 1 until {@link #nextDay()} is called. */
     public int day() {
         return day;

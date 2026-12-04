@@ -187,6 +187,14 @@ class OrderFlowTest(unittest.TestCase):
         self.assertEqual((restated[150], restated[378], restated[44], restated[54]), ("D", "3", "100.01", "5"))
         self.venue.expect(orders={"PY-ALGO/S1": {"status": "NEW", "price": "100.01", "shortSale": "SHORT"}})
 
+    def test_the_session_status_drives_end_of_day(self):
+        """Pre-close and closed come from the venue, with today's close time: no hard-coded clock."""
+        status = self.fix.subscribe_session("S1")
+        self.assertEqual((status[336], status[340]), ("1", "2"))
+        self.assertTrue(status[344].endswith("16:05:00.000"), status[344])
+        self.venue.clock("16:00:01")
+        self.assertEqual(self.fix.receive()[340], "5")
+
     def test_a_failed_expectation_explains_the_order(self):
         self.fix.buy("B1", "DEMO", 10, "99.00")
         self.fix.receive()

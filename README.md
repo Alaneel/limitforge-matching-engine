@@ -56,7 +56,7 @@ LimitForge is built for the test, not the exchange:
 | | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
 | --- | --- | --- | --- |
 | Your system connects over FIX 4.4 or 4.2 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
-| Market data over FIX (full or incremental refresh): depth, trades, auction imbalance; security status on halts and interruptions | ✅ | rarely | ✅ |
+| Market data over FIX (full or incremental refresh): depth, trades, auction imbalance; security status on halts and interruptions; trading session status | ✅ | rarely | ✅ |
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
@@ -124,8 +124,9 @@ make each one happen.
   MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
   during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,
-  interruptions and phase changes. SecurityListRequest (x) lists the instruments with their lot
-  and tick sizes.
+  interruptions and phase changes, and TradingSessionStatusRequest (g) to TradingSessionStatus (h)
+  for the venue-wide session (pre-open, open, pre-close, closed, with today's times).
+  SecurityListRequest (x) lists the instruments with their lot and tick sizes.
 - **Dates**: `--date 2027-01-08` fixes the date of trading day 1 (default: today, or the next trading date on a weekend; UTC), so FIX
   dates are the same on every run; later days skip weekends and the venue's `holidays`, and the venue's `earlyCloses` close some days early.
 - **Drop copy**: `--drop-copy RISK` lets session `RISK` receive a copy of every participant's

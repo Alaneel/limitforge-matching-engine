@@ -694,6 +694,13 @@ public class GatewayEndToEndTest {
         JsonNode state = Json.JSON.readTree(text("/state"));
         assertEquals("13:00:00", state.get("close").asText(), "Tuesday is an early close day");
         assertEquals("12:55:00", state.get("closingCall").asText());
+        Message sessionRequest = new quickfix.fix44.TradingSessionStatusRequest();
+        sessionRequest.setString(335, "EARLY");
+        sessionRequest.setChar(263, '0');
+        client.send(sessionRequest);
+        Message session = client.next(MsgType.TRADING_SESSION_STATUS);
+        assertEquals(java.time.LocalDateTime.of(2027, 1, 12, 13, 0), session.getUtcTimeStamp(344), "the early close over FIX");
+        assertEquals(java.time.LocalDateTime.of(2027, 1, 12, 12, 55), session.getUtcTimeStamp(343));
         assertEquals(java.time.LocalDateTime.of(2027, 1, 12, 10, 0), expired.getUtcTimeStamp(60),
             "day 2 is Tuesday: the weekend and Monday's holiday are skipped");
 
@@ -1396,6 +1403,49 @@ public class GatewayEndToEndTest {
 
             client.send(handled(newOrder("S4", '7', 10, "100.00")));
             assertTrue(client.next(MsgType.EXECUTION_REPORT).getString(58).startsWith("Side(54) must be 1 (buy), 2 (sell), 5"));
+        }
+    }
+
+    @Test
+    void theTradingSessionStatusFollowsTheScheduleOverFix44And42() throws Exception {
+        List<FixClient> sessions = new ArrayList<>();
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("SESSION-" + version, live.fixPort(), version);
+            clients.add(client);
+            sessions.add(client);
+            Message subscribe = new quickfix.fix44.TradingSessionStatusRequest();
+            subscribe.setString(335, "TS1");
+            subscribe.setChar(263, '1');
+            client.send(subscribe);
+            Message open = client.next(MsgType.TRADING_SESSION_STATUS);   // arrives only if valid for the version
+            assertEquals("TS1", open.getString(335));
+            assertEquals("1", open.getString(336));
+            assertEquals(2, open.getInt(340), version + ": open (the test starts at 09:31)");
+            assertTrue(open.isSetField(344), version + ": today's close time");
+
+            Message other = new quickfix.fix44.TradingSessionStatusRequest();
+            other.setString(335, "TS2");
+            other.setString(336, "AFTERHOURS");
+            other.setChar(263, '0');
+            client.send(other);
+            if (version.equals("FIX.4.4")) {
+                Message rejected = client.next(MsgType.TRADING_SESSION_STATUS);
+                assertEquals(6, rejected.getInt(340), "request rejected");
+                assertEquals(1, rejected.getInt(567), "unknown or invalid TradingSessionID");
+            } else {
+                Message rejected = client.next(MsgType.BUSINESS_MESSAGE_REJECT);
+                assertTrue(rejected.getString(58).contains("Unknown TradingSessionID AFTERHOURS"), rejected.getString(58));
+            }
+        }
+        post("/clock", "{\"to\": \"16:01:00\"}");
+        for (FixClient client : sessions) assertEquals(5, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340), "pre-close");
+        post("/clock", "{\"to\": \"16:06:00\"}");
+        for (FixClient client : sessions) assertEquals(3, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340), "closed");
+        post("/steps", "{\"nextDay\": true}");
+        for (FixClient client : sessions) {
+            Message preOpen = client.next(MsgType.TRADING_SESSION_STATUS);
+            assertEquals(4, preOpen.getInt(340), "the next day starts in the opening call");
+            assertTrue(preOpen.getString(58).endsWith("day 2"), preOpen.getString(58));
         }
     }
 
