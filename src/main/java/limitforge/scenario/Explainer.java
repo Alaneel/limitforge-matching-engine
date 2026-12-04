@@ -91,10 +91,21 @@ public final class Explainer {
     private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades, int day) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
             String marks = (order.postOnly() ? ", post-only" : "")
+                + (order.orderType() == OrderType.MIDPOINT_PEG ? ", midpoint peg (not displayed"
+                    + (order.pegLimit() == null ? "" : ", limit " + order.pegLimit().toPlainString()) + ")" : "")
                 + (order.shortSale() == limitforge.core.ShortSale.SHORT ? ", marked short"
                     : order.shortSale() == limitforge.core.ShortSale.SHORT_EXEMPT ? ", marked short exempt" : "");
             return (order.displayQty() == null ? "accepted" : "accepted as an iceberg showing " + order.displayQty() + " at a time")
                 + marks;
+        }
+        if (event instanceof Event.OrderRepriced e && e.orderId() == order.orderId() && order.orderType() == OrderType.MIDPOINT_PEG) {
+            if (e.price() == null) {
+                return "left the book: one side of the book is empty, so there is no midpoint; it comes back when both sides are quoted";
+            }
+            boolean atLimit = e.limit() != null && e.price().compareTo(e.limit()) == 0;
+            return "re-pegged " + (e.oldPrice() == null ? "onto the book" : e.oldPrice().toPlainString()) + " → "
+                + e.price().toPlainString() + (atLimit ? " (its limit: the midpoint is beyond it)" : " (the midpoint of the best bid and offer)")
+                + "; a new price is a new place in the queue";
         }
         if (event instanceof Event.OrderRepriced e && e.orderId() == order.orderId()) {
             return e.price().compareTo(e.limit()) == 0
@@ -133,7 +144,8 @@ public final class Explainer {
                 + e.price().toPlainString() + " (trade " + e.tradeId() + "): average price now " + e.avgPrice().toPlainString();
         }
         if (event instanceof Event.OrderReplaced e && e.orderId() == order.orderId()) {
-            return "amended (" + e.origClOrdId() + " → " + e.clOrdId() + ") to " + e.quantity() + " @ " + e.price().toPlainString()
+            return "amended (" + e.origClOrdId() + " → " + e.clOrdId() + ") to " + e.quantity()
+                + (e.price() == null ? " (off the book: no midpoint)" : " @ " + e.price().toPlainString())
                 + (e.priorityKept() ? ", kept its place in the queue (quantity only went down)"
                     : ", went to the back of the queue (price changed or quantity went up)");
         }
@@ -150,6 +162,9 @@ public final class Explainer {
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
                 case SHORT_SALE_PRICE_TEST -> "short sale under the price test: it could only have traded at or below"
                     + " the best bid, which the test forbids (immediate-or-cancel orders are not re-priced)";
+                case PEG_OUTSIDE_CONTINUOUS -> "midpoint pegs only work in continuous trading; it stopped"
+                    + " (auction call, volatility interruption or halt)";
+                case NO_MIDPOINT -> "immediate-or-cancel midpoint peg arrived with one side of the book empty: no midpoint to trade at";
                 case POST_ONLY_CALL_PHASE -> "post-only orders leave the book when a call phase starts"
                     + " (auction, volatility interruption or halt): nothing traded there is passive";
                 case EXPIRED -> order.timeInForce() != limitforge.core.TimeInForce.GTD ? "day order expired at the close"
@@ -209,6 +224,13 @@ public final class Explainer {
                 + order.stopPrice().toPlainString());
         } else if (order.timeInForce().name().equals("AT_THE_CLOSE") && !closingReleased) {
             lines.add("  why: at-the-close orders wait, hidden, for the closing call (" + AuctionType.CLOSING + " auction)");
+        } else if (order.orderType() == OrderType.MIDPOINT_PEG) {
+            boolean atLimit = order.price() != null && order.pegLimit() != null && order.price().compareTo(order.pegLimit()) == 0;
+            lines.add(order.price() == null
+                ? "  why: midpoint peg waiting off the book: one side of the book is empty, so there is no midpoint"
+                : "  why: midpoint peg resting, not displayed, at " + order.price().toPlainString()
+                    + (atLimit ? " (its limit; the midpoint is beyond it)" : " (the midpoint of the best bid and offer)")
+                    + "; incoming orders that reach it trade with it, and it moves with the midpoint");
         } else if (order.orderType().hasLimit() && order.leavesQty() > 0) {
             List<BookLevel> own = venue.depth(order.symbol(), order.side());
             long betterPriced = 0;

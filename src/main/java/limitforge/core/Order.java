@@ -31,6 +31,8 @@ final class Order {
     ShortSale shortSale;
     /** A short sale's own limit while the price test has re-priced it above the best bid; null otherwise. */
     BigDecimal ownLimit;
+    /** A midpoint peg's optional limit price; null for none. Its {@link #price} is where it is pegged now. */
+    BigDecimal pegLimit;
     BigDecimal notional = BigDecimal.ZERO;
     long prioritySeq;
     OrderStatus status = OrderStatus.NEW;
@@ -79,9 +81,19 @@ final class Order {
         return displayQty > 0;
     }
 
-    /** Quantity other participants can see and continuous trading can reach right now. */
+    boolean isPeg() {
+        return type == OrderType.MIDPOINT_PEG;
+    }
+
+    /** Quantity other participants can see right now: none of a midpoint peg. */
     long displayed() {
+        if (isPeg()) return 0;
         return isIceberg() ? Math.min(peak, leavesQty) : leavesQty;
+    }
+
+    /** Quantity continuous trading can reach right now: what is displayed, and all of a midpoint peg. */
+    long reachable() {
+        return isPeg() ? leavesQty : displayed();
     }
 
     /** Shows a fresh iceberg peak. */
@@ -136,6 +148,6 @@ final class Order {
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice == null ? null : stopPrice.setScale(Math.max(priceScale, 0)),
             type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay,
-            minQty == 0 ? null : minQty, postOnly, shortSale);
+            minQty == 0 ? null : minQty, postOnly, shortSale, pegLimit);
     }
 }

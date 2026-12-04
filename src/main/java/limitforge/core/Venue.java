@@ -242,6 +242,12 @@ public final class Venue {
             RejectCode problem = checkPrice(state, request.price());
             if (problem != null) return reject(request, problem, priceProblem(problem, state, request.price()));
             price = instrument.normalise(request.price());
+        } else if (request.orderType() == OrderType.MIDPOINT_PEG) {
+            if (request.price() != null) { // an optional limit price
+                RejectCode problem = checkPrice(state, request.price());
+                if (problem != null) return reject(request, problem, priceProblem(problem, state, request.price()));
+                price = instrument.normalise(request.price());
+            }
         } else if (request.price() != null) {
             return reject(request, RejectCode.INVALID_PRICE, "Market and stop market orders must not have a price");
         }
@@ -309,6 +315,15 @@ public final class Venue {
         } else if (request.expireTime() != null || request.expireDay() != null) {
             return reject(request, RejectCode.INVALID_EXPIRE_TIME, "Only good-till-date orders take an expire time or date");
         }
+        if (request.orderType() == OrderType.MIDPOINT_PEG) {
+            switch (request.timeInForce()) {
+                case DAY, IOC, FOK -> {
+                }
+                default -> {
+                    return reject(request, RejectCode.INVALID_TIME_IN_FORCE, "Midpoint peg orders may only be DAY, IOC or FOK");
+                }
+            }
+        }
         String tifProblem = tifProblem(state, request);
         if (tifProblem != null) {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
@@ -318,8 +333,12 @@ public final class Venue {
             BigDecimal contra = state.book.bestPrice(request.side().opposite());
             if (contra != null && crosses(request.side(), price, contra)) {
                 return reject(request, RejectCode.WOULD_TAKE_LIQUIDITY, "Post-only order at " + price.toPlainString()
-                    + " would trade against the best " + (request.side() == Side.BUY ? "offer " : "bid ") + contra.toPlainString());
+                    + " would trade against " + contraText(state, request.side(), contra));
             }
+        }
+        if (request.shortSale() == ShortSale.SHORT && request.orderType() == OrderType.MIDPOINT_PEG && restricted(state)) {
+            return reject(request, RejectCode.SHORT_SALE_PRICE_TEST,
+                "Midpoint peg orders marked short are not accepted while the short sale price test applies");
         }
         if (request.shortSale() == ShortSale.SHORT && request.orderType() == OrderType.MARKET && restricted(state)) {
             return reject(request, RejectCode.SHORT_SALE_PRICE_TEST,
@@ -336,8 +355,13 @@ public final class Venue {
         StpMode stp = request.stpMode() != null ? request.stpMode()
             : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
-            request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
+            request.orderType(), request.timeInForce(), request.orderType() == OrderType.MIDPOINT_PEG ? null : price,
+            request.quantity(), participant.stpGroup(), stp,
             now, nextPriority++, request.displayQty(), expireDay, request.expireTime(), stopPrice);
+        if (order.isPeg()) {
+            order.pegLimit = price;
+            order.price = pegPrice(state, order.side, price); // the acknowledgement shows where it is pegged
+        }
         order.minQty = request.minQty();
         order.postOnly = request.postOnly();
         order.shortSale = request.shortSale();
@@ -346,7 +370,7 @@ public final class Venue {
         if (order.expireAt != null) expiries.add(order);
         if (reserves(order)) reserve(order, order.leavesQty);
         emit(new Event.OrderAccepted(seq(), now, order.orderId, who, order.clOrdId, order.symbol, order.side,
-            order.type, order.tif, order.price, order.quantity, order.stopPrice));
+            order.type, order.tif, order.isPeg() ? order.pegLimit : order.price, order.quantity, order.stopPrice));
 
         if (order.waiting) {
             state.stops.put(order.orderId, order);
@@ -364,6 +388,16 @@ public final class Venue {
 
     /** An incoming order (new, or a stop just triggered) meets the book. */
     private void enter(InstrumentState state, Order order) {
+        if (order.isPeg()) {
+            state.pegs.put(order.orderId, order);
+            order.price = pegPrice(state, order.side, order.pegLimit);
+            if (order.price == null) {
+                // One side of the book is empty: it waits off the book until there is a midpoint again.
+                if (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK) terminate(order, CancelReason.NO_MIDPOINT, null);
+                publishMarketData(state);
+                return;
+            }
+        }
         if (order.shortSale == ShortSale.SHORT && restricted(state) && order.tif != TimeInForce.IOC
             && order.tif != TimeInForce.FOK) {
             if (order.isMarket()) { // a triggered stop: a market short sale has no price to re-price
@@ -569,7 +603,7 @@ public final class Venue {
                     + MAX_QUANTITY);
             return;
         }
-        if (price != null && !order.type.hasLimit()) {
+        if (price != null && !order.type.hasLimit() && !order.isPeg()) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INVALID_PRICE,
                 "Stop market orders have no limit price");
             return;
@@ -585,7 +619,8 @@ public final class Venue {
             }
             newStop = state.instrument.normalise(stopPrice);
         }
-        BigDecimal newPrice = order.price;
+        // A midpoint peg's price is where it is pegged; what an amend changes is its limit.
+        BigDecimal newPrice = order.isPeg() ? order.pegLimit : order.price;
         if (price != null) {
             RejectCode problem = checkPrice(state, price);
             if (problem != null) {
@@ -599,14 +634,15 @@ public final class Venue {
             BigDecimal contra = state.book.bestPrice(order.side.opposite());
             if (contra != null && crosses(order.side, newPrice, contra)) {
                 replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.WOULD_TAKE_LIQUIDITY,
-                    "Post-only order at " + newPrice.toPlainString() + " would trade against the best "
-                        + (order.side == Side.BUY ? "offer " : "bid ") + contra.toPlainString());
+                    "Post-only order at " + newPrice.toPlainString() + " would trade against "
+                        + contraText(state, order.side, contra));
                 return;
             }
         }
         // Restating the price the venue gave it (as FIX clients do) keeps a re-priced short sale's own limit.
-        BigDecimal newOwnLimit = price == null || newPrice.compareTo(order.price) == 0 ? order.ownLimit : null;
-        if (price != null && order.shortSale == ShortSale.SHORT && !order.waiting && restricted(state)) {
+        BigDecimal newOwnLimit = order.isPeg() ? null
+            : price == null || newPrice.compareTo(order.price) == 0 ? order.ownLimit : null;
+        if (price != null && order.shortSale == ShortSale.SHORT && !order.waiting && !order.isPeg() && restricted(state)) {
             BigDecimal floor = shortSaleFloor(state);
             if (floor != null && newPrice.compareTo(floor) < 0) {
                 newOwnLimit = newPrice; // accepted at one tick above the best bid, as a new order would be
@@ -627,6 +663,10 @@ public final class Venue {
             return;
         }
 
+        if (order.isPeg()) {
+            amendPeg(state, order, newClOrdId, newQuantity, newLeaves, extra, newPrice);
+            return;
+        }
         if (order.waiting) {
             // Off the book: nothing to re-queue; the order gets its time priority when triggered.
             if (reserves(order)) reserve(order, extra);
@@ -680,6 +720,44 @@ public final class Venue {
                 breach = matchAggressor(state, order);
                 order.showPeak(); // as for a new order: whatever rests after trading shows a fresh peak
             }
+            if (order.isWorking()) state.book.add(order);
+            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+        }
+        publishMarketData(state);
+        triggerStops(state);
+    }
+
+    /**
+     * Amends a midpoint peg's quantity or limit. It keeps its time priority only if it stays where
+     * it is pegged and its quantity does not go up; at a new price it may trade, as a new order would.
+     */
+    private void amendPeg(InstrumentState state, Order order, String newClOrdId, long newQuantity, long newLeaves,
+                          long extra, BigDecimal newLimit) {
+        BigDecimal target = pegPrice(state, order.side, newLimit);
+        boolean moves = target == null ? order.price != null : order.price == null || target.compareTo(order.price) != 0;
+        boolean keepsPriority = !moves && newQuantity <= order.quantity;
+        boolean inBook = state.book.contains(order);
+        if (inBook) state.book.remove(order);
+        if (reserves(order)) reserve(order, extra);
+        String previous = order.clOrdId;
+        adoptClOrdId(order, newClOrdId);
+        order.pegLimit = newLimit;
+        order.price = target;
+        if (newQuantity <= order.usedQty()) {
+            endByAmend(order, newQuantity);
+            state.pegs.remove(order.orderId);
+            emit(new Event.OrderReplaced(seq(), now, order.orderId, order.participant, order.clOrdId, previous, order.symbol,
+                order.side, order.price, order.quantity, order.cumQty, 0, keepsPriority, order.status, null));
+            publishMarketData(state);
+            return;
+        }
+        order.quantity = newQuantity;
+        order.leavesQty = newLeaves;
+        if (!keepsPriority) order.prioritySeq = nextPriority++;
+        emit(new Event.OrderReplaced(seq(), now, order.orderId, order.participant, order.clOrdId, previous, order.symbol,
+            order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status, null));
+        if (target != null) {
+            Breach breach = moves ? matchAggressor(state, order) : null;
             if (order.isWorking()) state.book.add(order);
             if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
         }
@@ -957,7 +1035,14 @@ public final class Venue {
 
     /** For tests: checks internal book bookkeeping; throws IllegalStateException if it is inconsistent. */
     void verifyBooks() {
-        for (InstrumentState state : states.values()) state.book.verifyTotals();
+        for (InstrumentState state : states.values()) {
+            state.book.verifyTotals();
+            BigDecimal bid = state.book.bestPrice(Side.BUY);
+            BigDecimal ask = state.book.bestPrice(Side.SELL);
+            if (state.phase == Phase.CONTINUOUS && bid != null && ask != null && bid.compareTo(ask) >= 0) {
+                throw new IllegalStateException(state.instrument.symbol() + " is crossed, hidden orders included: " + bid + " / " + ask);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ queries
@@ -1316,6 +1401,10 @@ public final class Venue {
                 terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
             }
         }
+        // A midpoint peg follows the midpoint, not the bid: a short one is not kept under the test.
+        for (Order peg : new ArrayList<>(state.pegs.values())) {
+            if (peg.shortSale == ShortSale.SHORT && peg.isWorking()) terminate(peg, CancelReason.SHORT_SALE_PRICE_TEST, null);
+        }
     }
 
     /**
@@ -1349,11 +1438,17 @@ public final class Venue {
         if (traded) triggerStops(state);
     }
 
-    /** The lowest price a short sale may rest at under the price test: one tick above the bid; null if there is no bid. */
+    /**
+     * The lowest price a short sale may rest at under the price test: the first tick above the best
+     * bid, a hidden midpoint peg's included (it may be between ticks); null if there is no bid.
+     */
     private BigDecimal shortSaleFloor(InstrumentState state) {
         BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.bestPrice(Side.BUY)
             : state.phase.isCall() ? state.lastContinuousBid : null;
-        return bid == null ? null : bid.add(state.instrument.tickSize());
+        if (bid == null) return null;
+        BigDecimal tick = state.instrument.tickSize();
+        BigDecimal ticks = bid.divide(tick, 0, RoundingMode.FLOOR).add(BigDecimal.ONE);
+        return state.instrument.normalise(ticks.multiply(tick));
     }
 
     /** The operator starts the short sale price test, as the listing market would: today and the next trading day. */
@@ -1376,18 +1471,18 @@ public final class Venue {
      * so short sales cannot trade at or below it in the auction. When the test no longer applies,
      * orders go back to their own limit. Each move is a new price, so a new place in the queue.
      */
-    private void repriceShortSales(InstrumentState state) {
-        if (state.repricing || !restricted(state)) return; // restored when a day starts: restoreShortSales
+    private boolean repriceShortSales(InstrumentState state) {
+        if (state.repricing || !restricted(state)) return false; // restored when a day starts: restoreShortSales
         BigDecimal floor = shortSaleFloor(state);
-        if (floor == null) return; // no bid to keep above: orders stay where they are
+        if (floor == null) return false; // no bid to keep above: orders stay where they are
         List<Order> moves = new ArrayList<>();
         for (Order order : state.book.limitOrders(Side.SELL)) {
-            if (order.shortSale != ShortSale.SHORT) continue;
+            if (order.shortSale != ShortSale.SHORT || order.isPeg()) continue;
             BigDecimal limit = order.ownLimit != null ? order.ownLimit : order.price;
             BigDecimal target = floor != null && limit.compareTo(floor) < 0 ? floor : limit;
             if (target.compareTo(order.price) != 0) moves.add(order);
         }
-        if (moves.isEmpty()) return;
+        if (moves.isEmpty()) return false;
         state.repricing = true;
         try {
             for (Order order : moves) {
@@ -1406,13 +1501,87 @@ public final class Venue {
         } finally {
             state.repricing = false;
         }
+        return true;
+    }
+
+    /**
+     * Midpoint of the best displayed bid and offer for a midpoint peg on {@code side}, or its limit
+     * when that is less aggressive; null when a side is empty (or the book is locked or crossed,
+     * which continuous trading never leaves it). Half a tick needs one more decimal: sub-penny
+     * prices are allowed for midpoint executions (Nasdaq Rule 4703(d)).
+     */
+    private BigDecimal pegPrice(InstrumentState state, Side side, BigDecimal limit) {
+        BigDecimal bid = state.book.displayedBestPrice(Side.BUY);
+        BigDecimal ask = state.book.displayedBestPrice(Side.SELL);
+        if (bid == null || ask == null || bid.compareTo(ask) >= 0) return null;
+        BigDecimal mid = bid.add(ask).divide(BigDecimal.valueOf(2));
+        Instrument instrument = state.instrument;
+        mid = instrument.isOnTick(mid) ? instrument.normalise(mid)
+            : mid.setScale(instrument.priceScale() + 1, RoundingMode.UNNECESSARY);
+        if (limit == null) return mid;
+        return side == Side.BUY ? limit.min(mid) : limit.max(mid);
+    }
+
+    /**
+     * Moves every midpoint peg to where it is pegged now, with a new time priority, and lets it
+     * trade as a new order would (it can only meet pegs on the other side: the midpoint is inside
+     * the displayed spread). A peg with no midpoint leaves the book until there is one again.
+     * Returns whether any peg moved.
+     */
+    private boolean repricePegs(InstrumentState state) {
+        if (state.repegging || state.phase != Phase.CONTINUOUS || state.pegs.isEmpty()) return false;
+        boolean moved = false;
+        boolean traded = false;
+        state.repegging = true;
+        try {
+            for (Order peg : new ArrayList<>(state.pegs.values())) {
+                if (state.phase != Phase.CONTINUOUS) break; // an interruption cancelled the rest
+                if (!peg.isWorking()) {
+                    state.pegs.remove(peg.orderId);
+                    continue;
+                }
+                BigDecimal target = pegPrice(state, peg.side, peg.pegLimit);
+                boolean inBook = state.book.contains(peg);
+                if (target == null ? !inBook : inBook && target.compareTo(peg.price) == 0) continue;
+                moved = true;
+                BigDecimal old = peg.price;
+                if (inBook) state.book.remove(peg);
+                peg.price = target;
+                emit(new Event.OrderRepriced(seq(), now, peg.orderId, peg.participant, peg.clOrdId, peg.symbol, peg.side,
+                    old, target, peg.pegLimit));
+                if (target == null) continue;
+                peg.prioritySeq = nextPriority++;
+                long before = peg.leavesQty;
+                Breach breach = matchAggressor(state, peg);
+                traded |= peg.leavesQty != before;
+                if (peg.isWorking()) state.book.add(peg);
+                if (breach != null && peg.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+            }
+        } finally {
+            state.repegging = false;
+        }
+        if (traded) triggerStops(state);
+        return moved;
+    }
+
+    /** "the best offer 100.10", or "hidden liquidity" when the best price is a midpoint peg's (not shown). */
+    private static String contraText(InstrumentState state, Side side, BigDecimal contra) {
+        BigDecimal shown = state.book.displayedBestPrice(side.opposite());
+        if (shown == null || shown.compareTo(contra) != 0) return "hidden liquidity";
+        return "the best " + (side == Side.BUY ? "offer " : "bid ") + contra.toPlainString();
     }
 
     private void changePhase(InstrumentState state, Phase phase) {
         if (state.phase == phase) return;
-        if (state.phase == Phase.CONTINUOUS) state.lastContinuousBid = state.book.bestPrice(Side.BUY);
+        if (state.phase == Phase.CONTINUOUS) state.lastContinuousBid = state.book.displayedBestPrice(Side.BUY);
         state.phase = phase;
         emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
+        if (phase != Phase.CONTINUOUS) {
+            for (Order peg : new ArrayList<>(state.pegs.values())) {
+                if (peg.isWorking()) terminate(peg, CancelReason.PEG_OUTSIDE_CONTINUOUS, null);
+            }
+            state.pegs.clear();
+        }
         if (phase.isCall()) {
             // Post-only orders only trade passively, and nothing traded in a call phase is passive.
             for (Side side : Side.values()) {
@@ -1462,11 +1631,11 @@ public final class Venue {
                     default -> throw new IllegalStateException("unexpected STP mode " + order.stpMode);
                 }
             }
-            if (resting.displayed() == 0) { // defensive: a resting iceberg must always show a peak
+            if (resting.reachable() == 0) { // defensive: a resting iceberg must always show a peak
                 refreshPeak(state, resting);
                 continue;
             }
-            long qty = Math.min(order.leavesQty, resting.displayed());
+            long qty = Math.min(order.leavesQty, resting.reachable());
             if (order.side == Side.BUY) trade(state, order, resting, levelPrice, qty, Side.BUY, null);
             else trade(state, resting, order, levelPrice, qty, Side.SELL, null);
             if (resting.isWorking() && resting.isIceberg() && resting.peak == 0) refreshPeak(state, resting);
@@ -1500,8 +1669,8 @@ public final class Venue {
                 if (order.stpMode == StpMode.CANCEL_MAKER) continue;
                 return available >= needed; // the order itself would be cancelled on reaching its own resting order
             }
-            available += resting.displayed();
-            hiddenAtLevel += resting.leavesQty - resting.displayed();
+            available += resting.reachable();
+            hiddenAtLevel += resting.leavesQty - resting.reachable();
             if (available >= needed) return true;
         }
         return available + hiddenAtLevel >= needed;
@@ -1563,6 +1732,7 @@ public final class Venue {
         InstrumentState state = states.get(order.symbol);
         if (state.book.contains(order)) state.book.remove(order);
         if (order.waiting) state.stops.remove(order.orderId);
+        if (order.isPeg()) state.pegs.remove(order.orderId);
         if (order.held) {
             state.heldForClose.remove(order.prioritySeq);
             order.held = false;
@@ -1589,10 +1759,15 @@ public final class Venue {
             state.triggeredAt = null;
             startShortSaleTest(state, price);
         }
-        repriceShortSales(state);
+        // Short sales follow the bid (midpoint pegs included) and pegs the displayed quotes, which
+        // re-priced short sales may be: repeat until both settle (each step leaves the book uncrossed).
+        for (int round = 0; round < 16; round++) {
+            boolean moved = repriceShortSales(state);
+            if (!repricePegs(state) && !moved) break;
+        }
         OrderBook book = state.book;
-        BigDecimal bid = book.bestPrice(Side.BUY);
-        BigDecimal ask = book.bestPrice(Side.SELL);
+        BigDecimal bid = book.displayedBestPrice(Side.BUY);
+        BigDecimal ask = book.displayedBestPrice(Side.SELL);
         long bidQty = bid == null ? 0 : book.quantityAt(Side.BUY, bid);
         long askQty = ask == null ? 0 : book.quantityAt(Side.SELL, ask);
         Event.BookTop last = state.lastTop;
@@ -1767,6 +1942,9 @@ public final class Venue {
     private String tifProblem(InstrumentState state, NewOrder request) {
         Phase phase = state.phase;
         if (phase == Phase.CLOSED) return "The market is closed";
+        if (request.orderType() == OrderType.MIDPOINT_PEG && phase != Phase.CONTINUOUS) {
+            return "Midpoint peg orders are only accepted in continuous trading (now " + phase + ")";
+        }
         if (request.postOnly() && phase != Phase.CONTINUOUS) {
             return "Post-only orders are only accepted in continuous trading (now " + phase + ")";
         }
@@ -1907,6 +2085,9 @@ public final class Venue {
         /** The best bid when continuous trading last ended: re-pricing short sales in a call phase. */
         BigDecimal lastContinuousBid;
         boolean repricing;
+        /** Working midpoint pegs by order id, in the book or waiting for a midpoint (entries may be done: skipped). */
+        final TreeMap<Long, Order> pegs = new TreeMap<>();
+        boolean repegging;
         /** Reference for the static price range: the last auction price of the day, else the instrument's reference. */
         BigDecimal staticReference;
         /** The auction a volatility interruption extends (VOLATILITY if it interrupted continuous trading). */

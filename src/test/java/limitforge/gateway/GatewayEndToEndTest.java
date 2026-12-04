@@ -1311,6 +1311,83 @@ public class GatewayEndToEndTest {
         assertTrue(old.admin.contains("in 3"), "session Reject: " + old.admin);
     }
 
+    private static Message midpointPeg(String clOrdId, char side, long qty) {
+        Message order = handled(newOrder(clOrdId, side, qty, "1"));
+        order.removeField(44);
+        order.setChar(40, 'P');
+        order.setString(18, "M");
+        return order;
+    }
+
+    @Test
+    void aMidpointPegOverFix44And42() throws Exception {
+        post("/steps", """
+            [{"sell": {"id": "S", "by": "MM", "symbol": "DEMO", "qty": 30, "price": "100.10"}},
+             {"buy": {"id": "B", "by": "MM", "symbol": "DEMO", "qty": 30, "price": "100.00"}}]""");
+        List<FixClient> pegs = new ArrayList<>();
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("PEG-" + version, live.fixPort(), version);
+            clients.add(client);
+            pegs.add(client);
+            client.send(midpointPeg("M1", '1', version.equals("FIX.4.4") ? 20 : 10));
+            Message ack = client.next(MsgType.EXECUTION_REPORT);       // arrives only if valid for the version
+            assertEquals('0', ack.getChar(150));
+            assertEquals('P', ack.getChar(40));
+            assertEquals("M", ack.getString(18), version + ": ExecInst echoed");
+            assertFalse(ack.isSetField(44), "no limit");
+            if (version.equals("FIX.4.4")) assertEquals("100.05", ack.getString(839), "pegged at the midpoint");
+            else assertFalse(ack.isSetField(839), "FIX 4.2 has no PeggedPrice");
+
+            Message primary = midpointPeg("M2", '1', 10);
+            primary.removeField(18);
+            client.send(primary);
+            assertTrue(client.next(MsgType.EXECUTION_REPORT).getString(58).startsWith("OrdType(40) P (pegged) needs ExecInst(18) M"));
+            Message limit = handled(newOrder("M3", '1', 10, "100.00"));
+            limit.setString(18, "M");
+            client.send(limit);
+            assertEquals("ExecInst(18) M (mid-price peg) needs OrdType(40) P (pegged)",
+                client.next(MsgType.EXECUTION_REPORT).getString(58));
+        }
+        FixClient fix44 = pegs.get(0);
+        FixClient fix42 = pegs.get(1);
+        // A sell peg meets the earlier buy peg at the midpoint; the displayed book never showed either.
+        FixClient dark = connect("DARK");
+        dark.send(midpointPeg("D1", '2', 10));
+        dark.next(MsgType.EXECUTION_REPORT);
+        assertEquals("100.05", dark.next(MsgType.EXECUTION_REPORT).getString(31));
+        Message filled = fix44.next(MsgType.EXECUTION_REPORT);
+        assertEquals('F', filled.getChar(150));
+        assertEquals("100.05", filled.getString(31));
+        JsonNode book = get("/book/DEMO");
+        assertFalse(book.toString().contains("100.05"), book.toString());
+
+        // The bid moves up: both pegs follow the midpoint, to a price between ticks.
+        post("/steps", "{\"buy\": {\"id\": \"B2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.01\"}}");
+        Message repriced = fix44.next(MsgType.EXECUTION_REPORT);
+        assertEquals('D', repriced.getChar(150));
+        assertEquals(3, repriced.getInt(378));
+        assertEquals("100.055", repriced.getString(839));
+        assertEquals("REPRICED 100.05 -> 100.055 (midpoint peg)", repriced.getString(58));
+        Message repriced42 = fix42.next(MsgType.EXECUTION_REPORT);
+        assertEquals('D', repriced42.getChar(150));
+        assertEquals("REPRICED 100.05 -> 100.055 (midpoint peg)", repriced42.getString(58));
+
+        // A replace sets a limit; ExecInst may be restated, not changed.
+        Message withLimit = replace("M1", "M1b", "20", "100.02");
+        withLimit.setChar(40, 'P');
+        withLimit.setString(18, "M");
+        fix44.send(withLimit);
+        Message replaced = fix44.next(MsgType.EXECUTION_REPORT);
+        assertEquals('5', replaced.getChar(150));
+        assertEquals("100.02", replaced.getString(44));
+        assertEquals("100.02", replaced.getString(839), "its limit is below the midpoint");
+        Message toPostOnly = replace("M1b", "M1c", "20", "100.02");
+        toPostOnly.setChar(40, 'P');
+        toPostOnly.setString(18, "6");
+        fix44.send(toPostOnly);
+        assertEquals("ExecInst(18) cannot be changed by a replace", fix44.next(MsgType.ORDER_CANCEL_REJECT).getString(58));
+    }
+
     @Test
     void aPostOnlyOrderOverFix44And42() throws Exception {
         post("/clock", "{\"to\": \"09:31:00\"}");
@@ -1335,7 +1412,7 @@ public class GatewayEndToEndTest {
             Message other = handled(newOrder("P3", '1', 50, "100.00"));
             other.setString(18, "6 G");
             client.send(other);
-            assertEquals("ExecInst(18) G is not supported; only 6 (post-only)",
+            assertEquals("ExecInst(18) G is not supported; only 6 (post-only) and M (mid-price peg)",
                 client.next(MsgType.EXECUTION_REPORT).getString(58));
         }
         // A replace may restate ExecInst or leave it out, but not change it.

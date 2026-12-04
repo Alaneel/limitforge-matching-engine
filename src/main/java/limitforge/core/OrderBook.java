@@ -43,6 +43,7 @@ final class OrderBook {
     }
 
     void remove(Order order) {
+        if (order.price == null && !order.isMarket()) return; // a midpoint peg waiting for a midpoint
         if (order.isMarket()) {
             if (markets(order.side).remove(order.prioritySeq) != null) marketFull[order.side.ordinal()] -= order.leavesQty;
             return;
@@ -66,9 +67,23 @@ final class OrderBook {
         return entry == null ? null : entry.getValue();
     }
 
+    /** Best price of a side for matching: hidden midpoint pegs included. */
     BigDecimal bestPrice(Side side) {
         Map.Entry<BigDecimal, TreeMap<Long, Order>> entry = levels(side).firstEntry();
         return entry == null ? null : entry.getKey();
+    }
+
+    /** Best displayed price of a side (what market data shows), or null: levels holding only midpoint pegs are skipped. */
+    BigDecimal displayedBestPrice(Side side) {
+        for (Map.Entry<BigDecimal, Long> entry : levelTotalsInOrder(side)) {
+            if (entry.getValue() > 0) return entry.getKey();
+        }
+        return null;
+    }
+
+    private Iterable<Map.Entry<BigDecimal, Long>> levelTotalsInOrder(Side side) {
+        return () -> levels(side).keySet().stream()
+            .map(price -> Map.entry(price, totals(side).get(price))).iterator();
     }
 
     long quantityAt(Side side, BigDecimal price) {
@@ -111,10 +126,15 @@ final class OrderBook {
         return out;
     }
 
+    /** Displayed levels: midpoint pegs are neither counted nor shown. */
     List<BookLevel> depth(Side side) {
         List<BookLevel> out = new ArrayList<>();
         for (Map.Entry<BigDecimal, TreeMap<Long, Order>> entry : levels(side).entrySet()) {
-            out.add(new BookLevel(entry.getKey(), totals(side).get(entry.getKey()), entry.getValue().size()));
+            long total = totals(side).get(entry.getKey());
+            if (total == 0) continue; // only midpoint pegs here
+            int orders = 0;
+            for (Order order : entry.getValue().values()) if (!order.isPeg()) orders++;
+            out.add(new BookLevel(entry.getKey(), total, orders));
         }
         return Collections.unmodifiableList(out);
     }
@@ -130,6 +150,7 @@ final class OrderBook {
      */
     long queueAhead(Order order) {
         if (order.isMarket()) return sum(markets(order.side).headMap(order.prioritySeq, false).values());
+        if (order.price == null) return 0;
         TreeMap<Long, Order> level = levels(order.side).get(order.price);
         if (level == null || !level.containsKey(order.prioritySeq)) return 0;
         java.util.Iterator<Order> ahead = level.headMap(order.prioritySeq, false).values().iterator();
@@ -146,6 +167,7 @@ final class OrderBook {
 
     boolean contains(Order order) {
         if (order.isMarket()) return markets(order.side).get(order.prioritySeq) == order;
+        if (order.price == null) return false;
         TreeMap<Long, Order> level = levels(order.side).get(order.price);
         return level != null && level.get(order.prioritySeq) == order;
     }

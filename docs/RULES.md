@@ -62,7 +62,7 @@ special days.
 
 ## Orders
 
-- Types: limit, market, stop, stop limit. Time in force: DAY, GTC, GTD, IOC, FOK (continuous
+- Types: limit, market, stop, stop limit, midpoint peg. Time in force: DAY, GTC, GTD, IOC, FOK (continuous
   trading only), at-the-open (opening call only), at-the-close.
 - A GTD order expires at its expire time on the virtual clock (`EXPIRED`). At that instant it is
   no longer valid, so it expires before a phase change, auction or flow tick due at the same
@@ -94,13 +94,37 @@ special days.
   that are DAY, GTC or GTD can be post-only (`INVALID_POST_ONLY`); an iceberg can. Every day ends
   with the closing call, so a post-only order never outlives its day: GTC and GTD are accepted, as
   on Xetra, but end at the closing call at the latest.
+- A midpoint peg (`type: MIDPOINT_PEG` in scenarios, OrdType 40 = P with ExecInst 18 = M over
+  FIX; Nasdaq Rule 4703(d), the managed form) is never displayed: market data, `/book` and
+  queue positions leave it out. It is priced at the midpoint of the best displayed bid and offer
+  — between ticks if need be (100.00 / 100.01 gives 100.005), as Nasdaq allows for midpoint
+  executions — or at its optional limit (`price`) when that is less aggressive. Whenever the
+  displayed quotes move it is re-pegged (`OrderRepriced`) with a new place in the queue, and may
+  trade as a new order would; since the midpoint lies inside the displayed spread, it can only
+  meet pegs on the other side, which is how two pegs cross at the midpoint. Incoming orders meet
+  it by price like any resting order, so a sell priced at or below a buy peg's price trades with
+  it first, at the peg's price, before the displayed bid. With one side of the book empty there is
+  no midpoint: a DAY peg waits off the book (`OrderRepriced` with no price) until there is one,
+  and an IOC or FOK one is cancelled (`NO_MIDPOINT`). (Nasdaq cancels a peg that finds no price
+  within a second; here it waits.) Pegging only works in continuous trading: a peg is refused
+  in any other phase (`TIF_NOT_ALLOWED_IN_PHASE`, or `MARKET_CLOSED`), and a working one is
+  cancelled (`PEG_OUTSIDE_CONTINUOUS`) when an auction call, a volatility interruption or a halt
+  starts, so pegs never trade in auctions. Only DAY, IOC and FOK pegs are accepted
+  (`INVALID_TIME_IN_FORCE`); a peg cannot be an iceberg, post-only or a stop. An amend may change
+  the quantity or the limit (the limit cannot be removed); it keeps its place only if the price
+  it is pegged at stays and the quantity does not go up. A post-only order that would meet a
+  peg is refused without revealing the peg's price (`… would trade against hidden liquidity`).
+  Trades between ticks make the last price, and so the reference price, between ticks too; when
+  such a reference price decides an auction price, it is first rounded to the nearest tick
+  (half up). A trade correction must still be on the tick grid.
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
-  within the collar around the reference price), currency permitted, maximum order quantity,
+  within the collar around the reference price; a peg's limit is optional), currency permitted, maximum order quantity,
   iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), post-only order type
-  (`INVALID_POST_ONLY`), GTD expiry (`INVALID_EXPIRE_TIME`), phase/TIF compatibility (`MARKET_CLOSED` after the close;
-  post-only in continuous trading only), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), market short sale under the price test
-  (`SHORT_SALE_PRICE_TEST`), position check for long sales. The first
+  (`INVALID_POST_ONLY`), GTD expiry (`INVALID_EXPIRE_TIME`), midpoint peg time in force (`INVALID_TIME_IN_FORCE`),
+  phase/TIF compatibility (`MARKET_CLOSED` after the close;
+  post-only and pegs in continuous trading only), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), market short sale
+  or short midpoint peg under the price test (`SHORT_SALE_PRICE_TEST`), position check for long sales. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
@@ -313,7 +337,7 @@ sessions are not told; `/state` and the event log show it.
 While it applies, a short sale (not exempt) may not trade at or below the best bid. Following
 Nasdaq's handling:
 
-- A limit short sale priced at or below the best bid rests one tick above it instead
+- A limit short sale priced at or below the best bid rests on the first tick above it instead
   (`OrderRepriced`; FIX ExecType D, ExecRestatementReason 3). As the bid falls, the order follows
   it down, always one tick above, until it is back at its own limit. With no bid at all it stays
   where it is. Each move is a new price, so a new place in the queue. An amend to a price at or
@@ -330,6 +354,13 @@ Nasdaq's handling:
   already waiting for an auction when the test starts (in the book, or a market-on-close order
   held for the closing call) is cancelled, as is a stop market short sale when it triggers.
   (Nasdaq re-prices market short sales instead.)
+- Hidden midpoint pegs count as bids: a short sale rests on the first tick above a buy peg too,
+  so the two never cross. A re-priced short sale that is the best offer moves the midpoint, and
+  the buy peg with it; both settle within the same update. A midpoint peg follows the midpoint,
+  not the bid, so one marked short is refused while the test applies, and a working one is
+  cancelled when it starts (`SHORT_SALE_PRICE_TEST`); short exempt pegs are not affected.
+  (Nasdaq accepts short midpoint pegs; this keeps the test's rule simple: a short sale under the
+  test never takes liquidity.)
 - When the test no longer applies, re-priced orders go back to their own limit at the start of
   the day. If the day starts in continuous trading, one whose limit reaches the bid trades then,
   as an amend to that price would.
@@ -407,7 +438,8 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
 | short sale (Side 5 sell short, 6 sell short exempt) | ExecutionReport | Side 5 or 6 echoed on every report, including a reject; ExecType D with ExecRestatementReason 3 and the new Price when the price test re-prices it, Text `REPRICED <old> -> <new> (…)` |
-| post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any other ExecInst value is rejected (OrdRejReason 11) |
+| post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any ExecInst value other than 6 and M is rejected (OrdRejReason 11) |
+| midpoint peg (OrdType 40 = P, ExecInst 18 = M) | ExecutionReport | OrdType P and ExecInst M echoed on every report; Price (44) is the optional limit and PeggedPrice (839) where it is pegged now (FIX 4.4; FIX 4.2 has no 839), left out while there is no midpoint. Each re-peg is ExecType D with ExecRestatementReason 3, Text `REPRICED <old> -> <new> (midpoint peg[; limit <limit>])`, or `-> none (…)` when it leaves the book for want of a midpoint. A replace may restate ExecInst M or leave it out, not change it. OrdType P without ExecInst M (primary or market pegs) is rejected, as is ExecInst M on another OrdType |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
