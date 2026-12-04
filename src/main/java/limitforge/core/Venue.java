@@ -531,6 +531,11 @@ public final class Venue {
         return config;
     }
 
+    /** The auction a running volatility interruption extends (VOLATILITY for continuous trading); null if none. */
+    public AuctionType interruptedAuction(String symbol) {
+        return state(symbol).interrupted;
+    }
+
     /** When the instrument's volatility interruption ends; null if there is none or it is extended. */
     public LocalTime interruptionEnds(String symbol) {
         return state(symbol).interruptionEnds;
@@ -642,6 +647,12 @@ public final class Venue {
             }
             state.heldForClose.clear();
             // A volatility interruption still running gives way to the closing auction (T7 Xetra 9.2.1).
+            // If it was extending the opening auction, that auction never happens: its at-the-open
+            // orders end as they would have after it.
+            if (state.interrupted == AuctionType.OPENING) {
+                for (Order order : state.book.allOrders(Side.BUY)) cancelAtTheOpen(order);
+                for (Order order : state.book.allOrders(Side.SELL)) cancelAtTheOpen(order);
+            }
             state.interruptionEnds = null;
             state.interrupted = null;
             if (!state.halted) changePhase(state, Phase.CLOSING_CALL);
@@ -719,8 +730,9 @@ public final class Venue {
     }
 
     private void interrupt(InstrumentState state, AuctionType type, Breach breach) {
-        LocalTime end = now.plus(state.instrument.interruptionLength());
-        state.interruptionEnds = end.isBefore(now) ? LocalTime.MAX : end; // never wrap past midnight
+        long endNanos = now.toNanoOfDay() + state.instrument.interruptionLength().toNanos();
+        // The venue runs one day: an interruption reaching past midnight lasts until the end of it.
+        state.interruptionEnds = endNanos > LocalTime.MAX.toNanoOfDay() ? LocalTime.MAX : LocalTime.ofNanoOfDay(endNanos);
         state.interrupted = type;
         emit(new Event.VolatilityInterruption(seq(), now, state.instrument.symbol(), type, breach.price(), breach.range(),
             breach.reference(), breach.lower(), breach.upper(), state.interruptionEnds));
@@ -809,6 +821,10 @@ public final class Venue {
             for (Order order : state.book.allOrders(Side.BUY)) cancelAuctionOnly(order, type);
             for (Order order : state.book.allOrders(Side.SELL)) cancelAuctionOnly(order, type);
         }
+    }
+
+    private void cancelAtTheOpen(Order order) {
+        if (order.tif == TimeInForce.AT_THE_OPEN) terminate(order, CancelReason.AUCTION_REMAINDER, null);
     }
 
     private void cancelAuctionOnly(Order order, AuctionType type) {
@@ -1063,7 +1079,8 @@ public final class Venue {
         boolean takes = random.nextDouble() < spec.takerProbability();
         Side takerSide = random.nextBoolean() ? Side.BUY : Side.SELL;
         long takerLots = lots(spec, random);
-        if (state.phase == Phase.CLOSED) return;
+        // Flows stop at the scheduled close, even while an interruption extends an instrument's closing auction.
+        if (schedulePhase == Phase.CLOSED || state.phase == Phase.CLOSED) return;
 
         BigDecimal moved = flow.mid.add(tick.multiply(BigDecimal.valueOf(step)));
         BigDecimal floor = tick.multiply(BigDecimal.valueOf(spec.spreadTicks() + spec.levels()));
@@ -1096,7 +1113,8 @@ public final class Venue {
         boolean working = current != null && current.isWorking();
         if (checkPrice(state, price) != null) { // outside the collar: a real market maker would not quote it
             if (working) cancel(maker, current.clOrdId, flow.nextId());
-            flow.quotes[slot] = null;
+            // A refused cancel (e.g. throttled) keeps the quote tracked, to retry on the next tick.
+            if (!working || !current.isWorking()) flow.quotes[slot] = null;
             return;
         }
         long quantity = lots * state.instrument.lotSize();
@@ -1108,6 +1126,9 @@ public final class Venue {
                 // Replace rejected (e.g. cumQty + size over the maker's maxOrderQty): never leave a stale
                 // quote behind; cancel it and quote afresh.
                 cancel(maker, current.clOrdId, flow.nextId());
+                // If the cancel is refused too (e.g. throttled), keep tracking the old quote and try
+                // again on the next tick rather than leave it in the book untracked.
+                if (current.isWorking()) return;
                 id = flow.nextId();
                 submit(new NewOrder(maker, id, flow.spec.symbol(), side, OrderType.LIMIT, TimeInForce.DAY, quantity, price, null));
             }
@@ -1161,7 +1182,8 @@ public final class Venue {
         return switch (request.timeInForce()) {
             case IOC, FOK -> phase == Phase.CONTINUOUS ? null
                 : request.timeInForce() + " orders are only accepted in continuous trading (now " + phase + ")";
-            case AT_THE_OPEN -> phase == Phase.OPENING_CALL ? null
+            case AT_THE_OPEN -> phase == Phase.OPENING_CALL
+                || (phase == Phase.VOLATILITY_INTERRUPTION && state.interrupted == AuctionType.OPENING) ? null
                 : "At-the-open orders are only accepted during the opening call (now " + phase + ")";
             default -> null;
         };

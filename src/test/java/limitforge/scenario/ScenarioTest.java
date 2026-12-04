@@ -396,6 +396,98 @@ class ScenarioTest {
     }
 
     @Test
+    void atTheOpenOrdersBelongToTheOpeningAuctionEvenWhileItIsInterrupted() {
+        String yaml = """
+            venue: {start: "09:00:00", open: "09:30:00", closingCall: "17:30:00", close: "17:35:00"}
+            instruments: [{symbol: XYZ, reference: "50.00", staticRangePercent: 5}]
+            steps:
+              - buy: {id: OPG, by: FUND, qty: 100, price: "60.00", tif: OPG}
+              - sell: {id: S, by: MM, qty: 100, price: "55.00"}
+              - at: "09:30:00"
+              - sell: {id: OPG2, by: MM, qty: 100, price: "56.00", tif: OPG}   # still the opening auction
+              - expect:
+                  phase: VOLATILITY_INTERRUPTION
+                  orders: {OPG2: NEW}
+              # Extended at 09:32 (55.00 is outside 47.50 - 52.50), never resumed: the closing call takes
+              # over and the opening auction's own orders end without trading.
+              - at: "17:30:00"
+              - expect:
+                  phase: CLOSING_CALL
+                  events:
+                    - {type: OrderCancelled, clOrdId: OPG, reason: AUCTION_REMAINDER}
+                    - {type: OrderCancelled, clOrdId: OPG2, reason: AUCTION_REMAINDER}
+                  orders: {S: NEW}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures().toString());
+    }
+
+    @Test
+    void flowsStopAtTheCloseEvenWhileTheClosingAuctionIsInterrupted() {
+        String yaml = """
+            venue: {start: "17:34:00", open: "09:30:00", closingCall: "17:30:00", close: "17:35:00"}
+            instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: 2, staticRangePercent: 50}]
+            flows: [{symbol: XYZ, seed: 7, every: 5s, levels: 1, spread: 2, volatility: 3, takers: 0}]
+            steps:
+              - buy: {id: B, by: FUND, qty: 1000, price: "55.00"}
+              - sell: {id: S, by: MM, qty: 1000, price: "55.00"}
+              - at: "17:35:00"
+              - expect: {phase: VOLATILITY_INTERRUPTION}
+              - at: "17:37:00"
+              - expect: {phase: CLOSED}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures().toString());
+        java.time.LocalTime close = java.time.LocalTime.of(17, 35);
+        for (Event event : result.venue().events()) {
+            boolean byFlow = (event instanceof Event.OrderAccepted e && e.participant().startsWith("FLOW-"))
+                || (event instanceof Event.OrderReplaced r && r.participant().startsWith("FLOW-"));
+            assertFalse(byFlow && !event.time().isBefore(close), "flow message at or after the close: " + event);
+        }
+        // The explanation of an at-the-close order in the interrupted closing auction does not call it hidden.
+        String yaml2 = """
+            venue: {start: "17:29:00", open: "09:30:00", closingCall: "17:30:00", close: "17:35:00"}
+            instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: 2}]
+            steps:
+              - buy: {id: MOC, by: FUND, qty: 100, tif: MOC}
+              - sell: {id: S, by: MM, qty: 100, price: "55.00"}
+              - at: "17:35:00"
+              - expect: {phase: VOLATILITY_INTERRUPTION, indication: {price: "55.00", paired: 100}}
+            """;
+        ScenarioRunner.Result interrupted = ScenarioRunner.run(ScenarioParser.parse(yaml2, null));
+        assertTrue(interrupted.passed(), interrupted.failures().toString());
+        String moc = String.join("\n", Explainer.explain(interrupted.venue(),
+            Expectations.findOrder(interrupted.venue(), "MOC")));
+        assertFalse(moc.contains("hidden"), moc);
+    }
+
+    @Test
+    void aThrottledFlowMakerNeverLosesTrackOfItsQuotes() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            participants: [{id: FLOW-MM-XYZ, maxMessagesPerSecond: 4}]
+            flows: [{symbol: XYZ, seed: 7, every: 5s, levels: 3, spread: 2, volatility: 3, takers: 0}]
+            steps:
+              - at: "10:05:00"
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.venue().events().stream().anyMatch(e -> e instanceof Event.OrderRejected r
+            && r.code() == limitforge.core.RejectCode.THROTTLED), "the maker was throttled");
+        assertEquals(3, result.venue().depth("XYZ", limitforge.core.Side.BUY).size());
+        assertEquals(3, result.venue().depth("XYZ", limitforge.core.Side.SELL).size());
+    }
+
+    @Test
+    void anInterruptionMustBeShorterThanADay() {
+        ScenarioException tooLong = assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
+            instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: 2, interruption: 1440m}]
+            steps: []
+            """, null));
+        assertTrue(tooLong.getMessage().contains("shorter than a day"), tooLong.getMessage());
+    }
+
+    @Test
     void theClosingCallTakesOverFromAnInterruption() {
         String yaml = """
             venue: {start: "10:00:00", open: "09:30:00", closingCall: "10:01:00", close: "10:05:00"}

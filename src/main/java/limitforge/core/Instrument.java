@@ -56,8 +56,9 @@ public record Instrument(
         if (staticRangePercent != null && staticRangePercent.signum() <= 0) {
             throw new IllegalArgumentException(symbol + ": staticRangePercent must be positive");
         }
-        if (interruption != null && (interruption.isNegative() || interruption.isZero())) {
-            throw new IllegalArgumentException(symbol + ": interruption must be positive");
+        if (interruption != null && (interruption.isNegative() || interruption.isZero()
+            || interruption.compareTo(Duration.ofHours(24)) >= 0)) {
+            throw new IllegalArgumentException(symbol + ": interruption must be positive and shorter than a day");
         }
     }
 
