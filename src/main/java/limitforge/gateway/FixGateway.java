@@ -59,7 +59,6 @@ final class FixGateway implements Application {
     /** participant → how many sequence numbers to skip before its next order-entry response */
     private final Map<String, Integer> gaps = new ConcurrentHashMap<>();
     private final java.util.Set<String> pendingStates = ConcurrentHashMap.newKeySet();
-    private final java.util.concurrent.atomic.AtomicLong securityLists = new java.util.concurrent.atomic.AtomicLong();
     /** Event-loop thread: the new order whose acceptance or rejection gets a Pending New first. */
     private NewOrder pendingNew;
     private final Map<String, java.util.ArrayDeque<Pending>> pending = new java.util.HashMap<>();
@@ -344,19 +343,21 @@ final class FixGateway implements Application {
 
     /**
      * SecurityListRequest (x), FIX 4.4: SecurityListRequestType (559) 0 for one Symbol or 4 for every
-     * instrument, as a snapshot. Answered with one SecurityList (y): SecurityRequestResult (560) 0 and
-     * per instrument Symbol, Currency, RoundLot (561, the lot size) and MinTradeVol (562, one lot),
-     * with the tick size in the entry's Text (FIX 4.4 has no field for it). An unknown symbol gets
-     * result 2, other request types and subscriptions result 1, with no instruments.
+     * instrument, as a snapshot, optionally only those in Currency (15). Answered with one
+     * SecurityList (y): SecurityRequestResult (560) 0 and per instrument Symbol, Currency, RoundLot
+     * (561, the lot size) and MinTradeVol (562, one lot), with the tick size in the entry's Text
+     * (FIX 4.4 has no field for it). No match gets result 2, other request types and subscriptions
+     * result 1, with no instruments.
      */
     private void securityList(Message message, String participant, SessionID sessionId) throws FieldNotFound {
         String reqId = message.getString(320);
         int type = message.getInt(559);
         String symbol = message.isSetField(55) ? message.getString(55) : null;
+        String currency = message.isSetField(15) ? message.getString(15) : null;
         List<limitforge.core.Instrument> instruments = live.query(venue -> venue.config().instruments());
         Message list = new quickfix.fix44.SecurityList();
         list.setString(320, reqId);
-        list.setString(322, "SL" + securityLists.incrementAndGet());
+        list.setString(322, "SL-" + reqId); // derived from the request, so the same on every run
         String problem = null;
         int result = 0;
         List<limitforge.core.Instrument> chosen = List.of();
@@ -364,16 +365,18 @@ final class FixGateway implements Application {
             result = 1;
             problem = "Only snapshots (SubscriptionRequestType 0) are supported";
         } else if (type == 4) {
-            chosen = instruments;
+            chosen = instruments.stream().filter(i -> currency == null || currency.equals(i.currency())).toList();
+            if (chosen.isEmpty()) result = 2;
         } else if (type == 0) {
             if (symbol == null) {
                 result = 1;
                 problem = "SecurityListRequestType 0 needs a Symbol";
             } else {
-                chosen = instruments.stream().filter(i -> i.symbol().equals(symbol)).toList();
+                chosen = instruments.stream().filter(i -> i.symbol().equals(symbol))
+                    .filter(i -> currency == null || currency.equals(i.currency())).toList();
                 if (chosen.isEmpty()) {
                     result = 2;
-                    problem = "Unknown symbol " + symbol;
+                    problem = "No instrument " + symbol + (currency == null ? "" : " in " + currency);
                 }
             }
         } else {

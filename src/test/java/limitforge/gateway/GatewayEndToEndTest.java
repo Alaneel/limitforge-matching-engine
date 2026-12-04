@@ -1238,6 +1238,7 @@ public class GatewayEndToEndTest {
         client.send(all);
         Message list = client.next(MsgType.SECURITY_LIST);   // arrives only if valid FIX 4.4
         assertEquals("ALL", list.getString(320));
+        assertEquals("SL-ALL", list.getString(322), "the same response ID on every run");
         assertEquals(0, list.getInt(560));
         assertEquals(2, list.getInt(393));
         assertTrue(list.getBoolean(893), "LastFragment");
@@ -1264,6 +1265,23 @@ public class GatewayEndToEndTest {
         assertEquals(2, none.getInt(560), "no instruments found");
         assertEquals(0, none.getInt(393));
         assertFalse(none.hasGroup(146));
+
+        Message dollars = new quickfix.fix44.SecurityListRequest();
+        dollars.setString(320, "USD");
+        dollars.setInt(559, 4);
+        dollars.setString(15, "USD");
+        client.send(dollars);
+        Message usd = client.next(MsgType.SECURITY_LIST);
+        assertEquals(1, usd.getInt(393), "only the instruments in Currency (15)");
+        assertEquals("DEMO", usd.getGroup(1, 146).getString(55));
+        Message yen = new quickfix.fix44.SecurityListRequest();
+        yen.setString(320, "JPY");
+        yen.setInt(559, 4);
+        yen.setString(15, "JPY");
+        client.send(yen);
+        Message noYen = client.next(MsgType.SECURITY_LIST);
+        assertEquals(2, noYen.getInt(560), "no instruments in that currency");
+        assertEquals(0, noYen.getInt(393));
 
         Message subscribe = new quickfix.fix44.SecurityListRequest();
         subscribe.setString(320, "SUB");
