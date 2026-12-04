@@ -40,7 +40,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Lost ack | Nothing; the venue has the order | Time out, then send an OrderStatusRequest (H) by ClOrdID; the answer is 150=I | `POST /faults {"by": "MY-ALGO", "dropNext": 1}` |
 | Late acks | Everything to you is delayed, never reordered | Don't treat a slow ack as a reject; don't resend | `POST /faults {"by": "MY-ALGO", "ackDelayMs": 500}` |
 | Repeated report | The same report again with PossResend (97)=Y and the same ExecID | Count each ExecID once | `POST /faults {"by": "MY-ALGO", "duplicateNext": 2}` |
-| Dropped connection | The connection closes without a Logout. Your working orders are cancelled (cancel-on-disconnect), but no report reaches you, since you were not connected | Reconnect, then ask with OrderStatusRequest: 39=4 for each cancelled order | `POST /faults {"by": "MY-ALGO", "disconnect": true}` |
+| Dropped connection | The connection closes without a Logout. Your working orders are cancelled (cancel-on-disconnect), but no report reaches you, since you were not connected | Reconnect, then reconcile: OrderMassStatusRequest (AF) lists what is still working (nothing, after cancel-on-disconnect); OrderStatusRequest gives 39=4 for each cancelled order | `POST /faults {"by": "MY-ALGO", "disconnect": true}` |
 | Too many messages | 150=8 or OrderCancelReject with Text `THROTTLED: …` | Back off; the window is one second of venue time | Configure `maxMessagesPerSecond` for the participant ([example](../examples/message-throttle.yaml)) |
 
 ## Market phases

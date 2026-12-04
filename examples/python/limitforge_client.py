@@ -105,6 +105,27 @@ class FixSession:
             fields.append((790, request_id))
         self.send("H", fields + [(55, symbol), (54, side)])
 
+    def mass_status(self, request_id, symbol=None):
+        """OrderMassStatusRequest: one ExecutionReport (ExecType I) per working order, TotNumReports
+        (911) on each and LastRptRequested (912) Y on the last."""
+        fields = [(584, request_id), (585, "1" if symbol else "7")]
+        if symbol:
+            fields.append((55, symbol))
+        self.send("AF", fields)
+
+    def working_orders(self, request_id, symbol=None):
+        """Asks for the working orders and collects the answer: {ClOrdID: report}."""
+        self.mass_status(request_id, symbol)
+        orders = {}
+        while True:
+            report = self.receive()
+            if report.get(35) != "8" or report.get(584) != request_id:
+                raise RuntimeError(f"unexpected message while collecting mass status: {report}")
+            if report[911] != "0":
+                orders[report[11]] = report
+            if report[912] == "Y":
+                return orders
+
     def mass_cancel(self, cl_ord_id, symbol=None):
         """OrderMassCancelRequest for one instrument, or for all orders if symbol is None."""
         fields = [(11, cl_ord_id), (530, "1" if symbol else "7")]

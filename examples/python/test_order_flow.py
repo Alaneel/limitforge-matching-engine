@@ -114,6 +114,22 @@ class OrderFlowTest(unittest.TestCase):
         report = self.fix.receive()
         self.assertEqual((report[35], report[531], report[533]), ("r", "1", "2"))
 
+    def test_reconcile_after_a_dropped_connection(self):
+        self.fix.buy("B1", "DEMO", 10, "99.00")
+        self.fix.buy("B2", "DEMO", 10, "98.00")
+        self.fix.receive(), self.fix.receive()
+        self.assertEqual(set(self.fix.working_orders("before")), {"B1", "B2"})
+
+        self.venue.faults("PY-ALGO", disconnect=True)
+        with self.assertRaises((ConnectionError, OSError)):
+            self.fix.receive(timeout=2)
+        self.fix.sock.close()
+        self.fix = FixSession("PY-ALGO", port=FIX_PORT)
+        # Cancel-on-disconnect: nothing is working, though no cancel report ever reached us.
+        self.assertEqual(self.fix.working_orders("after"), {})
+        self.fix.status("B1", "DEMO")
+        self.assertEqual(self.fix.receive()[39], "4")
+
     def test_a_failed_expectation_explains_the_order(self):
         self.fix.buy("B1", "DEMO", 10, "99.00")
         self.fix.receive()

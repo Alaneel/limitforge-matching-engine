@@ -117,8 +117,8 @@ make each one happen.
 
 - **FIX 4.4 or 4.2** on port 9876 (the BeginString you log on with decides). TargetCompID
   `LIMITFORGE`; your SenderCompID is your participant id.
-  NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H)
-  and OrderMassCancelRequest (q) in; ExecutionReport (8), OrderCancelReject (9) and
+  NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H),
+  OrderMassStatusRequest (AF) and OrderMassCancelRequest (q) in; ExecutionReport (8), OrderCancelReject (9) and
   OrderMassCancelReport (r) out. Both sides of a trade carry the same SecondaryExecID (527).
   MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance

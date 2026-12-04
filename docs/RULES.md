@@ -303,6 +303,7 @@ follows those venues; J.1 is followed for the message itself.
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
+| mass status request (AF, FIX 4.4) | ExecutionReport per working order | ExecType=I, MassStatusReqID (584), TotNumReports (911), LastRptRequested (912) Y on the last; OrderID NONE and TotNumReports 0 if there is none |
 | mass cancel request (q) | ExecutionReport per order, then OrderMassCancelReport (r) | MassCancelResponse, TotalAffectedOrders; MassCancelRejectReason if refused |
 
 Inbound messages are validated against the standard FIX 4.4 dictionary, and outbound messages
@@ -318,6 +319,9 @@ TimeInForce, or a fractional OrderQty, is refused with an OrderCancelReject rath
 OrderStatusRequest finds the order by OrderID (37) if given, otherwise by any ClOrdID the order
 has had, so a client that lost track during a cancel/replace can recover; other participants'
 orders are reported as unknown. Status requests change nothing and are not journaled.
+OrderMassStatusRequest reports the sender's working orders, in order of entry: MassStatusReqType
+7 (all) or 1 (one instrument, Symbol required), optionally on one Side (54). Other types get a
+BusinessMessageReject (j). FIX 4.2 has no such message.
 OrderMassCancelRequest supports MassCancelRequestType 1 (one instrument) and 7 (all the sender's
 orders), optionally limited to one Side (54, buy or sell); anything else is refused with
 MassCancelResponse 0 and MassCancelRejectReason 0, or 1 for an unknown instrument. (Not 99
