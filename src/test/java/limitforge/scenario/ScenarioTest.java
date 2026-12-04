@@ -762,10 +762,13 @@ class ScenarioTest {
                       orders: {G: EXPIRED, K: NEW}
                   - sell: {id: S, by: ARB, qty: 100, price: "49.50"}
                   - at: "10:30:00"
-                  - expect: {noTrades: true}
+                  - expect: {noTrades: true, day: 2.0}
                 """.formatted(start);
             ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
             assertTrue(result.passed(), start + ": " + result.failures() + " " + result.error());
+            List<String> why = Explainer.explain(result.venue(), result.venue().order("FUND", "G"));
+            assertTrue(why.stream().anyMatch(line -> line.endsWith(
+                "its expire time 07:00:00 on day 2 is not after that day's start, so it expired when day 1 ended")), why.toString());
             LocalTime last = LocalTime.MIN;
             for (Event event : result.venue().events()) {
                 if (event instanceof Event.DayStarted) last = LocalTime.MIN;

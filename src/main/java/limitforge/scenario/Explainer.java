@@ -69,7 +69,7 @@ public final class Explainer {
                     + (r.price() == null ? "" : " @ " + r.price().toPlainString()) + ", stop " + r.stopPrice().toPlainString()
                     + ", while waiting off the book"
                 // Nothing before the order existed is about it (a ClOrdID may have been used on an earlier day).
-                : event.seq() < acceptedSeq ? null : describeFor(order, event, trades);
+                : event.seq() < acceptedSeq ? null : describeFor(order, event, trades, day);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             done = done || endsOrder(order, event);
         }
@@ -87,7 +87,7 @@ public final class Explainer {
         return false;
     }
 
-    private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades) {
+    private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades, int day) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
             return order.displayQty() == null ? "accepted" : "accepted as an iceberg showing " + order.displayQty() + " at a time";
         }
@@ -133,6 +133,8 @@ public final class Explainer {
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
                 case EXPIRED -> order.timeInForce() != limitforge.core.TimeInForce.GTD ? "day order expired at the close"
                     : order.expireTime() == null ? "good till the end of day " + order.expireDay() + ", which has closed"
+                    : order.expireDay() != null && order.expireDay() > day ? "its expire time " + Json.time(order.expireTime())
+                        + " on day " + order.expireDay() + " is not after that day's start, so it expired when day " + day + " ended"
                     : e.time().isBefore(order.expireTime()) ? "its expire time " + Json.time(order.expireTime())
                         + " was after the close, so it expired when the day ended"
                     : "reached its expire time";
