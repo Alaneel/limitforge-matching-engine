@@ -27,7 +27,7 @@ moves through it, running the closing call and auction.
 - Each instrument's reference price for auctions and the static price range is its last price,
   normally the closing auction price.
 - Statistics, message rate windows and the indicative price start afresh. Positions carry over.
-- Only the current day's trades can be busted.
+- Only the current day's trades can be busted or corrected.
 - Event times restart from the start time, and a `DayStarted` event marks the boundary. FIX
   dates (TransactTime, ExpireTime, market data MDEntryDate) move to the next trading date.
   SendingTime (52) is the FIX engine's wall-clock time.
@@ -295,6 +295,25 @@ quantity back on the book. Real venues do not do that. Xetra mistrades, CME trad
 Nasdaq clearly erroneous trades cancel the trade, and the order is not reinstated. LimitForge
 follows those venues; J.1 is followed for the message itself.
 
+## Trade corrections
+
+A trade can also stand at another price, as when a venue adjusts an erroneous trade's price
+instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
+`Venue.correct(tradeId, price)`).
+
+- The quantity, both positions and each order's CumQty, LeavesQty and status stay. Each order's
+  AvgPx, and the instrument's VWAP, high, low and last price, count the trade at its new price.
+- Allowed in any phase for today's trades that are not busted; a trade may be corrected more
+  than once, and busted later (at its corrected price). The price must be positive, on the tick
+  and different from the current one. As with a bust, nothing else is rewound.
+- Events: `TradeCorrected` (public, old and new price) and `FillCorrected` (one per side).
+- FIX 4.4: ExecutionReport ExecType=G Trade Correct (Vol. 4 App. D J.2), ExecRefID = the
+  corrected fill's ExecID, LastQty and LastPx the trade's quantity and new price, CumQty and
+  AvgPx after the correction, Text `TRADE CORRECTED: <qty> @ <old> -> <new> (trade <id>)`. FIX
+  4.2: ExecTransType 2 correct with the same ExecRefID, the order's status as ExecType.
+- Market data: statistics change. Incremental subscribers that were sent the trade get its entry
+  changed (MDUpdateAction 1) by MDEntryID, with the new price.
+
 ## FIX 4.4 mapping
 
 | Event | Message | Key fields |
@@ -302,6 +321,7 @@ follows those venues; J.1 is followed for the message itself.
 | accepted | ExecutionReport | ExecType=0 New |
 | fill | ExecutionReport | ExecType=F Trade, LastPx, LastQty, LastLiquidityInd (1 added, 2 removed; omitted for auction fills), SecondaryExecID `T<trade>` shared by both sides of the trade, ExecID `T<trade>-B` or `T<trade>-S` (with `.<n>` appended after the n-th venue reset, since trade ids restart but ExecIDs must not repeat in a session) |
 | trade busted | ExecutionReport | ExecType=H Trade Cancel, ExecRefID = the busted fill's ExecID, LastQty and LastPx 0, CumQty / AvgPx without the trade, LeavesQty unchanged, Text `TRADE BUSTED: <qty> @ <price> (trade <id>)` |
+| trade corrected | ExecutionReport | ExecType=G Trade Correct, ExecRefID = the corrected fill's ExecID, LastQty and LastPx the new values, CumQty unchanged, AvgPx at the new price, Text `TRADE CORRECTED: <qty> @ <old> -> <new> (trade <id>)` |
 | replaced | ExecutionReport | ExecType=5, OrigClOrdID |
 | cancelled | ExecutionReport | ExecType=4, Text = reason |
 | expired | ExecutionReport | ExecType=C |
@@ -435,12 +455,13 @@ is no randomness and no wall-clock time. In `serve`, FIX and HTTP requests are a
 time on one event-loop thread, in arrival order, and journaled with the virtual time at which they
 were applied, so the journal replays to the same events.
 [VenueFuzzTest](../src/test/java/limitforge/core/VenueFuzzTest.java) runs 60,000 random
-operations (orders, cancels, amends, halts, trade busts, clock moves) across 40 seeds. After each one it checks
+operations (orders, cancels, amends, halts, trade busts and corrections, clock moves) across 40 seeds. After each one it checks
 that the continuous book is never crossed, no market order rests outside a call phase, positions
 net to the starting holdings, a position-checked participant never goes short, event sequence
 numbers have no gaps, every trade not busted has exactly two fills and counts in the volume;
 every 25 operations it checks that no order is overfilled and that filled plus open plus busted
-quantity equals order quantity. A position-checked participant can only go short through a bust of
+quantity equals order quantity, and every 100 that each instrument's VWAP and each order's average
+price agree with its standing trades at their current prices. A position-checked participant can only go short through a bust of
 its own purchase. It also
 checks that equal seeds produce identical event logs.
 

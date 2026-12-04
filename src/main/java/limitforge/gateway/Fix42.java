@@ -23,7 +23,8 @@ import quickfix.field.MsgType;
  *       ExecType is then the order's status (4.4 ExecType I does not exist).</li>
  *   <li>ExecType F (trade) becomes 1 partial fill or 2 fill.</li>
  *   <li>ExecType H (trade cancel) becomes ExecTransType 1 cancel, which 4.2 uses to cancel the
- *       execution named by ExecRefID, with the order's status as ExecType.</li>
+ *       execution named by ExecRefID, with the order's status as ExecType; ExecType G (trade
+ *       correct) becomes ExecTransType 2 correct in the same way.</li>
  *   <li>At-the-close orders: TimeInForce 7 does not exist; OrdType becomes 5 market on close or
  *       B limit on close.</li>
  *   <li>OrdRejReason and CxlRejReason codes 4.2 lacks become 0 / 2 (broker option); an
@@ -75,6 +76,9 @@ final class Fix42 {
             er.setChar(150, er.getChar(39));
         } else if (execType == 'H') {
             er.setChar(20, '1');
+            er.setChar(150, er.getChar(39));
+        } else if (execType == 'G') {
+            er.setChar(20, '2');
             er.setChar(150, er.getChar(39));
         } else {
             er.setChar(20, '0');

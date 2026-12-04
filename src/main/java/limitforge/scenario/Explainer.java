@@ -52,7 +52,8 @@ public final class Explainer {
             }
             if (event.seq() == acceptedSeq && venue.day() > 1) lines.add("  ──── day " + day + " ────");
             // After the order is done only a busted fill can still change it.
-            if (done && !(event instanceof Event.FillBusted b && b.orderId() == order.orderId())) continue;
+            if (done && !(event instanceof Event.FillBusted b && b.orderId() == order.orderId())
+                && !(event instanceof Event.FillCorrected c && c.orderId() == order.orderId())) continue;
             if (event instanceof Event.Trade trade) trades.put(trade.tradeId(), trade);
             if (event instanceof Event.AuctionCompleted auction && auction.symbol().equals(order.symbol())
                 && auction.seq() > acceptedSeq && !waiting) { // a waiting stop takes no part in auctions
@@ -115,6 +116,10 @@ public final class Explainer {
             return "fill of " + e.quantity() + " @ " + e.price().toPlainString() + " busted by the venue (trade " + e.tradeId()
                 + "): filled now " + e.cumQty() + "; the quantity is not put back on the book, leaves " + e.leavesQty()
                 + (e.status().isDone() ? ", the order stays " + e.status() : "");
+        }
+        if (event instanceof Event.FillCorrected e && e.orderId() == order.orderId()) {
+            return "fill of " + e.quantity() + " @ " + e.oldPrice().toPlainString() + " corrected by the venue to "
+                + e.price().toPlainString() + " (trade " + e.tradeId() + "): average price now " + e.avgPrice().toPlainString();
         }
         if (event instanceof Event.OrderReplaced e && e.orderId() == order.orderId()) {
             return "amended (" + e.origClOrdId() + " → " + e.clOrdId() + ") to " + e.quantity() + " @ " + e.price().toPlainString()

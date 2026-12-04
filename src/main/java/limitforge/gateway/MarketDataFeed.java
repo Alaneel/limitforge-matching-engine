@@ -38,7 +38,12 @@ final class MarketDataFeed {
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>(); // key participant + '\0' + MDReqID
     private final Set<String> dirty = new LinkedHashSet<>();
     private final Map<String, List<Event.Trade>> newTrades = new HashMap<>();
-    private final Map<String, List<Event.TradeBusted>> newBusts = new HashMap<>();
+    /** Busts and corrections of earlier trades since the last flush, per instrument. */
+    private final Map<String, List<Event>> newBusts = new HashMap<>();
+
+    /** A change to an incremental feed's earlier trade entry: 1 change (a correction) or 2 delete (a bust). */
+    private record Amendment(Entry entry, char action) {
+    }
 
     MarketDataFeed(FixGateway gateway) {
         this.gateway = gateway;
@@ -158,7 +163,9 @@ final class MarketDataFeed {
         if (event.symbol() == null || event instanceof Event.OrderRejected || event instanceof Event.CancelRejected) return;
         dirty.add(event.symbol());
         if (event instanceof Event.Trade trade) newTrades.computeIfAbsent(trade.symbol(), s -> new ArrayList<>()).add(trade);
-        if (event instanceof Event.TradeBusted bust) newBusts.computeIfAbsent(bust.symbol(), s -> new ArrayList<>()).add(bust);
+        if (event instanceof Event.TradeBusted || event instanceof Event.TradeCorrected) {
+            newBusts.computeIfAbsent(event.symbol(), s -> new ArrayList<>()).add(event);
+        }
     }
 
     /** Sends a snapshot to every subscriber of every instrument that changed since the last flush. */
@@ -166,7 +173,7 @@ final class MarketDataFeed {
         if (dirty.isEmpty()) return;
         for (String symbol : dirty) {
             List<Event.Trade> trades = newTrades.getOrDefault(symbol, List.of());
-            List<Event.TradeBusted> busts = newBusts.getOrDefault(symbol, List.of());
+            List<Event> busts = newBusts.getOrDefault(symbol, List.of());
             for (Subscription sub : subscriptions.values()) {
                 if (sub.symbols().contains(symbol)) send(sub, symbol, venue, trades, busts, false);
             }
@@ -183,7 +190,7 @@ final class MarketDataFeed {
     }
 
     private void send(Subscription sub, String symbol, Venue venue, List<Event.Trade> trades,
-                      List<Event.TradeBusted> busts, boolean always) {
+                      List<Event> busts, boolean always) {
         String session = sessionSubId(venue.phase(symbol));
         Map<String, Entry> current = entries(sub, symbol, venue, session);
         Map<String, Entry> previous = sub.lastSent().get(symbol);
@@ -194,13 +201,20 @@ final class MarketDataFeed {
                     "T" + trade.tradeId()));
             }
         }
-        // A busted trade is withdrawn from incremental feeds (full refreshes show only the corrected statistics).
-        List<Entry> withdrawn = new ArrayList<>();
+        // A busted trade is withdrawn from incremental feeds and a corrected one changed, for subscribers
+        // that were sent it (full refreshes show only the corrected statistics).
+        List<Amendment> withdrawn = new ArrayList<>();
         if (sub.types().indexOf('2') >= 0 && sub.incremental()) {
-            for (Event.TradeBusted bust : busts) {
-                if (!sub.tradesSent().remove("T" + bust.tradeId())) continue;
-                withdrawn.add(new Entry('2', bust.price(), bust.quantity(), null, null, null, null, session,
-                    "T" + bust.tradeId()));
+            for (Event event : busts) {
+                if (event instanceof Event.TradeBusted bust) {
+                    if (!sub.tradesSent().remove("T" + bust.tradeId())) continue;
+                    withdrawn.add(new Amendment(new Entry('2', bust.price(), bust.quantity(), null, null, null, null, session,
+                        "T" + bust.tradeId()), '2'));
+                } else if (event instanceof Event.TradeCorrected correction) {
+                    if (!sub.tradesSent().contains("T" + correction.tradeId())) continue;
+                    withdrawn.add(new Amendment(new Entry('2', correction.price(), correction.quantity(), null, null, null, null,
+                        session, "T" + correction.tradeId()), '1'));
+                }
             }
         }
         boolean changed = previous == null || !sameContent(previous, current);
@@ -263,10 +277,11 @@ final class MarketDataFeed {
     /**
      * MDUpdateAction (279): 0 new, 1 change, 2 delete. Book levels are identified by side and price
      * (no MDEntryPositionNo), other entries by type. Trades are new entries with their trade id as
-     * MDEntryID (278); a busted trade is deleted by that id with DeleteReason (285) 0.
+     * MDEntryID (278); a busted trade is deleted by that id with DeleteReason (285) 0, and a corrected
+     * one changed (279=1) to its new price.
      */
     private Message incrementalRefresh(Subscription sub, String symbol, Map<String, Entry> previous,
-                                       Map<String, Entry> current, List<Entry> trades, List<Entry> withdrawn,
+                                       Map<String, Entry> current, List<Entry> trades, List<Amendment> withdrawn,
                                        String session) {
         quickfix.fix44.MarketDataIncrementalRefresh refresh = new quickfix.fix44.MarketDataIncrementalRefresh();
         refresh.setString(262, sub.mdReqId());
@@ -286,9 +301,9 @@ final class MarketDataFeed {
             refresh.addGroup(incremental(symbol, trade, '0', session));
             count++;
         }
-        for (Entry bust : withdrawn) {
-            Group group = incremental(symbol, bust, '2', session);
-            group.setChar(285, '0'); // DeleteReason: cancellation / trade bust
+        for (Amendment amendment : withdrawn) {
+            Group group = incremental(symbol, amendment.entry(), amendment.action(), session);
+            if (amendment.action() == '2') group.setChar(285, '0'); // DeleteReason: cancellation / trade bust
             refresh.addGroup(group);
             count++;
         }

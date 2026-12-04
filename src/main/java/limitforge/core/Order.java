@@ -110,6 +110,11 @@ final class Order {
         if (!status.isDone()) status = cumQty == 0 ? OrderStatus.NEW : OrderStatus.PARTIALLY_FILLED;
     }
 
+    /** A trade of {@code qty} corrected from {@code oldPrice} to {@code newPrice}: only the average price changes. */
+    void correct(long qty, BigDecimal oldPrice, BigDecimal newPrice) {
+        notional = notional.add(newPrice.subtract(oldPrice).multiply(BigDecimal.valueOf(qty)));
+    }
+
     /** Quantity that can no longer be worked: filled, or taken by a busted trade. */
     long usedQty() {
         return cumQty + bustedQty;

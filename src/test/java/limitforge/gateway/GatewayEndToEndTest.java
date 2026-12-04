@@ -1102,6 +1102,66 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aCorrectedTradeIsReportedWithItsNewPriceOverFix44And42AndMarketData() throws Exception {
+        FixClient feed = connect("INC-CORRECT");
+        Message request = marketDataRequest("C", '1', 0, "2B");
+        request.setInt(265, 1);
+        feed.send(request);
+        feed.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+
+        // Trades and volume only: the resting order changes nothing on this feed.
+        post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");
+        int trade = 0;
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            trade++;
+            FixClient client = new FixClient("CORR-" + version, live.fixPort(), version);
+            clients.add(client);
+            client.send(handled(newOrder("C1", '1', 10, "100.10")));
+            assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            Message fill = client.next(MsgType.EXECUTION_REPORT);
+            feed.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+
+            assertTrue(post("/steps", "{\"correct\": {\"trade\": " + trade + ", \"price\": \"100.05\"}}").get("ok").asBoolean());
+            Message corrected = client.next(MsgType.EXECUTION_REPORT);   // arrives only if valid for the version
+            assertEquals(fill.getString(17), corrected.getString(19), version + ": ExecRefID names the corrected fill");
+            assertNotEquals(fill.getString(17), corrected.getString(17), "the correction has its own ExecID");
+            assertEquals("100.05", corrected.getString(31), "LastPx is the new price");
+            assertEquals(10, corrected.getInt(32));
+            assertEquals(10, corrected.getInt(14), "CumQty unchanged");
+            assertEquals(0, new BigDecimal("100.05").compareTo(new BigDecimal(corrected.getString(6))), "AvgPx at the new price");
+            assertEquals('2', corrected.getChar(39));
+            if (version.equals("FIX.4.4")) {
+                assertEquals('G', corrected.getChar(150));
+                assertEquals("T" + trade, corrected.getString(527));
+                assertTrue(corrected.getString(58).startsWith("TRADE CORRECTED: 10 @ 100.10 -> 100.05"), corrected.getString(58));
+            } else {
+                assertEquals('2', corrected.getChar(20), "ExecTransType 2 correct");
+                assertEquals('2', corrected.getChar(150), "ExecType is the order's status");
+            }
+
+            Message change = feed.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+            Group entry = null;
+            for (int i = 1; i <= change.getGroupCount(268); i++) {
+                Group group = change.getGroup(i, 268);
+                if (group.getChar(269) == '2') entry = group;
+            }
+            assertNotNull(entry, change.toString());
+            assertEquals('1', entry.getChar(279), "the trade entry is changed");
+            assertEquals("T" + trade, entry.getString(278));
+            assertEquals("100.05", entry.getString(270));
+        }
+        JsonNode positions = post("/steps", "{\"expect\": {\"positions\": {\"MM\": {\"DEMO\": -20}}}}");
+        assertTrue(positions.get("ok").asBoolean(), "positions are unchanged: " + positions);
+
+        // The journal replays the corrections to the same events.
+        Scenario replay = ScenarioParser.parse(text("/journal"), null);
+        assertTrue(text("/journal").contains("correct:"), text("/journal"));
+        ScenarioRunner.Result replayed = ScenarioRunner.run(replay);
+        assertTrue(replayed.passed(), replayed.failures() + " " + replayed.error());
+        assertEquals(new BigDecimal("100.05"), replayed.venue().stats("DEMO").last());
+    }
+
+    @Test
     void aBustedTradeIsWithdrawnFromIncrementalMarketData() throws Exception {
         FixClient snapshots = connect("SNAP");
         snapshots.send(marketDataRequest("F", '1', 0, "2B"));

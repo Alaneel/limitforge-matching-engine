@@ -37,6 +37,10 @@ public sealed interface Command {
     record Bust(long tradeId) implements Command {
     }
 
+    /** Venue-initiated correction of a trade's price, by its trade id. */
+    record Correct(long tradeId, BigDecimal price) implements Command {
+    }
+
     record FailNext(String participant, int count, String text) implements Command {
     }
 

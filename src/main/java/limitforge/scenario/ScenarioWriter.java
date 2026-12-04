@@ -138,6 +138,10 @@ public final class ScenarioWriter {
             node.put("nextDay", true);
         } else if (command instanceof Command.Bust bust) {
             node.put("bust", bust.tradeId());
+        } else if (command instanceof Command.Correct correct) {
+            ObjectNode body = node.putObject("correct");
+            body.put("trade", correct.tradeId());
+            body.put("price", correct.price().toPlainString());
         } else if (command instanceof Command.FailNext fail) {
             ObjectNode body = node.putObject("failNext");
             body.put("by", fail.participant());
