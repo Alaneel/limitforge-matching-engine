@@ -1064,7 +1064,18 @@ public class GatewayEndToEndTest {
         }
         assertEquals(List.of("T1", "T1"), tradeIds, "the trade's id is its MDEntryID");
 
+        // A subscriber that arrives after the trade was never sent it.
+        FixClient late = connect("LATE");
+        Message lateRequest = marketDataRequest("L", '1', 0, "2B");
+        lateRequest.setInt(265, 1);
+        late.send(lateRequest);
+        late.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+
         post("/steps", "{\"bust\": 1}");
+        Message lateUpdate = late.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+        for (int i = 1; i <= lateUpdate.getGroupCount(268); i++) {
+            assertEquals('B', lateUpdate.getGroup(i, 268).getChar(269), "only the volume changes for it: " + lateUpdate);
+        }
         // Full refresh: the corrected volume only (no volume entry once nothing has traded).
         Message corrected = snapshots.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
         assertEquals(0, corrected.getInt(268), corrected.toString());
@@ -1123,6 +1134,11 @@ public class GatewayEndToEndTest {
         Message reject = client.next(MsgType.BUSINESS_MESSAGE_REJECT);
         assertEquals("AF", reject.getString(372));
         assertEquals("M4", reject.getString(379));
+        assertEquals(0, reject.getInt(380), "other: a request type this venue does not support");
+        client.send(massStatusRequest("M5", '1', "NOPE", null));
+        assertEquals(2, client.next(MsgType.BUSINESS_MESSAGE_REJECT).getInt(380), "unknown security");
+        client.send(massStatusRequest("M6", '1', null, null));
+        assertEquals(5, client.next(MsgType.BUSINESS_MESSAGE_REJECT).getInt(380), "Symbol is required for 585=1");
     }
 
     private static Message massStatusRequest(String reqId, char type, String symbol, Character side) {

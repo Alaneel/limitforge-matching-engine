@@ -379,17 +379,17 @@ final class FixGateway implements Application {
             : type == '1' && symbol == null ? "MassStatusReqType(585)=1 needs Symbol(55)"
             : message.isSetField(54) && side == null ? "Side(54) must be 1 or 2"
             : null;
+        // BusinessRejectReason: 5 conditionally required field missing, 0 other (a value we do not support).
         if (problem != null) {
-            Message reject = new quickfix.fix44.BusinessMessageReject();
-            reject.setString(372, MsgType.ORDER_MASS_STATUS_REQUEST);
-            reject.setString(379, reqId);
-            reject.setInt(380, type != '1' && type != '7' ? 3 : 5); // 3 unsupported message, 5 required field missing
-            reject.setString(58, problem);
-            deliver(participant, sessionId, reject);
+            massStatusReject(participant, sessionId, reqId, type == '1' && symbol == null ? 5 : 0, problem);
             return;
         }
         String scope = type == '1' ? symbol : null;
         live.query(venue -> {
+            if (scope != null && !venue.symbols().contains(scope)) {
+                massStatusReject(participant, sessionId, reqId, 2, "Unknown symbol " + scope); // 2 unknown security
+                return null;
+            }
             List<OrderView> working = new ArrayList<>();
             for (OrderView order : venue.orders()) {
                 if (order.participant().equals(participant) && !order.status().isDone()
@@ -416,6 +416,15 @@ final class FixGateway implements Application {
             }
             return null;
         });
+    }
+
+    private void massStatusReject(String participant, SessionID sessionId, String reqId, int reason, String text) {
+        Message reject = new quickfix.fix44.BusinessMessageReject();
+        reject.setString(372, MsgType.ORDER_MASS_STATUS_REQUEST);
+        reject.setString(379, reqId);
+        reject.setInt(380, reason);
+        reject.setString(58, text);
+        deliver(participant, sessionId, reject);
     }
 
     /**

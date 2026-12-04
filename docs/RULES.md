@@ -280,7 +280,8 @@ or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line, in Seconda
   trade triggered all stay.
 - Events: `TradeBusted` (public) and `FillBusted` (one per side, for the order's owner).
 - Market data: the statistics entries (high, low, VWAP, volume) change. Incremental subscribers
-  also get the trade entry deleted (MDUpdateAction 2) by its MDEntryID, with DeleteReason (285) 0;
+  that were sent the trade also get it deleted (MDUpdateAction 2) by its MDEntryID, with
+  DeleteReason (285) 0;
   a full refresh has no way to withdraw a trade, so full-refresh subscribers see only the
   corrected statistics.
 
@@ -323,8 +324,10 @@ OrderStatusRequest finds the order by OrderID (37) if given, otherwise by any Cl
 has had, so a client that lost track during a cancel/replace can recover; other participants'
 orders are reported as unknown. Status requests change nothing and are not journaled.
 OrderMassStatusRequest reports the sender's working orders, in order of entry: MassStatusReqType
-7 (all) or 1 (one instrument, Symbol required), optionally on one Side (54). Other types get a
-BusinessMessageReject (j). FIX 4.2 has no such message.
+7 (all) or 1 (one instrument, Symbol required), optionally on one Side (54). Other types or sides
+get a BusinessMessageReject (j) with BusinessRejectReason 0, an unknown symbol 2, a missing
+Symbol 5. With no working order the single report has OrderID NONE, OrdStatus 0 and
+TotNumReports 0. FIX 4.2 has no such message (QuickFIX/J answers it with a session Reject).
 OrderMassCancelRequest supports MassCancelRequestType 1 (one instrument) and 7 (all the sender's
 orders), optionally limited to one Side (54, buy or sell); anything else is refused with
 MassCancelResponse 0 and MassCancelRejectReason 0, or 1 for an unknown instrument. (Not 99
@@ -393,7 +396,8 @@ refresh (W). Updates are full refreshes too, or incremental refreshes (X) with M
 one per command that changed the instrument, and only if what the subscriber asked for changed.
 Incremental entries carry MDUpdateAction (279: 0 new, 1 change, 2 delete) and Symbol; book levels
 are identified by side and price (no MDEntryPositionNo), every other entry by its type, and trades
-are new entries whose MDEntryID (278) is the trade id (`T<n>`, as in SecondaryExecID). A level that moves out of the requested depth is deleted, one that moves
+are new entries whose MDEntryID (278) is the trade id (`T<n>`, as in SecondaryExecID). Trade ids
+restart after a venue reset, which is why subscribers then get a full refresh first. A level that moves out of the requested depth is deleted, one that moves
 in is new. After a venue reset, subscribers get a full refresh again.
 Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
 snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)

@@ -49,7 +49,13 @@ final class MarketDataFeed {
      * @param lastSent per symbol, the entries the subscriber has now, keyed by {@link Entry#key()}
      */
     private record Subscription(String participant, SessionID sessionId, String mdReqId, List<String> symbols,
-                                int depth, String types, boolean incremental, Map<String, Map<String, Entry>> lastSent) {
+                                int depth, String types, boolean incremental, Map<String, Map<String, Entry>> lastSent,
+                                java.util.Set<String> tradesSent) {
+        /** Incremental subscribers are told to delete only trades they were sent. */
+        Subscription(String participant, SessionID sessionId, String mdReqId, List<String> symbols, int depth,
+                     String types, boolean incremental, Map<String, Map<String, Entry>> lastSent) {
+            this(participant, sessionId, mdReqId, symbols, depth, types, incremental, lastSent, new java.util.HashSet<>());
+        }
     }
 
     /** One market data entry. Book levels are keyed by side and price; everything else by type. */
@@ -139,6 +145,7 @@ final class MarketDataFeed {
         dirty.clear();
         for (Subscription sub : subscriptions.values()) {
             sub.lastSent().clear();
+            sub.tradesSent().clear();
             dirty.addAll(sub.symbols());
         }
     }
@@ -146,6 +153,8 @@ final class MarketDataFeed {
     // ------------------------------------------------------------------ updates
 
     void onEvent(Event event) {
+        // Trades of an earlier day cannot be busted, so nobody needs to remember them.
+        if (event instanceof Event.DayStarted) subscriptions.values().forEach(sub -> sub.tradesSent().clear());
         if (event.symbol() == null || event instanceof Event.OrderRejected || event instanceof Event.CancelRejected) return;
         dirty.add(event.symbol());
         if (event instanceof Event.Trade trade) newTrades.computeIfAbsent(trade.symbol(), s -> new ArrayList<>()).add(trade);
@@ -189,6 +198,7 @@ final class MarketDataFeed {
         List<Entry> withdrawn = new ArrayList<>();
         if (sub.types().indexOf('2') >= 0 && sub.incremental()) {
             for (Event.TradeBusted bust : busts) {
+                if (!sub.tradesSent().remove("T" + bust.tradeId())) continue;
                 withdrawn.add(new Entry('2', bust.price(), bust.quantity(), null, null, null, null, session,
                     "T" + bust.tradeId()));
             }
@@ -196,6 +206,7 @@ final class MarketDataFeed {
         boolean changed = previous == null || !sameContent(previous, current);
         if (!always && !changed && tradeEntries.isEmpty() && withdrawn.isEmpty()) return;
         sub.lastSent().put(symbol, current);
+        if (sub.incremental()) for (Entry trade : tradeEntries) sub.tradesSent().add(trade.id());
         // A first update, or the first after a venue reset, is a full refresh even for incremental subscribers.
         Message message = always || !sub.incremental() || previous == null
             ? fullRefresh(sub, symbol, current, tradeEntries, session)
