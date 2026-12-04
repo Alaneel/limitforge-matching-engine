@@ -257,6 +257,7 @@ final class FixGateway implements Application {
             case MsgType.ORDER_CANCEL_REPLACE_REQUEST -> replace(message, participant, sessionId);
             case MsgType.ORDER_STATUS_REQUEST -> orderStatus(message, participant, sessionId);
             case MsgType.ORDER_MASS_CANCEL_REQUEST -> massCancel(message, participant, sessionId);
+            case MsgType.ORDER_MASS_STATUS_REQUEST -> massStatus(message, participant, sessionId);
             case MsgType.MARKET_DATA_REQUEST -> live.query(venue -> {
                 try {
                     marketData.request(message, participant, sessionId, venue);
@@ -355,6 +356,63 @@ final class FixGateway implements Application {
             }
             if (reqId != null) er.setString(790, reqId);
             deliver(participant, sessionId, er);
+            return null;
+        });
+    }
+
+    /**
+     * OrderMassStatusRequest (AF, FIX 4.4): one ExecutionReport with ExecType I per working order of
+     * the sender, all of them (MassStatusReqType 585=7) or those in one instrument (585=1),
+     * optionally on one side (54), in order of entry. Each carries MassStatusReqID (584),
+     * TotNumReports (911) and LastRptRequested (912), Y on the last. With no working order the
+     * answer is a single report with OrderID NONE and TotNumReports 0. Other request types get a
+     * BusinessMessageReject.
+     */
+    private void massStatus(Message message, String participant, SessionID sessionId) throws FieldNotFound {
+        String reqId = message.getString(584);
+        char type = message.getChar(585);
+        String symbol = message.isSetField(55) ? message.getString(55) : null;
+        Side side = !message.isSetField(54) ? null : message.getChar(54) == '1' ? Side.BUY
+            : message.getChar(54) == '2' ? Side.SELL : null;
+        String problem = type != '1' && type != '7' ? "MassStatusReqType(585) must be 1 (one instrument) or 7 (all orders)"
+            : type == '1' && symbol == null ? "MassStatusReqType(585)=1 needs Symbol(55)"
+            : message.isSetField(54) && side == null ? "Side(54) must be 1 or 2"
+            : null;
+        if (problem != null) {
+            Message reject = new quickfix.fix44.BusinessMessageReject();
+            reject.setString(372, MsgType.ORDER_MASS_STATUS_REQUEST);
+            reject.setString(379, reqId);
+            reject.setInt(380, type != '1' && type != '7' ? 3 : 5); // 3 unsupported message, 5 required field missing
+            reject.setString(58, problem);
+            deliver(participant, sessionId, reject);
+            return;
+        }
+        String scope = type == '1' ? symbol : null;
+        live.query(venue -> {
+            List<OrderView> working = new ArrayList<>();
+            for (OrderView order : venue.orders()) {
+                if (order.participant().equals(participant) && !order.status().isDone()
+                    && (scope == null || order.symbol().equals(scope)) && (side == null || order.side() == side)) {
+                    working.add(order);
+                }
+            }
+            if (working.isEmpty()) {
+                Message none = report("NONE", null, null, 'I', '0', scope, side, 0, 0, BigDecimal.ZERO, venue.now());
+                none.setString(584, reqId);
+                none.setInt(911, 0);
+                none.setBoolean(912, true);
+                none.setString(58, "No working orders");
+                deliver(participant, sessionId, none);
+                return null;
+            }
+            for (int i = 0; i < working.size(); i++) {
+                OrderView order = working.get(i);
+                Message er = executionReport(order, 'I', order.clOrdId(), null, venue.now());
+                er.setString(584, reqId);
+                er.setInt(911, working.size());
+                er.setBoolean(912, i == working.size() - 1);
+                deliver(participant, sessionId, er);
+            }
             return null;
         });
     }

@@ -993,6 +993,59 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aMassStatusRequestReportsEveryWorkingOrder() throws Exception {
+        FixClient client = connect("RECON");
+        client.send(newOrder("A", '1', 10, "99.00"));
+        client.next(MsgType.EXECUTION_REPORT);
+        client.send(newOrder("VOLA", "B", '2', 5, "101.00"));
+        client.next(MsgType.EXECUTION_REPORT);
+        client.send(newOrder("C", '2', 7, "101.00"));
+        client.next(MsgType.EXECUTION_REPORT);
+        client.send(newOrder("D", '1', 3, "98.00"));
+        client.next(MsgType.EXECUTION_REPORT);
+        client.send(cancel("D", "D-x"));
+        client.next(MsgType.EXECUTION_REPORT);                       // D is done: not reported
+
+        client.send(massStatusRequest("M1", '7', null, null));
+        List<String> all = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            Message er = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('I', er.getChar(150));
+            assertEquals("M1", er.getString(584));
+            assertEquals(3, er.getInt(911));
+            assertEquals(i == 2, er.getBoolean(912), er.toString());
+            all.add(er.getString(11) + " " + er.getString(55) + " " + er.getChar(39) + " " + er.getString(151));
+        }
+        assertEquals(List.of("A DEMO 0 10", "B VOLA 0 5", "C DEMO 0 7"), all, "working orders, in order of entry");
+
+        client.send(massStatusRequest("M2", '1', "DEMO", '2'));
+        Message onlyC = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("C", onlyC.getString(11));
+        assertEquals(1, onlyC.getInt(911));
+        assertTrue(onlyC.getBoolean(912));
+
+        client.send(massStatusRequest("M3", '1', "VOLA", '1'));
+        Message none = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("NONE", none.getString(37));
+        assertEquals(0, none.getInt(911));
+        assertEquals("M3", none.getString(584));
+
+        client.send(massStatusRequest("M4", '3', null, null));
+        Message reject = client.next(MsgType.BUSINESS_MESSAGE_REJECT);
+        assertEquals("AF", reject.getString(372));
+        assertEquals("M4", reject.getString(379));
+    }
+
+    private static Message massStatusRequest(String reqId, char type, String symbol, Character side) {
+        Message request = new quickfix.fix44.OrderMassStatusRequest();
+        request.setString(584, reqId);
+        request.setChar(585, type);
+        if (symbol != null) request.setString(55, symbol);
+        if (side != null) request.setChar(54, side);
+        return request;
+    }
+
+    @Test
     void subscribersGetTheCloseBeforeNextDayRollsOver() throws Exception {
         FixClient watcher = connect("WATCHER");
         watcher.send(marketDataRequest("MD1", '1', 1, "25B"));
