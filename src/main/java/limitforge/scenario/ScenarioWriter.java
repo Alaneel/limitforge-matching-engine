@@ -52,6 +52,7 @@ public final class ScenarioWriter {
             if (instrument.dynamicRangePercent() != null) node.put("dynamicRangePercent", instrument.dynamicRangePercent());
             if (instrument.staticRangePercent() != null) node.put("staticRangePercent", instrument.staticRangePercent());
             if (instrument.interruption() != null) node.put("interruption", instrument.interruption().toMillis() + "ms");
+            if (instrument.luldTier() != null) node.put("luld", instrument.luldTier());
         }
         if (!config.participants().isEmpty()) {
             ArrayNode participants = root.putArray("participants");

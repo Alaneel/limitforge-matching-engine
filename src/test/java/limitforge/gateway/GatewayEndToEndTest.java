@@ -1645,6 +1645,45 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void securityStatusCarriesTheLimitUpLimitDownBands() throws Exception {
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0).withLuld(1))
+            .startTime(java.time.LocalTime.of(10, 0))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        LiveVenue started = LiveVenue.start(options);
+        try {
+            FixClient client = new FixClient("BANDS", started.fixPort(), "FIX.4.4");
+            FixClient old = new FixClient("BANDS-42", started.fixPort(), "FIX.4.2");
+            clients.add(client);
+            clients.add(old);
+            client.send(securityStatusRequest("B1", "DEMO", '1'));
+            Message now = client.next(MsgType.SECURITY_STATUS);
+            assertEquals(17, now.getInt(326));
+            assertEquals(0, new BigDecimal("105.00").compareTo(now.getDecimal(332)), "HighPx is the upper band");
+            assertEquals(0, new BigDecimal("95.00").compareTo(now.getDecimal(333)), "LowPx is the lower band");
+            assertTrue(now.getString(58).contains("price band 95.00 - 105.00"), now.getString(58));
+            old.send(securityStatusRequest("O1", "DEMO", '0'));
+            Message oldNow = old.next(MsgType.SECURITY_STATUS);         // arrives only if valid FIX 4.2
+            assertEquals(0, new BigDecimal("105.00").compareTo(oldNow.getDecimal(332)));
+
+            // A buy through the upper band rests at it: the best bid is at the band, a limit up.
+            client.send(newOrder("U1", '1', 10, "110.00"));
+            assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            Message moved = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals(0, new BigDecimal("105.00").compareTo(moved.getDecimal(44)), "re-priced to the band: " + moved);
+            assertEquals("REPRICED 110.00 -> 105.00 (price band; own limit 110.00)", moved.getString(58));
+            Message limitUp = client.next(MsgType.SECURITY_STATUS);
+            assertTrue(limitUp.getString(58).endsWith("; limit up"), limitUp.getString(58));
+        } finally {
+            started.close();
+        }
+    }
+
+    @Test
     void minQtyOnAnImmediateOrCancelOrderOverFix44And42() throws Exception {
         post("/clock", "{\"to\": \"09:31:00\"}");
         post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");

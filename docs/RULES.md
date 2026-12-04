@@ -284,7 +284,7 @@ unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
   extends the closing auction past the scheduled close, the instrument still accepts orders,
   amends and cancels as in any call phase (IOC and FOK are rejected); background flow stops at
   the scheduled close. At one instant, expiries happen first, then
-  phase changes, then the end of an interruption, then background flow.
+  phase changes, then the end of an interruption, then Limit Up-Limit Down checks, then background flow.
 - Every interruption, and every extension, is a `VolatilityInterruption` event with the price that
   left the range, which range (`DYNAMIC` or `STATIC`), its reference price and bounds, and when
   the call ends (none once extended). Market data shows the phase as TradingSessionSubID 9.
@@ -407,6 +407,66 @@ they are. Following Nasdaq's handling:
   as an amend to that price would.
 
 The best bid is this venue's own; a real venue uses the national best bid across markets.
+
+## Limit Up-Limit Down
+
+US price bands from the LULD Plan (Sections V–VII and Appendix A) and Nasdaq Rule 4120. Off
+unless an instrument sets `luld: 1` or `luld: 2` (the Plan's Tier 1 and Tier 2 NMS stocks).
+
+- **Bands.** In continuous trading nothing trades outside the bands around the reference price.
+  The percentage depends on the tier and on the previous close (fixed for the day, as Appendix A
+  says; on the first day the instrument's `reference`): above $3.00, 5% for Tier 1 and 10% for
+  Tier 2; from $0.75 to $3.00, 20%; below $0.75, the lesser of $0.15 and 75%. In the last 25
+  minutes before the closing call (3:35 to 4:00 p.m. on the default schedule), Tier 1 bands and
+  Tier 2 ones at $3.00 or less are doubled; nothing doubles at the open (18th Amendment). Bands
+  are rounded to the nearest tick, half up; the lower band is at least one tick. Every new band
+  is a `PriceBand` event with the reference price; the bands are in `SecurityStatus` (below) and,
+  with the limit state, in `GET /state` (`priceBand`).
+- **Reference price.** When continuous trading starts it is the auction price just determined
+  (the opening, or a reopening), else the band that paused trading, else the reference price
+  before, else the previous close; with none of these, the first trade. The auction print counts
+  as a trade. Then it is the mean of the trades of the last five minutes (each trade counts once,
+  whatever its size), rounded to the tick, once that is 1% or more away from it, but no sooner
+  than 30 seconds after the last change. A trade leaving the five-minute window can move it too.
+  In a limit state it does not change; leaving one, it moves to the five-minute mean at once.
+- **Orders.** As at Nasdaq, a limit order (displayed or hidden) priced through a band rests at
+  the band instead (`OrderRepriced`, FIX ExecType D, ExecRestatementReason 3), with a new time
+  priority, and follows the band towards its own limit each time the band moves; moved back far
+  enough, it trades with what it reaches, as a new order at that price would. An amend through a
+  band is accepted at the band. A post-only order is judged at the price asked for, as under the
+  short sale price test, and does not move back to a price where it would trade. A short sale
+  under the price test rests at the higher of the lower band and one tick above the bid. A
+  midpoint peg is held inside the bands (a buy peg at most the upper band). Market orders and
+  IOC and FOK orders trade up to the band; what cannot trade inside it is cancelled
+  (`PRICE_BAND`), as at NYSE and Cboe (Nasdaq posts a market order's remainder at the band
+  instead). A FOK that could fill only beyond the band is cancelled whole (`PRICE_BAND`). Bids
+  below the lower band and offers above the upper band may rest; they cannot trade until the
+  bands reach them.
+- **Limit state.** When the best displayed offer is at the lower band, the symbol is limit down;
+  when the best displayed bid is at the upper band, limit up (`LimitStateChanged`, with the time
+  trading pauses unless it leaves). Trading goes on at the band. Once the quote at the band is
+  executed or cancelled, the state ends (`NORMAL`).
+- **Trading pause.** Still in a limit state after 15 seconds, the symbol pauses for five minutes:
+  a `VolatilityInterruption` with range `LULD`, a call phase like the interruptions above, ending
+  in a reopening auction. Midpoint pegs and post-only orders are cancelled, as at any call phase.
+  There are no bands in a call phase, so orders the bands moved work at their own limits in the
+  auction. The auction must be inside the collars (Nasdaq Rule 4120(c)(10)): for a limit down,
+  from the lower band less 5% (less $0.15 at $3.00 or less) to the upper band; for a limit up,
+  from the lower band to the upper band plus as much. If its price is outside them, the pause is
+  extended by five minutes and the collar on that side widened by the same step, again and again
+  (a new `VolatilityInterruption`, its price the auction price). A pause that starts in the last
+  10 minutes before the closing call is not reopened: it lasts until the closing call, which takes
+  over as for any interruption. At one instant, these checks come after the end of an
+  interruption and before background flow.
+- **Outside continuous trading** there are no bands: in auctions, halts and pauses orders work at
+  their own limits, and a limit state ends when continuous trading does.
+
+Simplifications: the bands are this venue's own, from its own trades and quotes, where the Plan's
+come from the consolidated tape and the national best bid and offer; no straddle state; no
+tripled bands after a failed reopening; reopening after a regulatory halt uses the halt's auction
+price rather than the five-minute rule; leveraged ETP multipliers and the overnight bands
+(Section VIII, from December 2026) are not modelled. A limit state ends when the quote leaves the
+band, which here happens only by execution or cancellation, as the Plan requires.
 
 ## Trade busts
 
@@ -577,6 +637,10 @@ SecurityStatusReqID (324) is echoed, and TransactTime is the venue's virtual tim
 | closed | 18 not available (end of session) | 5 |
 | unknown symbol | 20 unknown or invalid | — |
 
+With Limit Up-Limit Down bands in effect, HighPx (332) and LowPx (333) carry the upper and lower
+band, and Text adds them and any limit state ("; price band 95.00 - 105.00; limit up"). A
+subscriber gets a new message each time the bands change or a limit state starts or ends.
+
 FIX 4.4 has no pre-close value, so the closing call is 21 as well; 625 tells the two apart. The
 FIX 4.2 SecurityStatus has no 21, 625 or Text, so a 4.2 subscriber gets the call phases without a
 status, and no interruption end time or explanation.
@@ -665,6 +729,15 @@ checks that equal seeds produce identical event logs.
 - Deutsche Börse, T7 Release 14.1 Market Model for the Trading Venue Xetra (2026-05-04):
   <https://www.cashmarket.deutsche-boerse.com/resource/blob/4942824/7f80f5406aab402eb2e5e2436ce0821a/data/T7_Release_14.1_-_Market_Model%20_Xetra.pdf>
 - Nasdaq TotalView-ITCH 5.0: <https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHspecification.pdf>
+- Limit Up-Limit Down Plan (restated in full with the 23rd Amendment; Sections V–VII, Appendix A):
+  <https://cdn.luldplan.com/plans/LULD-Plan-23rd-Amendment.pdf>; 18th Amendment (no doubling at
+  the open): <https://www.govinfo.gov/content/pkg/FR-2019-04-17/pdf/2019-07637.pdf>
+- Nasdaq LULD order handling, Rule 4120 (SEC exhibit):
+  <https://www.sec.gov/files/rules/sro/nasdaq/2025/34-102661-ex5.pdf>; reopening collars (SEC
+  Release 34-79876): <https://www.sec.gov/files/rules/sro/nasdaq/2017/34-79876.pdf>; Nasdaq LULD
+  FAQ: <https://m.nasdaqtrader.com/content/MarketRegulation/LULD_FAQ.pdf>
+- NYSE Rule 7.11 (SEC exhibit): <https://www.sec.gov/files/rules/sro/nyse/2018/34-82945-ex5.pdf>;
+  Cboe LULD FAQ: <https://cdn.cboe.com/resources/membership/LIMIT-UP-LIMIT-DOWN-FAQS.pdf>
 - Binance Spot STP FAQ: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance order amend keep priority: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>

@@ -28,6 +28,8 @@ import java.util.TreeMap;
  *                       612 (0.0001 below 1.00, 0.01 from 1.00) or the EU tick size regime. Each
  *                       band starts on its own tick and on the band below's, so the grid has no
  *                       gaps; {@code tickSize} is then the first band's tick.
+ * @param luldTier       1 or 2 for US Limit Up-Limit Down price bands in continuous trading (the
+ *                       LULD Plan's Tier 1 and Tier 2 NMS stocks), or null for none.
  */
 public record Instrument(
     String symbol,
@@ -39,7 +41,8 @@ public record Instrument(
     BigDecimal dynamicRangePercent,
     BigDecimal staticRangePercent,
     Duration interruption,
-    NavigableMap<BigDecimal, BigDecimal> tickTable
+    NavigableMap<BigDecimal, BigDecimal> tickTable,
+    Integer luldTier
 ) {
     public Instrument {
         Objects.requireNonNull(symbol, "symbol");
@@ -79,6 +82,9 @@ public record Instrument(
         if (staticRangePercent != null && staticRangePercent.signum() <= 0) {
             throw new IllegalArgumentException(symbol + ": staticRangePercent must be positive");
         }
+        if (luldTier != null && luldTier != 1 && luldTier != 2) {
+            throw new IllegalArgumentException(symbol + ": the LULD tier must be 1 or 2");
+        }
         if (interruption != null && (interruption.isNegative() || interruption.isZero()
             || interruption.compareTo(Duration.ofHours(24)) >= 0)) {
             throw new IllegalArgumentException(symbol + ": interruption must be positive and shorter than a day");
@@ -95,6 +101,13 @@ public record Instrument(
                       Duration interruption) {
         this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, dynamicRangePercent, staticRangePercent,
             interruption, null);
+    }
+
+    public Instrument(String symbol, BigDecimal tickSize, long lotSize, String currency, BigDecimal referencePrice,
+                      BigDecimal collarPercent, BigDecimal dynamicRangePercent, BigDecimal staticRangePercent,
+                      Duration interruption, NavigableMap<BigDecimal, BigDecimal> tickTable) {
+        this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, dynamicRangePercent, staticRangePercent,
+            interruption, tickTable, null);
     }
 
     private static NavigableMap<BigDecimal, BigDecimal> checkedTable(String symbol, Map<BigDecimal, BigDecimal> table) {
@@ -143,30 +156,36 @@ public record Instrument(
 
     public Instrument withReferencePrice(String price) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, new BigDecimal(price), collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, tickTable);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier);
     }
 
     public Instrument withCollarPercent(String percent) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, new BigDecimal(percent),
-            dynamicRangePercent, staticRangePercent, interruption, tickTable);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier);
     }
 
     public Instrument withCurrency(String newCurrency) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, newCurrency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, tickTable);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier);
     }
 
     /** Volatility interruptions: dynamic and static price ranges in percent (either may be null) and call length. */
     public Instrument withPriceRanges(String dynamicPercent, String staticPercent, Duration length) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
             dynamicPercent == null ? null : new BigDecimal(dynamicPercent),
-            staticPercent == null ? null : new BigDecimal(staticPercent), length, tickTable);
+            staticPercent == null ? null : new BigDecimal(staticPercent), length, tickTable, luldTier);
     }
 
     /** Price-dependent ticks: band start price → tick, the first band starting at 0. */
     public Instrument withTickTable(Map<BigDecimal, BigDecimal> table) {
         return new Instrument(symbol, null, lotSize, currency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, checkedTable(symbol, table));
+            dynamicRangePercent, staticRangePercent, interruption, checkedTable(symbol, table), luldTier);
+    }
+
+    /** US Limit Up-Limit Down price bands, Tier 1 or 2; null for none. */
+    public Instrument withLuld(Integer tier) {
+        return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, tier);
     }
 
     /** The most decimals any tick of the instrument has. */

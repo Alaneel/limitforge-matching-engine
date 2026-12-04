@@ -855,6 +855,164 @@ class ScenarioTest {
         assertTrue(result.passed(), result.failures() + " " + result.error());
     }
 
+    private static void passes(String yaml) {
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
+    void limitUpLimitDownBandsMoveWithTheFiveMinuteMean() {
+        String head = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+            """;
+        // A move of 1% or more takes effect once the bands are 30 seconds old. Orders resting at the
+        // band follow it to their own limit, and trade with what they reach; a post-only one does not
+        // move to a price where it would trade.
+        passes(head + """
+              - buy: {id: H, by: FUND, qty: 1000, price: "53.00", hidden: true}
+              - buy: {id: PO, by: FUND, qty: 100, price: "55.00", hidden: true, postOnly: true}
+              - expect: {orders: {H: {price: "52.50"}, PO: {price: "52.50"}}, noTrades: true}
+              - sell: {id: S1, by: MM, qty: 100, price: "52.50"}
+              - expect: {trades: [{price: "52.50", qty: 100, buyer: FUND}]}
+              - sell: {id: S2, by: MM, qty: 100, price: "54.00"}
+              - {at: "10:00:29", buy: {id: LATE, by: FUND2, qty: 10, price: "60.00", hidden: true}}
+              - expect: {orders: {LATE: {price: "52.50"}}, noTrades: true}
+              - at: "10:00:30"
+              - expect:
+                  events: [{type: PriceBand, time: "10:00:30", reference: "52.50", lower: "49.88", upper: "55.13"}]
+                  trades: [{price: "54.00", qty: 10, buyer: FUND2}]
+                  orders: {H: {price: "53.00"}, PO: {price: "52.50"}, LATE: FILLED}
+            """);
+        // The mean is of the trades of the last five minutes: one leaving it can move the reference.
+        passes(head + """
+              - buy: {id: B1, by: A, qty: 100, price: "50.60"}
+              - sell: {id: S1, by: B, qty: 100, price: "50.60"}
+              - at: "10:00:30"
+              - expect: {events: [{type: PriceBand, reference: "50.60", lower: "48.07", upper: "53.13"}]}
+              - {at: "10:04:00", buy: {id: B2, by: A, qty: 100, price: "49.80"}}
+              - sell: {id: S2, by: B, qty: 100, price: "49.80"}
+              - at: "10:04:59"
+              - expect: {trades: [{price: "49.80"}], orders: {S2: FILLED}}
+              - at: "10:05:00"
+              - expect: {events: [{type: PriceBand, time: "10:05:00", reference: "49.80", lower: "47.31", upper: "52.29"}]}
+            """);
+    }
+
+    @Test
+    void limitUpLimitDownBandWidthsAndDoubling() {
+        // Tier 1 above $3: 5%; Tier 2: 10%; $0.75 to $3: 20%; below $0.75: the lesser of $0.15 and 75%.
+        // In the last 25 minutes Tier 1, and Tier 2 at $3 or less, double.
+        passes("""
+            venue: {start: "15:34:00"}
+            instruments:
+              - {symbol: T1, tick: "0.01", reference: "50.00", luld: 1}
+              - {symbol: T2, tick: "0.01", reference: "50.00", luld: 2}
+              - {symbol: LOW, tick: "0.01", reference: "2.00", luld: 2}
+              - {symbol: SUB, tick: "0.0001", reference: "0.5000", luld: 2}
+            steps:
+              - expect:
+                  events:
+                    - {type: PriceBand, symbol: T1, lower: "47.50", upper: "52.50"}
+                    - {type: PriceBand, symbol: T2, lower: "45.00", upper: "55.00"}
+                    - {type: PriceBand, symbol: LOW, lower: "1.60", upper: "2.40"}
+                    - {type: PriceBand, symbol: SUB, lower: "0.3500", upper: "0.6500"}
+              - at: "15:35:00"
+              - expect:
+                  events:
+                    - {type: PriceBand, symbol: T1, time: "15:35:00", lower: "45.00", upper: "55.00"}
+                    - {type: PriceBand, symbol: LOW, lower: "1.20", upper: "2.80"}
+                    - {type: PriceBand, symbol: SUB, lower: "0.2000", upper: "0.8000"}
+              - buy: {id: X2, by: A, symbol: T2, qty: 1, price: "56.00"}
+              - expect: {orders: {X2: {price: "55.00"}}}
+            """);
+    }
+
+    @Test
+    void limitUpLimitDownStopsImmediateOrdersAndClampsPegsAndAmends() {
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - sell: {id: A1, by: MM, qty: 100, price: "52.00"}
+              - sell: {id: A2, by: MM, qty: 100, price: "53.00"}
+              - buy: {id: IOC, by: FUND, qty: 150, price: "54.00", tif: IOC}
+              - expect:
+                  trades: [{price: "52.00", qty: 100}]
+                  events: [{type: OrderCancelled, id: IOC, reason: PRICE_BAND, cancelledQty: 50}]
+              - buy: {id: FOK, by: FUND, qty: 50, price: "54.00", tif: FOK}
+              - buy: {id: FOK2, by: FUND, qty: 50, price: "52.00", tif: FOK}
+              - expect:
+                  noTrades: true
+                  events:
+                    - {type: OrderCancelled, id: FOK, reason: PRICE_BAND}
+                    - {type: OrderCancelled, id: FOK2, reason: FOK_UNFILLED}
+              # The midpoint of 52.40 and 53.00 is above the upper band: a buy peg waits at the band.
+              - buy: {id: BID, by: MM, qty: 100, price: "52.40"}
+              - buy: {id: PEG, by: FUND, qty: 10, type: MIDPOINT_PEG}
+              - expect: {orders: {PEG: {price: "52.50"}}, noTrades: true}
+              # An amend through the band rests at it, as a new order would.
+              - amend: {id: BID, by: MM, price: "60.00"}
+              - expect:
+                  orders: {BID: {price: "52.50"}}
+                  events: [{type: LimitStateChanged, state: LIMIT_UP, band: "52.50", pauseAt: "10:00:15"}]
+            """);
+    }
+
+    @Test
+    void limitUpLimitDownEndsWithContinuousTradingAndStartsAgainFromTheClose() {
+        passes("""
+            venue: {start: "15:59:50"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - buy: {id: B, by: FUND, qty: 100, price: "60.00"}
+              - expect:
+                  events:
+                    - {type: OrderRepriced, id: B, price: "55.00", limit: "60.00"}
+                    - {type: LimitStateChanged, state: LIMIT_UP, band: "55.00", pauseAt: "16:00:05"}
+              - at: "16:00:00"
+              - expect:
+                  phase: CLOSING_CALL
+                  events:
+                    - {type: LimitStateChanged, state: NORMAL}
+                    - {type: OrderRepriced, id: B, oldPrice: "55.00", price: "60.00"}
+              - sell: {id: S, by: MM, qty: 100, price: "58.00"}
+              - nextDay: true
+              - expect:
+                  positions: {FUND: {XYZ: 100}}
+                  events: [{type: PriceBand, reference: "58.00", lower: "52.20", upper: "63.80"}]
+            """);
+        // A pause declared in the last 10 minutes is not reopened: the closing call takes over.
+        passes("""
+            venue: {start: "15:50:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - sell: {id: S, by: MM, qty: 100, price: "40.00"}
+              - at: "15:50:15"
+              - expect:
+                  phase: VOLATILITY_INTERRUPTION
+                  events: [{type: VolatilityInterruption, range: LULD, price: "45.00", endsAt: "16:00:00"}]
+              - at: "16:00:00"
+              - expect: {phase: CLOSING_CALL}
+            """);
+        // The opening print is the first reference and counts in the five-minute mean: with it, a
+        // trade at 51.20 does not move the mean 1% (50.90), so the bands stay around 50.60.
+        passes("""
+            venue: {start: "09:00:00", open: "09:30:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - buy: {id: B, by: A, qty: 100, price: "50.60"}
+              - sell: {id: S, by: B, qty: 100, price: "50.60"}
+              - at: "09:30:00"
+              - expect: {events: [{type: PriceBand, reference: "50.60", lower: "48.07", upper: "53.13"}]}
+              - {at: "09:31:00", buy: {id: B2, by: A, qty: 100, price: "51.20"}}
+              - sell: {id: S2, by: B, qty: 100, price: "51.20"}
+              - buy: {id: B3, by: A, qty: 100, price: "53.50"}
+              - expect: {trades: [{price: "51.20"}], orders: {B3: {price: "53.13"}}}
+            """);
+    }
+
     @Test
     void hiddenOrderCasesFromTheReview() {
         String head = """

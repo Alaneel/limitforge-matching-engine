@@ -159,6 +159,8 @@ public final class Explainer {
                 case NO_LIQUIDITY -> "market order ran out of liquidity";
                 case OUTSIDE_PRICE_RANGE -> "its next execution would have been outside the price range"
                     + " (immediate-or-cancel and fill-or-kill orders do not start a volatility interruption)";
+                case PRICE_BAND -> "its next execution would have been outside the Limit Up-Limit Down price band"
+                    + " (market, immediate-or-cancel and fill-or-kill orders do not rest at the band)";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
                 case SHORT_SALE_PRICE_TEST -> "short sale under the price test: it could only have traded at or below"

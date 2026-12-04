@@ -1114,7 +1114,7 @@ final class FixGateway implements Application {
             OrderView order = venue.order(e.orderId());
             Message er = executionReport(order, 'D', e.clOrdId(), null, event);
             er.setInt(378, 3);
-            er.setString(58, repricedText(e, order.orderType() == OrderType.MIDPOINT_PEG));
+            er.setString(58, repricedText(e, order.orderType() == OrderType.MIDPOINT_PEG, venue.priceBand(e.symbol())));
             return er;
         }
         if (event instanceof Event.CancelRejected e) {
@@ -1155,7 +1155,7 @@ final class FixGateway implements Application {
     }
 
     /** Text (58) of a restatement for a re-priced order: a short sale under the price test, or a midpoint peg. */
-    static String repricedText(Event.OrderRepriced e, boolean peg) {
+    static String repricedText(Event.OrderRepriced e, boolean peg, Event.PriceBand band) {
         String from = e.oldPrice() == null ? "none" : e.oldPrice().toPlainString();
         if (peg) {
             String limit = e.limit() == null ? "" : "; limit " + e.limit().toPlainString();
@@ -1163,8 +1163,11 @@ final class FixGateway implements Application {
                 ? "REPRICED " + from + " -> none (midpoint peg" + limit + "; no midpoint: off the book until both sides are quoted)"
                 : "REPRICED " + from + " -> " + e.price().toPlainString() + " (midpoint peg" + limit + ")";
         }
+        // Held at a Limit Up-Limit Down band (a buy at the upper one, a sell at the lower), else above the bid by the price test.
+        boolean atBand = band != null && e.price().compareTo(e.side() == Side.BUY ? band.upper() : band.lower()) == 0;
         return "REPRICED " + from + " -> " + e.price().toPlainString()
-            + (e.price().compareTo(e.limit()) == 0 ? " (own limit)" : " (short sale price test; own limit " + e.limit().toPlainString() + ")");
+            + (e.price().compareTo(e.limit()) == 0 ? " (own limit)"
+                : (atBand ? " (price band; own limit " : " (short sale price test; own limit ") + e.limit().toPlainString() + ")");
     }
 
     private static String unsupportedExecInst(String value) {

@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import limitforge.core.Event;
+import limitforge.core.LimitState;
 import limitforge.core.Phase;
 import limitforge.core.Venue;
 import quickfix.FieldNotFound;
@@ -67,6 +68,11 @@ final class SecurityStatusFeed {
             publish(vi.symbol(), venue, false);
             return;
         }
+        // New Limit Up-Limit Down bands or a limit state: the same status with the new band prices.
+        if (event instanceof Event.PriceBand || event instanceof Event.LimitStateChanged) {
+            if (venue.phase(event.symbol()) == Phase.CONTINUOUS) publish(event.symbol(), venue, false);
+            return;
+        }
         if (!(event instanceof Event.PhaseChanged change)) return;
         Phase previous = lastPhase.put(change.symbol(), change.phase());
         boolean resumed = change.phase() == Phase.CONTINUOUS && continuousToday.contains(change.symbol())
@@ -122,6 +128,22 @@ final class SecurityStatusFeed {
             }
             case CLOSED -> "Closed";
         });
+        Event.PriceBand band = venue.priceBand(symbol);
+        if (band != null) {
+            // Limit Up-Limit Down: HighPx and LowPx carry the bands, as a SIP's LULD price band message does.
+            status.setDecimal(332, band.upper());
+            status.setDecimal(333, band.lower());
+            LimitState limit = venue.limitState(symbol);
+            String text;
+            try {
+                text = status.getString(58);
+            } catch (FieldNotFound e) {
+                throw new IllegalStateException(e);
+            }
+            status.setString(58, text + "; price band " + band.lower().toPlainString() + " - "
+                + band.upper().toPlainString() + (limit == LimitState.NORMAL ? ""
+                : limit == LimitState.LIMIT_DOWN ? "; limit down" : "; limit up"));
+        }
         return status;
     }
 
