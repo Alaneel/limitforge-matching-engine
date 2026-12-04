@@ -28,7 +28,7 @@ $ limitforge test examples/
   PASS  examples/amend-and-priority.yaml  Cancel/replace and time priority  (5 expectations, 9.8 ms)
   PASS  examples/closing-auction-imbalance.yaml  Closing auction with market-on-close imbalance  (4 expectations, 7.2 ms)
   ...
-9 passed, 0 failed
+14 passed, 0 failed
 ```
 
 When an expectation fails, the report names the step, the field, and the order's whole story:
@@ -110,6 +110,10 @@ java -jar target/limitforge.jar serve --venue examples/closing-auction-imbalance
 ```
 
 or with Docker: `docker compose up`.
+
+[docs/CLIENT_CHECKLIST.md](docs/CLIENT_CHECKLIST.md) lists the situations a trading system has to
+handle (lost and repeated reports, throttles, halts, trade busts, overnight orders …) and how to
+make each one happen.
 
 - **FIX 4.4 or 4.2** on port 9876 (the BeginString you log on with decides). TargetCompID
   `LIMITFORGE`; your SenderCompID is your participant id.
