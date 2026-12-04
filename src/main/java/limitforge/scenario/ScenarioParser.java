@@ -77,10 +77,36 @@ public final class ScenarioParser {
         }
     }
 
+    /** venue.date (the first trading day) and venue.holidays; weekends never trade. */
+    private static limitforge.core.TradingCalendar calendar(JsonNode venue) {
+        java.time.LocalDate first = venue.hasNonNull("date") ? date(venue.get("date"), "venue.date") : null;
+        Set<java.time.LocalDate> holidays = new java.util.HashSet<>();
+        JsonNode list = venue.path("holidays");
+        if (!list.isMissingNode() && !list.isNull()) {
+            if (!list.isArray()) throw new ScenarioException("venue.holidays: expected a list of dates like \"2027-01-18\"");
+            for (int i = 0; i < list.size(); i++) holidays.add(date(list.get(i), "venue.holidays[" + i + "]"));
+        }
+        limitforge.core.TradingCalendar calendar = new limitforge.core.TradingCalendar(first, holidays);
+        if (first != null && !calendar.isTradingDate(first)) {
+            throw new ScenarioException("venue.date: " + first + " is a " + (holidays.contains(first) ? "holiday" : first.getDayOfWeek()
+                .toString().toLowerCase()) + ", not a trading day");
+        }
+        return calendar;
+    }
+
+    private static java.time.LocalDate date(JsonNode node, String path) {
+        try {
+            return java.time.LocalDate.parse(node.asText().trim());
+        } catch (DateTimeParseException e) {
+            throw new ScenarioException(path + ": '" + node.asText() + "' is not a date like \"2027-01-04\"");
+        }
+    }
+
     private static VenueConfig config(JsonNode root) {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
-            checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister"));
+            checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
+                "holidays"));
         }
         Schedule defaults = Schedule.DEFAULT;
         Schedule schedule = new Schedule(
@@ -91,7 +117,8 @@ public final class ScenarioParser {
             .schedule(schedule)
             .startTime(time(venue.path("start"), "venue.start", LocalTime.of(8, 0)))
             .stpMode(stp(venue.path("stp"), "venue.stp", StpMode.NONE))
-            .autoRegister(venue.path("autoRegister").asBoolean(true));
+            .autoRegister(venue.path("autoRegister").asBoolean(true))
+            .calendar(calendar(venue));
 
         JsonNode instruments = root.path("instruments");
         if (!instruments.isArray() || instruments.isEmpty()) {

@@ -26,6 +26,11 @@ public final class ScenarioWriter {
         venue.put("close", Json.time(config.schedule().close()));
         venue.put("stp", config.defaultStpMode().name());
         venue.put("autoRegister", config.autoRegister());
+        if (config.calendar().firstDate() != null) venue.put("date", config.calendar().firstDate().toString());
+        if (!config.calendar().holidays().isEmpty()) {
+            ArrayNode holidays = venue.putArray("holidays");
+            config.calendar().holidays().stream().sorted().forEach(date -> holidays.add(date.toString()));
+        }
         ArrayNode instruments = root.putArray("instruments");
         for (Instrument instrument : config.instruments()) {
             ObjectNode node = instruments.addObject();

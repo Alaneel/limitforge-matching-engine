@@ -45,8 +45,10 @@ public final class Main {
               Tell the story of one order: fills, amendments, auctions, and why it is (not) filled.
           limitforge serve [--venue venue.yaml] [--fix-port 9876] [--http-port 8080]
                            [--clock manual|realtime] [--start HH:MM:SS] [--speed N]
-                           [--drop-copy SESSION[=PARTICIPANT,...]]...
+                           [--date YYYY-MM-DD] [--drop-copy SESSION[=PARTICIPANT,...]]...
               Run a live venue: FIX 4.4/4.2 order entry plus an HTTP control API.
+              --date is the first trading day's date in FIX messages (default today, UTC);
+              later days skip weekends and the venue's holidays.
               A drop copy session receives copies of the execution reports of the listed
               participants (all if none are listed).
 
@@ -267,6 +269,7 @@ public final class Main {
                     case "--speed" -> { options.speed = Double.parseDouble(need(arg, value)); i++; }
                     case "--bind" -> { options.bind = need(arg, value); i++; }
                     case "--drop-copy" -> { options.addDropCopy(need(arg, value)); i++; }
+                    case "--date" -> { options.date = java.time.LocalDate.parse(need(arg, value)); i++; }
                     default -> throw new UsageException("unknown option " + arg);
                 }
             } catch (IllegalArgumentException | java.time.format.DateTimeParseException e) {
@@ -278,12 +281,15 @@ public final class Main {
             VenueConfig v = options.venue;
             options.venue = v.withStartTime(options.start);
         }
+        if (options.date != null && !options.venue.calendar().isTradingDate(options.date)) {
+            throw new UsageException("--date " + options.date + " is not a trading day (a weekend day or one of the venue's holidays)");
+        }
         LiveVenue live = LiveVenue.start(options);
         out.println("LimitForge " + VERSION + " serving " + String.join(", ", live.symbols()));
         out.println("  FIX 4.4/4.2 acceptor  " + options.bind + ":" + live.fixPort() + "  (SenderCompID=LIMITFORGE; your SenderCompID is your participant id)");
         out.println("  HTTP control API  http://" + options.bind + ":" + live.httpPort() + "/");
         out.println("  clock             " + (options.realtime ? "realtime ×" + options.speed : "manual (POST /clock to move it)")
-            + ", now " + Json.time(live.now()));
+            + ", now " + Json.time(live.now()) + " on " + options.venue.calendar().firstDate() + " (trading day 1)");
         Runtime.getRuntime().addShutdownHook(new Thread(live::close));
         live.awaitShutdown();
         return 0;

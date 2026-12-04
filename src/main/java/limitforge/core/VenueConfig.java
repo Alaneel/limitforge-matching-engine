@@ -13,6 +13,7 @@ import java.util.Objects;
  * @param startTime           virtual time at which the session starts
  * @param defaultStpMode      self-trade prevention used when neither the order nor the participant sets one
  * @param autoRegister        accept orders from participants that are not configured (with default settings)
+ * @param calendar            the dates of the trading days
  */
 public record VenueConfig(
     Schedule schedule,
@@ -21,11 +22,17 @@ public record VenueConfig(
     boolean autoRegister,
     List<Instrument> instruments,
     List<Participant> participants,
-    List<Flow> flows
+    List<Flow> flows,
+    TradingCalendar calendar
 ) {
     public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
                        List<Instrument> instruments, List<Participant> participants) {
         this(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, List.of());
+    }
+
+    public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
+                       List<Instrument> instruments, List<Participant> participants, List<Flow> flows) {
+        this(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, null);
     }
 
     public VenueConfig {
@@ -35,6 +42,7 @@ public record VenueConfig(
         instruments = List.copyOf(Objects.requireNonNull(instruments, "instruments"));
         participants = participants == null ? List.of() : List.copyOf(participants);
         flows = flows == null ? List.of() : List.copyOf(flows);
+        calendar = calendar == null ? TradingCalendar.DEFAULT : calendar;
         if (instruments.isEmpty()) throw new IllegalArgumentException("at least one instrument is required");
         Map<String, Instrument> seen = new LinkedHashMap<>();
         for (Instrument instrument : instruments) {
@@ -67,11 +75,15 @@ public record VenueConfig(
         for (Participant existing : participants) if (existing.id().equals(participant.id())) return this;
         List<Participant> more = new ArrayList<>(participants);
         more.add(participant);
-        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows);
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows, calendar);
     }
 
     public VenueConfig withStartTime(LocalTime time) {
-        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows);
+        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows, calendar);
+    }
+
+    public VenueConfig withCalendar(TradingCalendar value) {
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, value);
     }
 
     public static Builder builder() {
@@ -86,6 +98,7 @@ public record VenueConfig(
         private final List<Instrument> instruments = new ArrayList<>();
         private final List<Participant> participants = new ArrayList<>();
         private final List<Flow> flows = new ArrayList<>();
+        private TradingCalendar calendar = TradingCalendar.DEFAULT;
 
         public Builder schedule(Schedule value) { this.schedule = value; return this; }
         public Builder startTime(LocalTime value) { this.startTime = value; return this; }
@@ -94,9 +107,10 @@ public record VenueConfig(
         public Builder instrument(Instrument value) { this.instruments.add(value); return this; }
         public Builder participant(Participant value) { this.participants.add(value); return this; }
         public Builder flow(Flow value) { this.flows.add(value); return this; }
+        public Builder calendar(TradingCalendar value) { this.calendar = value; return this; }
 
         public VenueConfig build() {
-            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows);
+            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows, calendar);
         }
     }
 }
