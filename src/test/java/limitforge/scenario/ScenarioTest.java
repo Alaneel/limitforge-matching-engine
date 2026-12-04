@@ -98,7 +98,7 @@ class ScenarioTest {
     @Test
     void writtenScenariosReadBackToTheSameEvents() {
         for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
-            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml")) {
+            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml", "examples/multi-day.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);
@@ -608,6 +608,64 @@ class ScenarioTest {
             """;
         ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
         assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
+    void severalTradingDays() {
+        String yaml = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            participants:
+              - {id: SLOW, maxMessagesPerSecond: 1}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            flows: [{symbol: XYZ, every: "60s", seed: 7}]
+            steps:
+              - at: "10:00:00"
+              - sell: {id: A, by: ARB, qty: 10, price: "50.00", tif: GTC, display: 5}
+              - buy: {id: Q0, by: SLOW, qty: 1, price: "40.00"}
+              - buy: {id: B, by: FUND, qty: 10, price: "50.50", tif: ATC}
+              - sell: {id: S, by: ARB, qty: 10, price: "49.00", tif: ATC}
+              # nextDay during continuous trading runs the closing call and auction first.
+              - nextDay: true
+              - expect:
+                  events:
+                    - {type: AuctionCompleted, auction: CLOSING}
+                    - {type: DayStarted, day: 2}
+                  orders: {A: {status: NEW, display: 5}, B: FILLED}
+              # The throttle window starts afresh: day 1's 10:00 is not within a second of day 2's 08:00.
+              - {at: "08:00:00", buy: {id: Q1, by: SLOW, qty: 1, price: "40.00"}}
+              - expect: {orders: {Q1: NEW}}
+              # The flow quotes again on day 2.
+              - at: "10:00:00"
+              - expect: {events: [{type: OrderAccepted, participant: FLOW-MM-XYZ}]}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        assertEquals(2, result.venue().day());
+
+        String base = """
+            venue: {start: "09:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - at: "10:00:00"
+              - sell: {id: S, by: MM, qty: 10, price: "50.00"}
+              - buy: {id: B, by: FUND, qty: 10, price: "50.00"}
+            """;
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(base + "  - nextDay: true\n  - bust: 1\n", null)).error()
+            .contains("earlier day"));
+        String ranged = base.replace("reference: \"50.00\"}", "reference: \"50.00\", dynamicRangePercent: 5, staticRangePercent: 5}");
+        // A closing auction priced outside the static range is extended until resumed: the day cannot end.
+        String stuck = ranged + """
+              - buy: {id: B2, by: FUND, qty: 10, price: "60.00", tif: ATC}
+              - sell: {id: S2, by: MM, qty: 10, price: "60.00", tif: ATC}
+              - nextDay: true
+            """;
+        String error = ScenarioRunner.run(ScenarioParser.parse(stuck, null)).error();
+        assertTrue(error != null && error.contains("has not closed"), error);
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(stuck.replace("  - nextDay: true\n",
+            "  - at: \"16:10:00\"\n  - resume: XYZ\n  - nextDay: true\n"), null)).passed());
+        ScenarioException bad = assertThrows(ScenarioException.class,
+            () -> ScenarioParser.parse(base + "  - nextDay: 2\n", null));
+        assertTrue(bad.getMessage().contains("nextDay: true"), bad.getMessage());
     }
 
     @Test

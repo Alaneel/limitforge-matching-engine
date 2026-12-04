@@ -1,0 +1,41 @@
+name: Several trading days
+description: >
+  nextDay ends the day (running the closing auction if the close has not happened yet) and starts
+  the next one at the venue's start time. DAY orders expire at the close and GTD orders at the day's
+  end; GTC orders, including stops, carry over with their priority. The next day's auctions and
+  static price range use the previous close as reference price; statistics start afresh, positions
+  carry over.
+venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - buy: {id: GTC1, by: FUND, qty: 100, price: "49.50", tif: GTC}
+  - buy: {id: DAY1, by: FUND, qty: 100, price: "49.60"}
+  - buy: {id: GTD1, by: FUND, qty: 100, price: "49.40", tif: GTD, expire: "20:00:00"}
+  - buy: {id: STOP1, by: FUND, qty: 10, stop: "52.00", tif: GTC}
+  - buy: {id: B, by: MM, qty: 200, price: "50.20"}
+  - sell: {id: S, by: ARB, qty: 200, price: "50.20"}
+  - at: "16:10:00"
+  - expect:
+      stats: {XYZ: {open: "50.20", volume: 200}}
+      orders: {DAY1: EXPIRED, GTD1: NEW, GTC1: NEW}
+
+  - nextDay: true
+  - expect:
+      events:
+        - {type: OrderCancelled, clOrdId: GTD1, reason: EXPIRED}   # its expire time was a time of day 1
+        - {type: DayStarted, day: 2}
+        - {type: PhaseChanged, symbol: XYZ, phase: OPENING_CALL}
+      phase: OPENING_CALL
+      orders: {GTC1: {status: NEW, ahead: 0}, STOP1: {triggered: false}}
+      book: {bids: [["49.50", 100]], asks: []}
+      stats: {XYZ: {open: none, volume: 0, trades: 0}}
+      positions: {MM: {XYZ: 200}, ARB: {XYZ: -200}}
+
+  # Day 2 opens at the reference price, day 1's last price (50.20), between the best bid and offer.
+  - buy: {id: B2, by: MM, qty: 50, price: "51.00"}
+  - sell: {id: S2, by: ARB, qty: 50, price: "49.00"}
+  - at: "09:30:00"
+  - expect:
+      auction: {auction: OPENING, price: "50.20", volume: 50, rule: REFERENCE_PRICE}
+      stats: {XYZ: {open: "50.20", volume: 50}}

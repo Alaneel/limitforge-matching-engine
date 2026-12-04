@@ -36,14 +36,12 @@ final class MarketDataFeed {
     static final String SUPPORTED_TYPES = "01245789AB";
 
     private final FixGateway gateway;
-    private final LocalDate sessionDate;
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>(); // key participant + '\0' + MDReqID
     private final Set<String> dirty = new LinkedHashSet<>();
     private final Map<String, List<Event.Trade>> newTrades = new HashMap<>();
 
-    MarketDataFeed(FixGateway gateway, LocalDate sessionDate) {
+    MarketDataFeed(FixGateway gateway) {
         this.gateway = gateway;
-        this.sessionDate = sessionDate;
     }
 
     /**
@@ -180,7 +178,7 @@ final class MarketDataFeed {
             ? fullRefresh(sub, symbol, current, tradeEntries, session)
             : incrementalRefresh(sub, symbol, previous, current, tradeEntries, session);
         if (message == null) return;
-        message.getHeader().setUtcTimeStamp(52, LocalDateTime.of(sessionDate, venue.now()), true);
+        message.getHeader().setUtcTimeStamp(52, LocalDateTime.of(gateway.tradeDate(), venue.now()), true);
         gateway.deliver(sub.participant(), sub.sessionId(), message);
     }
 

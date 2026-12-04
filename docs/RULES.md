@@ -18,8 +18,24 @@ trades. **Resume** runs a re-opening auction and returns to continuous trading. 
 interruption** (`VOLATILITY_INTERRUPTION`, below) is another call phase, started by the venue
 itself when a price would move too far.
 
-Simplifications: there is one trading day; call phases end exactly on schedule (Xetra ends them
-at a random point after a minimum duration — LimitForge does not, to stay deterministic).
+**Several days**: the `nextDay` step (`Venue.nextDay()`) ends the day and starts the next one at
+the venue's start time, with the same schedule. If the close has not happened yet, the clock first
+moves through it, running the closing call and auction.
+- DAY orders have expired at the close. GTD orders still working expire at the roll, because their
+  expire time is a time of the day they were entered.
+- GTC orders, including waiting stops and icebergs, carry over with their time priority.
+- Each instrument's reference price for auctions and the static price range is its last price,
+  normally the closing auction price.
+- Statistics, message rate windows and the indicative price start afresh. Positions carry over.
+- Only the current day's trades can be busted.
+- Event times restart from the start time, and a `DayStarted` event marks the boundary. FIX
+  timestamps (TransactTime, ExpireTime, market data SendingTime) move to the next date.
+- An instrument whose closing auction is in an extended volatility interruption has not closed.
+  `nextDay` refuses until it is resumed.
+
+Simplifications: call phases end exactly on schedule (Xetra ends them at a random point after a
+minimum duration — LimitForge does not, to stay deterministic). Every day has the same schedule;
+there are no holidays or weekends.
 
 ## Orders
 
@@ -270,7 +286,7 @@ follows those venues; J.1 is followed for the message itself.
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
-| good till date (TimeInForce 6, ExpireTime 126) | ExecutionReport | ExpireTime echoed (its time of day counts: one session day); expiry is ExecType C; it cannot be changed by a replace |
+| good till date (TimeInForce 6, ExpireTime 126) | ExecutionReport | ExpireTime echoed (its time of day counts, on the day the order was entered); expiry is ExecType C; it cannot be changed by a replace |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |

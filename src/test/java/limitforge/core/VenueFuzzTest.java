@@ -40,7 +40,7 @@ class VenueFuzzTest {
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
-            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted")) {
+            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "DayStarted")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -74,19 +74,34 @@ class VenueFuzzTest {
         Random random = new Random(seed);
         Venue venue = new Venue(config());
         Map<String, List<String>> ids = new HashMap<>();
-        long[] tally = new long[5]; // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB
+        // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB, today's trade quantity
+        long[] tally = new long[6];
         Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
         List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
         venue.addListener(event -> {
             if (event instanceof Event.Trade trade) trades.add(trade.tradeId());
             if (event instanceof Event.TradeBusted busted) trades.remove(busted.tradeId());
+            if (event instanceof Event.DayStarted) trades.clear(); // only today's trades can be busted
         });
         int nextId = 0;
         LocalTime time = LocalTime.of(8, 0);
-        for (int step = 0; step < 1500; step++) {
+        for (int step = 0; step < 3000; step++) {
+            if (step == 1500) { // a second trading day: GTC orders and stops carry over
+                if (venue.now().isBefore(LocalTime.of(16, 30))) venue.advanceTo(LocalTime.of(16, 30));
+                for (String symbol : SYMBOLS) { // an extended closing interruption only ends when resumed
+                    if (venue.phase(symbol) == Phase.VOLATILITY_INTERRUPTION) venue.resume(symbol);
+                }
+                if (check) checkInvariants(venue, seed, step, tally, stops);
+                venue.nextDay();
+                time = LocalTime.of(8, 0);
+            }
             // Bursts of messages at the same instant exercise p5's message throttle.
             if (random.nextInt(4) > 0) time = time.plusNanos(random.nextInt(40_000) * 1_000_000L);
-            if (time.isAfter(LocalTime.of(16, 30))) break;
+            if (time.isAfter(LocalTime.of(16, 30))) {
+                if (step >= 1500) break;
+                step = 1499; // on to the next day
+                continue;
+            }
             venue.advanceTo(time);
             String who = PEOPLE.get(random.nextInt(PEOPLE.size()));
             String symbol = SYMBOLS.get(random.nextInt(SYMBOLS.size()));
@@ -194,9 +209,14 @@ class VenueFuzzTest {
                     tally[busted.symbol().equals("AAA") ? 3 : 4] += busted.quantity();
                 }
             }
-            if (event instanceof Event.TradeBusted busted) tally[2] -= busted.quantity();
+            if (event instanceof Event.TradeBusted busted) {
+                tally[2] -= busted.quantity();
+                tally[5] -= busted.quantity();
+            }
+            if (event instanceof Event.DayStarted) tally[5] = 0;
             if (event instanceof Event.Trade trade) {
                 tally[2] += trade.quantity();
+                tally[5] += trade.quantity();
                 assertTrue(trade.quantity() > 0, where + ": zero-quantity trade " + trade);
             }
             // Track every waiting stop's trade range since entry; none may still wait once a trade reached it.
@@ -213,6 +233,13 @@ class VenueFuzzTest {
                     BigDecimal[] range = entry.getValue();
                     range[1] = range[1] == null || trade.price().compareTo(range[1]) > 0 ? trade.price() : range[1];
                     range[2] = range[2] == null || trade.price().compareTo(range[2]) < 0 ? trade.price() : range[2];
+                }
+            }
+            if (event instanceof Event.DayStarted) {
+                // The closing auction's trades trigger nothing; a new day starts with no trade range.
+                for (BigDecimal[] range : stops.values()) {
+                    range[1] = null;
+                    range[2] = null;
                 }
             }
             if (event instanceof Event.OrderTriggered triggered) stops.remove(triggered.orderId());
@@ -235,6 +262,7 @@ class VenueFuzzTest {
         long filled = tally[1];
         long traded = tally[2];
         assertEquals(2 * traded, filled, where + ": every trade not busted has exactly two fills");
-        assertEquals(traded, venue.stats("AAA").volume() + venue.stats("BBB").volume(), where + ": volume excludes busted trades");
+        assertEquals(tally[5], venue.stats("AAA").volume() + venue.stats("BBB").volume(),
+            where + ": today's volume, without busted trades");
     }
 }

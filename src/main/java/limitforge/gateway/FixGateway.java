@@ -66,9 +66,12 @@ final class FixGateway implements Application {
     private final AtomicLong execIds = new AtomicLong();
     /** Venue resets so far (event-loop thread only). */
     private long resets;
-    private final LocalDate sessionDate = LocalDate.now(ZoneOffset.UTC);
-    private final MarketDataFeed marketData = new MarketDataFeed(this, sessionDate);
-    private final SecurityStatusFeed securityStatus = new SecurityStatusFeed(this, sessionDate);
+    /** Date of the venue's first trading day; later days (Venue.nextDay) follow it. */
+    private final LocalDate firstDate = LocalDate.now(ZoneOffset.UTC);
+    /** The venue's current trading day (event-loop thread only). */
+    private int day = 1;
+    private final MarketDataFeed marketData = new MarketDataFeed(this);
+    private final SecurityStatusFeed securityStatus = new SecurityStatusFeed(this);
     private SocketAcceptor acceptor;
     private int port;
 
@@ -478,7 +481,13 @@ final class FixGateway implements Application {
 
     // ------------------------------------------------------------------ events → FIX (event-loop thread)
 
+    /** Date of the venue's current trading day, for FIX timestamps. Event-loop thread. */
+    LocalDate tradeDate() {
+        return firstDate.plusDays(day - 1);
+    }
+
     void onEvent(Event event, Venue venue) {
+        if (event instanceof Event.DayStarted started) day = started.day();
         marketData.onEvent(event);
         securityStatus.onEvent(event, venue);
         Message message = toFix(event, venue);
@@ -526,6 +535,7 @@ final class FixGateway implements Application {
     /** Event-loop thread: the venue was reset; subscribers get a fresh snapshot. */
     void marketDataReset(Venue venue) {
         resets++;
+        day = venue.day();
         marketData.reset();
         marketData.flush(venue);
         securityStatus.reset(venue);
@@ -706,7 +716,7 @@ final class FixGateway implements Application {
             case AT_THE_CLOSE -> '7';
             case GTD -> '6';
         });
-        if (order.expireTime() != null) er.setUtcTimeStamp(126, LocalDateTime.of(sessionDate, order.expireTime()), true);
+        if (order.expireTime() != null) er.setUtcTimeStamp(126, LocalDateTime.of(tradeDate(), order.expireTime()), true);
         return er;
     }
 
@@ -730,7 +740,7 @@ final class FixGateway implements Application {
         er.setString(151, Long.toString(leavesQty));
         er.setString(14, Long.toString(cumQty));
         er.setString(6, avgPx.toPlainString());
-        er.setUtcTimeStamp(60, LocalDateTime.of(sessionDate, time), true);
+        er.setUtcTimeStamp(60, LocalDateTime.of(tradeDate(), time), true);
         return er;
     }
 

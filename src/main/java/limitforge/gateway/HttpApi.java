@@ -179,7 +179,7 @@ final class HttpApi {
         node.put("version", limitforge.cli.Main.VERSION);
         ArrayNode routes = node.putArray("routes");
         for (String route : List.of(
-            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, bust, failNext, cancelAll, expect, at)",
+            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, bust, nextDay, failNext, cancelAll, expect, at)",
             "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
             "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, disconnect?} — delay FIX messages,"
                 + " reject the next orders, lose or duplicate the next order responses, or drop the FIX connection",

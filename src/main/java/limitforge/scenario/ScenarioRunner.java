@@ -54,6 +54,8 @@ public final class ScenarioRunner {
             venue.halt(halt.symbol());
         } else if (command instanceof Command.Resume resume) {
             venue.resume(resume.symbol());
+        } else if (command instanceof Command.NextDay) {
+            venue.nextDay();
         } else if (command instanceof Command.Bust bust) {
             venue.bust(bust.tradeId());
         } else if (command instanceof Command.FailNext fail) {

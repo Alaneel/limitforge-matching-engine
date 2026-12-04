@@ -150,10 +150,11 @@ public final class Explainer {
                 + (order.side() == Side.BUY ? "below" : "above") + " the auction price";
         }
         boolean filledHere = false;
-        for (Event event : venue.events()) {
+        // The auction's fills follow it at the same instant (times repeat on later days, so stop at the first other time).
+        for (Event event : venue.eventsAfter(auction.seq())) {
+            if (!event.time().equals(auction.time())) break;
             if (event instanceof Event.Fill fill && fill.orderId() == order.orderId()
-                && fill.liquidity() == limitforge.core.Liquidity.AUCTION && fill.time().equals(auction.time())
-                && fill.seq() > auction.seq()) {
+                && fill.liquidity() == limitforge.core.Liquidity.AUCTION) {
                 filledHere = true;
             }
         }

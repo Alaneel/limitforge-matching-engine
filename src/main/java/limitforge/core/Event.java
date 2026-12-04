@@ -26,6 +26,17 @@ public sealed interface Event {
     ) implements Event {
     }
 
+    /**
+     * A new trading day started (day 1 is the first). Event times are times of day, so they start
+     * again from the venue's start time. Belongs to no instrument: {@link #symbol()} is null.
+     */
+    record DayStarted(long seq, LocalTime time, int day) implements Event {
+        @Override
+        public String symbol() {
+            return null;
+        }
+    }
+
     /** Phase of one instrument changed. */
     record PhaseChanged(long seq, LocalTime time, String symbol, Phase phase) implements Event {
     }

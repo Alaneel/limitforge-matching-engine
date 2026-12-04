@@ -216,6 +216,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
 | [risk-checks-and-faults](examples/risk-checks-and-faults.yaml) | collars, max size, position checks, injected rejects, kill switch |
 | [message-throttle](examples/message-throttle.yaml) | per-participant message rate on the virtual clock, recovery after backing off |
+| [multi-day](examples/multi-day.yaml) | GTC orders and stops carried into a second day, DAY and GTD expiry, the next opening priced from the previous close |
 | [trade-bust](examples/trade-bust.yaml) | an erroneous trade busted after the fact: cum quantity drops, nothing reinstated, positions and stats corrected |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
@@ -225,7 +226,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
 
 - Price-time priority; limit, market, iceberg, stop and stop limit orders; DAY, GTC, GTD, IOC,
   FOK, at-the-open and at-the-close.
-- Opening call → opening auction → continuous trading → closing call → closing auction. Auction
+- Opening call → opening auction → continuous trading → closing call → closing auction, for as
+  many days as a scenario needs (GTC orders carry over). Auction
   price: maximum executable volume, then minimum surplus, then the surplus side, then the reference
   price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in
   that document.

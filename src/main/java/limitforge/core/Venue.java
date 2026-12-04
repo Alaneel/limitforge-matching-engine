@@ -49,6 +49,9 @@ public final class Venue {
     private long nextOrderId = 1;
     private long nextTradeId = 1;
     private long nextPriority = 1;
+    private int day = 1;
+    /** First trade id of the current day: earlier trades can no longer be busted. */
+    private long firstTradeToday = 1;
     /** Every trade of the session by trade id, so it can be busted later. */
     private final TreeMap<Long, TradeRecord> trades = new TreeMap<>();
 
@@ -581,6 +584,57 @@ public final class Venue {
         order.status = order.cumQty >= order.quantity ? OrderStatus.FILLED : OrderStatus.CANCELLED;
     }
 
+    /**
+     * Ends the trading day and starts the next one at the venue's start time. The clock first moves
+     * through today's close (running the closing auction), so DAY orders have expired. GTD orders
+     * still working expire now: their expire time was a time of this day. GTC orders and stops carry
+     * over with their priority. Each instrument's reference price (for auctions and the static
+     * price range) is its last price of the day, normally the closing auction price; statistics
+     * and message rate windows start afresh, and trades of earlier days can no longer be busted.
+     * Positions carry over.
+     */
+    public void nextDay() {
+        if (schedulePhase != Phase.CLOSED) advanceTo(config.schedule().close());
+        for (InstrumentState state : states.values()) {
+            if (state.phase != Phase.CLOSED) {
+                throw new IllegalStateException(state.instrument.symbol() + " has not closed (" + state.phase
+                    + "): its closing auction is in an extended volatility interruption; resume it first");
+            }
+        }
+        for (Order order : new ArrayList<>(ordersById.values())) {
+            if (order.isWorking() && order.tif == TimeInForce.GTD) terminate(order, CancelReason.EXPIRED, null);
+        }
+        day++;
+        now = config.startTime();
+        schedulePhase = config.schedule().phaseAt(now);
+        messageTimes.clear();
+        trades.clear();
+        firstTradeToday = nextTradeId;
+        emit(new Event.DayStarted(seq(), now, day));
+        for (InstrumentState state : states.values()) {
+            state.staticReference = state.referencePrice;
+            state.openPrice = null;
+            state.closePrice = null;
+            state.high = null;
+            state.low = null;
+            state.last = null;
+            state.volume = 0;
+            state.trades = 0;
+            state.notional = BigDecimal.ZERO;
+            state.lastAuction = null;
+            state.lastIndication = null;
+            state.tradePrices.clear();
+            changePhase(state, schedulePhase);
+            publishMarketData(state);
+        }
+        for (FlowState flow : flows) flow.next = now.plus(flow.spec.every());
+    }
+
+    /** The trading day: 1 until {@link #nextDay()} is called. */
+    public int day() {
+        return day;
+    }
+
     /** Stops continuous trading in one instrument; orders collect for a re-opening auction. */
     public void halt(String symbol) {
         InstrumentState state = state(symbol);
@@ -625,6 +679,9 @@ public final class Venue {
      */
     public void bust(long tradeId) {
         TradeRecord trade = trades.get(tradeId);
+        if (trade == null && tradeId > 0 && tradeId < firstTradeToday) {
+            throw new IllegalStateException("Trade " + tradeId + " was on an earlier day; only today's trades can be busted");
+        }
         if (trade == null) throw new IllegalArgumentException("Unknown trade " + tradeId);
         if (trade.busted) throw new IllegalStateException("Trade " + tradeId + " is already busted");
         trade.busted = true;
