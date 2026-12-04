@@ -117,13 +117,14 @@ steps:
 
 | Key | Matches |
 | --- | --- |
-| `orders` | per order id: a status (`FILLED`) or fields (`{status: …, cum: …, leaves: …, ahead: …}`). Use `participant/id` if two participants used the same id. |
+| `orders` | per order id: a status (`FILLED`) or fields (`{status: …, cum: …, leaves: …, ahead: …}`). Use `participant/id` if two participants used the same id. An id reused on a later day means today's order. |
 | `book` | `{bids: [[price, qty], …], asks: […]}`, aggregated by price level, best first |
 | `phase` | `OPENING_CALL`, `CONTINUOUS`, `CLOSING_CALL`, `HALTED`, `VOLATILITY_INTERRUPTION`, `CLOSED` |
 | `positions` | `{participant: {symbol: qty}}` |
 | `auction` | the last completed auction: `auction`, `price`, `volume`, `surplus`, `surplusSide`, `rule` |
 | `indication` | the current indicative auction price during a call phase, or `none` |
 | `stats` | `open`, `close`, `high`, `low`, `last`, `volume`, `trades`, `vwap` |
+| `day` | the trading day, 1 until the first `nextDay` |
 
 With several instruments, key `book`, `phase`, `auction`, `indication` and `stats` by symbol:
 `book: {XYZ: {asks: …}}`.

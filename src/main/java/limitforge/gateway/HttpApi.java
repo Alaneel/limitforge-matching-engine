@@ -184,7 +184,7 @@ final class HttpApi {
             "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, disconnect?} — delay FIX messages,"
                 + " reject the next orders, lose or duplicate the next order responses, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
-            "GET  /state     time, phases, reference prices",
+            "GET  /state     trading day, time, phases, reference prices",
             "GET  /book/{symbol}",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
@@ -196,6 +196,7 @@ final class HttpApi {
 
     private static ObjectNode state(Venue venue) {
         ObjectNode node = Json.object();
+        node.put("day", venue.day());
         node.put("time", Json.time(venue.now()));
         node.put("lastSeq", venue.lastSeq());
         ObjectNode symbols = node.putObject("symbols");

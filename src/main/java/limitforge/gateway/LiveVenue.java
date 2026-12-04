@@ -114,12 +114,25 @@ public final class LiveVenue implements AutoCloseable {
                     error = "step " + step.number() + ": nextDay needs the manual clock";
                     break;
                 }
+                LocalTime started = session.venue().now();
+                long startedSeq = session.venue().lastSeq();
                 try {
                     syncClock();
+                    if (step.command() instanceof Command.NextDay) {
+                        // Subscribers see the day's close (and its market data timestamps) before the roll.
+                        if (step.at() != null) session.venue().advanceTo(step.at());
+                        session.venue().closeDay();
+                        publishMarketData();
+                    }
                     failures.addAll(session.execute(step));
                     record(step);
                 } catch (RuntimeException e) {
                     error = "step " + step.number() + ": " + e.getMessage();
+                    // A step can move the clock before it fails (nextDay runs the close first): the
+                    // journal keeps that, so the replay reaches the same state.
+                    if (session.venue().lastSeq() != startedSeq || !session.venue().now().equals(started)) {
+                        journal.add(new Step(journal.size() + 1, session.venue().now(), null));
+                    }
                     break;
                 } finally {
                     publishMarketData();
@@ -269,8 +282,9 @@ public final class LiveVenue implements AutoCloseable {
 
     private void record(Step step) {
         if (step.command() instanceof Command.Expect) return;
-        // nextDay moves the clock itself (to the next day's start), so it is journaled without a time.
-        LocalTime at = step.command() instanceof Command.NextDay ? null : session.venue().now();
+        // nextDay moves the clock itself (to the next day's start), so it keeps only the time given
+        // with it, if any, which is when today's part of it ran.
+        LocalTime at = step.command() instanceof Command.NextDay ? step.at() : session.venue().now();
         journal.add(new Step(journal.size() + 1, at, step.command()));
     }
 

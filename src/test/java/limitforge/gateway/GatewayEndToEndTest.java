@@ -562,6 +562,7 @@ public class GatewayEndToEndTest {
         assertEquals('C', expired.getChar(150), "the day order expired at the close");
         assertTrue(post("/steps", "{\"expect\": {\"orders\": {\"OVERNIGHT/G1\": \"NEW\"}, \"phase\": {\"DEMO\": \"OPENING_CALL\"}}}")
             .get("ok").asBoolean(), "the GTC order carried over into day 2's opening call");
+        assertEquals(2, Json.JSON.readTree(text("/state")).get("day").asInt());
 
         client.send(newOrder("G2", '1', 10, "99.00"));
         Message dayTwo = client.next(MsgType.EXECUTION_REPORT);
@@ -989,6 +990,57 @@ public class GatewayEndToEndTest {
         Message endOfDay = client.next(MsgType.EXECUTION_REPORT);
         assertEquals("G2", endOfDay.getString(11));
         assertEquals('C', endOfDay.getChar(150));
+    }
+
+    @Test
+    void subscribersGetTheCloseBeforeNextDayRollsOver() throws Exception {
+        FixClient watcher = connect("WATCHER");
+        watcher.send(marketDataRequest("MD1", '1', 1, "25B"));
+        watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        java.time.LocalDate today = live.query(venue -> live.fix().tradeDate());
+        assertTrue(post("/steps", """
+            [{"at": "16:01:00"},
+             {"buy": {"id": "B", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.00"}},
+             {"sell": {"id": "S", "by": "ARB", "symbol": "DEMO", "qty": 10, "price": "100.00"}},
+             {"nextDay": true}]""").get("ok").asBoolean());
+        // The step's own close comes first: closing price and volume, in session 5 (closed), dated day 1.
+        Message closed = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        Map<Character, Group> entries = new java.util.HashMap<>();
+        for (int i = 1; i <= closed.getGroupCount(268); i++) {
+            Group entry = closed.getGroup(i, 268);
+            entries.put(entry.getChar(269), entry);
+        }
+        assertEquals("100.00", entries.get('5').getString(270), closed.toString());
+        assertEquals("10", entries.get('B').getString(271), closed.toString());
+        assertEquals("5", entries.get('5').getString(625), closed.toString());
+        assertEquals(today, entries.get('2').getUtcDateOnly(272), "MDEntryDate is the trading day");
+        // Then day 2, with fresh statistics.
+        Message dayTwo = watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        for (int i = 1; i <= dayTwo.getGroupCount(268); i++) {
+            assertNotEquals('5', dayTwo.getGroup(i, 268).getChar(269), dayTwo.toString());
+        }
+    }
+
+    @Test
+    void theJournalReplaysNextDayWithATimeAndAFailedNextDay() throws Exception {
+        assertTrue(post("/steps", """
+            [{"buy": {"id": "G", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "99.00", "tif": "GTD", "expire": "17:00:00"}},
+             {"at": "18:00:00", "nextDay": true}]""").get("ok").asBoolean());
+        // Day 2: VOLA's closing auction is priced outside its static range, so it is extended and
+        // nextDay fails, after running the close.
+        JsonNode stuck = post("/steps", """
+            [{"at": "16:01:00"},
+             {"buy": {"id": "VB", "by": "MM", "symbol": "VOLA", "qty": 10, "price": "106.00"}},
+             {"sell": {"id": "VS", "by": "ARB", "symbol": "VOLA", "qty": 10, "price": "106.00"}},
+             {"nextDay": true}]""");
+        assertFalse(stuck.get("ok").asBoolean(), stuck.toString());
+        assertTrue(stuck.get("error").asText().contains("has not closed"), stuck.toString());
+
+        Scenario replay = ScenarioParser.parse(text("/journal"), null);
+        ScenarioRunner.Result replayed = ScenarioRunner.run(replay);
+        assertTrue(replayed.passed(), replayed.failures() + " " + replayed.error());
+        List<String> liveEvents = live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList());
+        assertEquals(liveEvents, replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList());
     }
 
     @Test

@@ -639,7 +639,15 @@ class ScenarioTest {
               - expect: {orders: {Q1: NEW}}
               # The flow quotes again on day 2.
               - at: "10:00:00"
-              - expect: {events: [{type: OrderAccepted, participant: FLOW-MM-XYZ}]}
+              - expect: {day: 2, events: [{type: OrderAccepted, participant: FLOW-MM-XYZ}]}
+              # A ClOrdID is unique within a day: B (filled on day 1) may be used again, A (still working) may not.
+              - buy: {id: B, by: FUND, qty: 5, price: "40.00"}
+              - sell: {id: A, by: ARB, qty: 5, price: "60.00"}
+              - expect:
+                  orders: {B: {status: NEW, qty: 5}, A: {status: NEW, qty: 10}}
+                  rejects: [{clOrdId: A, code: DUPLICATE_CLORDID}]
+              # Day 1's finished orders are still found while no order today has their id.
+              - expect: {orders: {S: FILLED}}
             """;
         ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
         assertTrue(result.passed(), result.failures() + " " + result.error());
@@ -669,6 +677,72 @@ class ScenarioTest {
         ScenarioException bad = assertThrows(ScenarioException.class,
             () -> ScenarioParser.parse(base + "  - nextDay: 2\n", null));
         assertTrue(bad.getMessage().contains("nextDay: true"), bad.getMessage());
+    }
+
+    @Test
+    void nextDayWaitsForAClosingInterruptionThatEndsOnItsOwn() {
+        String yaml = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments:
+              - {symbol: XYZ, tick: "0.01", reference: "50.00", staticRangePercent: 5, interruption: 2m}
+            steps:
+              # The closing auction would trade at 54, outside the static range 47.50 to 52.50.
+              - {at: "16:01:00", buy: {id: CB, by: MM, qty: 10, price: "54.00"}}
+              - sell: {id: CS, by: ARB, qty: 10, price: "54.00"}
+              - at: "16:05:30"
+              - expect: {phase: VOLATILITY_INTERRUPTION}
+              # A new sell brings the price back into the range before the interruption ends at 16:07.
+              - sell: {id: CS2, by: ARB, qty: 20, price: "52.00"}
+              - nextDay: true
+              - expect:
+                  events:
+                    - {type: AuctionCompleted, auction: CLOSING, price: "52.00", time: "16:07:00"}
+                    - {type: DayStarted, day: 2}
+                  phase: OPENING_CALL
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
+    void explanationsMarkTheDaysAndExpiryAtTheEndOfADay() throws IOException {
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(Path.of("examples/multi-day.yaml")));
+        List<String> gtc = Explainer.explain(result.venue(), result.venue().order("FUND", "GTC1"));
+        assertEquals(List.of("  ──── day 1 ────", "  ──── day 2 ────"),
+            gtc.stream().filter(line -> line.contains("────")).toList(), gtc.toString());
+        assertTrue(gtc.indexOf("  ──── day 2 ────") > gtc.indexOf("  ──── day 1 ────") + 2, gtc.toString());
+        List<String> gtd = Explainer.explain(result.venue(), result.venue().order("FUND", "GTD1"));
+        assertTrue(gtd.stream().anyMatch(line -> line.endsWith("its expire time 20:00:00 was after the close,"
+            + " so it expired when the day ended")), gtd.toString());
+        // On a single day there are no markers.
+        ScenarioRunner.Result oneDay = ScenarioRunner.run(ScenarioParser.parse(Path.of("examples/good-till-date.yaml")));
+        for (OrderView order : oneDay.venue().orders()) {
+            assertTrue(Explainer.explain(oneDay.venue(), order).stream().noneMatch(line -> line.contains("────")));
+        }
+    }
+
+    @Test
+    void aFlowIntervalPastMidnightNeverMovesTheClockBack() {
+        String yaml = """
+            venue: {start: "08:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            flows: [{symbol: XYZ, every: "20:00:00"}]
+            steps:
+              - at: "09:00:00"
+              - nextDay: true
+              - at: "23:00:00"
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        LocalTime last = LocalTime.MIN;
+        for (Event event : result.venue().events()) {
+            if (event instanceof Event.DayStarted) last = LocalTime.MIN;
+            assertFalse(event.time().isBefore(last), "time went back: " + event);
+            last = event.time();
+        }
+        ScenarioException tooLong = assertThrows(ScenarioException.class,
+            () -> ScenarioParser.parse(yaml.replace("\"20:00:00\"", "1500m"), null));
+        assertTrue(tooLong.getMessage().contains("less than a day"), tooLong.getMessage());
     }
 
     @Test

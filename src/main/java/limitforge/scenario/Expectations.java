@@ -23,7 +23,8 @@ import limitforge.core.Venue;
  */
 final class Expectations {
     static final Set<String> KEYS = Set.of(
-        "trades", "rejects", "events", "orders", "book", "phase", "positions", "auction", "indication", "stats", "noTrades");
+        "trades", "rejects", "events", "orders", "book", "phase", "positions", "auction", "indication", "stats", "noTrades",
+        "day");
 
     /** Short names accepted in expectations, mapped to event / snapshot field names. */
     private static final Map<String, String> ALIASES = Map.ofEntries(
@@ -53,6 +54,12 @@ final class Expectations {
             JsonNode expected = entry.getValue();
             switch (entry.getKey()) {
                 case "trades" -> checkList("trades", expected, ofType(window, Event.Trade.class), failures, venue);
+                case "day" -> {
+                    if (!expected.canConvertToInt() || expected.asInt() != venue.day()) {
+                        failures.add(new Failure("day", "expected trading day " + expected + ", it is day " + venue.day(),
+                            Set.of()));
+                    }
+                }
                 case "noTrades" -> {
                     List<ObjectNode> trades = ofType(window, Event.Trade.class);
                     if (expected.asBoolean(true) && !trades.isEmpty()) {
