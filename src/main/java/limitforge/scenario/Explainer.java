@@ -44,7 +44,10 @@ public final class Explainer {
         boolean done = false;
         boolean waiting = order.stopPrice() != null; // a stop order is off the book until triggered
         int day = 1;
+        Event.PriceBand band = null; // the Limit Up-Limit Down bands in effect, if any
         for (Event event : venue.events()) {
+            if (event instanceof Event.PriceBand b && b.symbol().equals(order.symbol())) band = b;
+            if (event instanceof Event.PhaseChanged p && p.symbol().equals(order.symbol()) && p.phase() != Phase.CONTINUOUS) band = null;
             // Several days: mark the day the order was entered and each day it lives into.
             if (event instanceof Event.DayStarted started) {
                 day = started.day();
@@ -70,7 +73,7 @@ public final class Explainer {
                     + (r.price() == null ? "" : " @ " + r.price().toPlainString()) + ", stop " + r.stopPrice().toPlainString()
                     + ", while waiting off the book"
                 // Nothing before the order existed is about it (a ClOrdID may have been used on an earlier day).
-                : event.seq() < acceptedSeq ? null : describeFor(order, event, trades, day);
+                : event.seq() < acceptedSeq ? null : describeFor(order, event, trades, day, band);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             done = done || endsOrder(order, event);
         }
@@ -88,7 +91,8 @@ public final class Explainer {
         return false;
     }
 
-    private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades, int day) {
+    private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades, int day,
+                                      Event.PriceBand band) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
             String marks = (order.postOnly() ? ", post-only" : "")
                 + (order.hidden() ? ", hidden (not displayed)" : "")
@@ -109,11 +113,17 @@ public final class Explainer {
                 + "; a new price is a new place in the queue";
         }
         if (event instanceof Event.OrderRepriced e && e.orderId() == order.orderId()) {
-            return e.price().compareTo(e.limit()) == 0
-                ? "re-priced back to its own limit " + e.price().toPlainString() + " (the short sale price test no longer holds it up)"
-                : "re-priced " + e.oldPrice().toPlainString() + " → " + e.price().toPlainString() + ": under the short sale price test"
-                    + " a short sale may not trade at or below the best bid, so it rests one tick above it (own limit "
-                    + e.limit().toPlainString() + "); a new price is a new place in the queue";
+            boolean atBand = band != null && e.price().compareTo(e.side() == Side.BUY ? band.upper() : band.lower()) == 0;
+            if (e.price().compareTo(e.limit()) == 0) {
+                return "re-priced back to its own limit " + e.price().toPlainString()
+                    + " (neither a Limit Up-Limit Down band nor the short sale price test holds it any more)";
+            }
+            String why = atBand
+                ? ": priced through the Limit Up-Limit Down " + (e.side() == Side.BUY ? "upper" : "lower")
+                    + " band, it rests at the band, where it may trade"
+                : ": under the short sale price test a short sale may not trade at or below the best bid, so it rests one tick above it";
+            return "re-priced " + e.oldPrice().toPlainString() + " → " + e.price().toPlainString() + why + " (own limit "
+                + e.limit().toPlainString() + "); a new price is a new place in the queue";
         }
         if (event instanceof Event.OrderTriggered e && e.orderId() == order.orderId()) {
             return "triggered: a trade at " + e.tradePrice().toPlainString() + " reached the stop price "
