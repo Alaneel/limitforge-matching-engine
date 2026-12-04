@@ -788,7 +788,6 @@ final class FixGateway implements Application {
         if (event instanceof Event.DayStarted started) day = started.day();
         marketData.onEvent(event);
         securityStatus.onEvent(event, venue);
-        tradingSession.onEvent(event, venue);
         if (pendingNew != null && (event instanceof Event.OrderAccepted || event instanceof Event.OrderRejected)) {
             NewOrder order = pendingNew;
             pendingNew = null;
@@ -799,6 +798,11 @@ final class FixGateway implements Application {
         Message message = toFix(event, venue);
         if (message == null) return;
         send(participantOf(event), message);
+    }
+
+    /** Event-loop thread: the venue-wide session or the trading day changed. */
+    void sessionChanged(Venue venue) {
+        tradingSession.sessionChanged(venue);
     }
 
     /** Event-loop thread: a FIX command has been applied, or failed. */

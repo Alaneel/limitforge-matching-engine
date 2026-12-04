@@ -292,6 +292,9 @@ public final class LiveVenue implements AutoCloseable {
         journal.clear();
         amendments.clear();
         session.venue().addListener(this::publish);
+        session.venue().addSessionListener(() -> {
+            if (fix != null) fix.sessionChanged(session.venue());
+        });
     }
 
     private void publish(Event event) {
