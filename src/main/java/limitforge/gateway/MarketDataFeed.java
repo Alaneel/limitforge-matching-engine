@@ -297,7 +297,11 @@ final class MarketDataFeed {
         entries.put(entry.key(), entry);
     }
 
-    /** TradingSessionSubID (625): 2 opening auction, 3 continuous, 4 closing auction, 5 post-trading, 7 quiescent. */
+    /**
+     * TradingSessionSubID (625): 2 opening auction, 3 continuous, 4 closing auction, 5 post-trading,
+     * 7 quiescent, 9 unscheduled intraday auction (a volatility interruption; value from later FIX
+     * versions, as FIX 4.4 leaves 625 open).
+     */
     private static String sessionSubId(Phase phase) {
         return switch (phase) {
             case OPENING_CALL -> "2";
@@ -305,6 +309,7 @@ final class MarketDataFeed {
             case CLOSING_CALL -> "4";
             case CLOSED -> "5";
             case HALTED -> "7";
+            case VOLATILITY_INTERRUPTION -> "9";
         };
     }
 

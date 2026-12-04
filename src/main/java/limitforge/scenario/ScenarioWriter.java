@@ -35,6 +35,9 @@ public final class ScenarioWriter {
             if (instrument.currency() != null) node.put("currency", instrument.currency());
             if (instrument.referencePrice() != null) node.put("reference", instrument.referencePrice());
             if (instrument.collarPercent() != null) node.put("collarPercent", instrument.collarPercent());
+            if (instrument.dynamicRangePercent() != null) node.put("dynamicRangePercent", instrument.dynamicRangePercent());
+            if (instrument.staticRangePercent() != null) node.put("staticRangePercent", instrument.staticRangePercent());
+            if (instrument.interruption() != null) node.put("interruption", instrument.interruption().toMillis() + "ms");
         }
         if (!config.participants().isEmpty()) {
             ArrayNode participants = root.putArray("participants");

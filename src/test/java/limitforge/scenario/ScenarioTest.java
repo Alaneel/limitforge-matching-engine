@@ -97,7 +97,8 @@ class ScenarioTest {
 
     @Test
     void writtenScenariosReadBackToTheSameEvents() {
-        for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml")) {
+        for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
+            "examples/volatility-interruption.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);
@@ -368,6 +369,56 @@ class ScenarioTest {
             yaml.replace("{symbol: BBB, maker: MM, taker: TK2}", "{symbol: AAA, seed: 2}")
                 .replace("{symbol: AAA, maker: MM, taker: TK}", "{symbol: AAA}"), null));
         assertTrue(sameSymbol.getMessage().contains("FLOW-MM-AAA"), sameSymbol.getMessage());
+    }
+
+    @Test
+    void anOpeningAuctionOutsideTheRangeIsExtendedByAnInterruption() {
+        String yaml = """
+            venue: {start: "09:00:00", open: "09:30:00"}
+            instruments: [{symbol: AAA, reference: "50.00", dynamicRangePercent: 2, staticRangePercent: 10}]
+            steps:
+              - buy: {id: B1, by: X, qty: 100, price: "52.00", tif: OPG}
+              - sell: {id: S1, by: Y, qty: 100, price: "52.00"}
+              - at: "09:30:00"
+              - expect:
+                  events: [{type: VolatilityInterruption, auction: OPENING, range: DYNAMIC, endsAt: "09:32:00"}]
+                  phase: VOLATILITY_INTERRUPTION
+                  indication: {price: "52.00", paired: 100}
+                  orders: {B1: NEW}                    # at-the-open orders wait for the extended auction
+              - at: "09:32:00"
+              - expect:
+                  auction: {auction: OPENING, price: "52.00", volume: 100}
+                  phase: CONTINUOUS
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures().toString());
+        assertEquals(new java.math.BigDecimal("52.00"), result.venue().stats("AAA").openPrice());
+    }
+
+    @Test
+    void theClosingCallTakesOverFromAnInterruption() {
+        String yaml = """
+            venue: {start: "10:00:00", open: "09:30:00", closingCall: "10:01:00", close: "10:05:00"}
+            instruments:
+              - {symbol: AAA, reference: "50.00", dynamicRangePercent: 2, staticRangePercent: 10, interruption: 5m}
+            steps:
+              - sell: {id: S1, by: Y, qty: 100, price: "51.60"}
+              - buy: {id: B1, by: X, qty: 100, price: "52.00"}
+              - expect: {phase: VOLATILITY_INTERRUPTION}
+              - at: "10:01:00"
+              - expect: {phase: CLOSING_CALL, noTrades: true}
+              # The closing auction's price is still 3.2% from the last price: extended again, then closed.
+              - at: "10:05:00"
+              - expect:
+                  events: [{type: VolatilityInterruption, auction: CLOSING, endsAt: "10:10:00"}]
+                  phase: VOLATILITY_INTERRUPTION
+              - at: "10:10:00"
+              - expect:
+                  auction: {auction: CLOSING, price: "51.60", volume: 100}
+                  phase: CLOSED
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures().toString());
     }
 
     @Test

@@ -104,7 +104,8 @@ public final class ScenarioParser {
                 builder.instrument(new Instrument(node.asText(), null, 1, null, null, null));
                 continue;
             }
-            checkKeys(node, path, Set.of("symbol", "tick", "lot", "currency", "reference", "collarPercent"));
+            checkKeys(node, path, Set.of("symbol", "tick", "lot", "currency", "reference", "collarPercent",
+                "dynamicRangePercent", "staticRangePercent", "interruption"));
             try {
                 builder.instrument(new Instrument(
                     required(node, "symbol", path).asText(),
@@ -112,7 +113,10 @@ public final class ScenarioParser {
                     node.path("lot").asLong(1),
                     node.path("currency").asText(null),
                     decimal(node.path("reference"), path + ".reference"),
-                    decimal(node.path("collarPercent"), path + ".collarPercent")));
+                    decimal(node.path("collarPercent"), path + ".collarPercent"),
+                    decimal(node.path("dynamicRangePercent"), path + ".dynamicRangePercent"),
+                    decimal(node.path("staticRangePercent"), path + ".staticRangePercent"),
+                    duration(node.path("interruption"), path + ".interruption")));
             } catch (IllegalArgumentException e) {
                 throw new ScenarioException(path + ": " + e.getMessage(), e);
             }

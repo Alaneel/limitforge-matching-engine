@@ -1,6 +1,7 @@
 package limitforge.core;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Objects;
 
 /**
@@ -10,6 +11,14 @@ import java.util.Objects;
  *                       price collar until the first trade replaces it. May be {@code null}.
  * @param collarPercent  limit prices further than this many percent from the current reference
  *                       price are rejected. {@code null} disables the check.
+ * @param dynamicRangePercent a trade further than this many percent from the last traded price
+ *                       starts a volatility interruption instead (Xetra's dynamic price range).
+ *                       {@code null} disables it.
+ * @param staticRangePercent the same, around the last auction price of the day, or the reference
+ *                       price before the first auction (Xetra's static price range). It is also
+ *                       the corridor an interruption's own price must lie in, or the interruption
+ *                       is extended until resumed by hand. {@code null} disables it.
+ * @param interruption   length of a volatility interruption's call phase; defaults to two minutes.
  */
 public record Instrument(
     String symbol,
@@ -17,7 +26,10 @@ public record Instrument(
     long lotSize,
     String currency,
     BigDecimal referencePrice,
-    BigDecimal collarPercent
+    BigDecimal collarPercent,
+    BigDecimal dynamicRangePercent,
+    BigDecimal staticRangePercent,
+    Duration interruption
 ) {
     public Instrument {
         Objects.requireNonNull(symbol, "symbol");
@@ -38,6 +50,31 @@ public record Instrument(
         if (collarPercent != null && collarPercent.signum() <= 0) {
             throw new IllegalArgumentException(symbol + ": collarPercent must be positive");
         }
+        if (dynamicRangePercent != null && dynamicRangePercent.signum() <= 0) {
+            throw new IllegalArgumentException(symbol + ": dynamicRangePercent must be positive");
+        }
+        if (staticRangePercent != null && staticRangePercent.signum() <= 0) {
+            throw new IllegalArgumentException(symbol + ": staticRangePercent must be positive");
+        }
+        if (interruption != null && (interruption.isNegative() || interruption.isZero())) {
+            throw new IllegalArgumentException(symbol + ": interruption must be positive");
+        }
+    }
+
+    public Instrument(String symbol, BigDecimal tickSize, long lotSize, String currency, BigDecimal referencePrice,
+                      BigDecimal collarPercent) {
+        this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, null, null, null);
+    }
+
+    public static final Duration DEFAULT_INTERRUPTION = Duration.ofMinutes(2);
+
+    /** The call phase length of a volatility interruption. */
+    public Duration interruptionLength() {
+        return interruption == null ? DEFAULT_INTERRUPTION : interruption;
+    }
+
+    public boolean hasPriceRanges() {
+        return dynamicRangePercent != null || staticRangePercent != null;
     }
 
     public static Instrument of(String symbol, String tickSize, long lotSize) {
@@ -45,15 +82,25 @@ public record Instrument(
     }
 
     public Instrument withReferencePrice(String price) {
-        return new Instrument(symbol, tickSize, lotSize, currency, new BigDecimal(price), collarPercent);
+        return new Instrument(symbol, tickSize, lotSize, currency, new BigDecimal(price), collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption);
     }
 
     public Instrument withCollarPercent(String percent) {
-        return new Instrument(symbol, tickSize, lotSize, currency, referencePrice, new BigDecimal(percent));
+        return new Instrument(symbol, tickSize, lotSize, currency, referencePrice, new BigDecimal(percent),
+            dynamicRangePercent, staticRangePercent, interruption);
     }
 
     public Instrument withCurrency(String newCurrency) {
-        return new Instrument(symbol, tickSize, lotSize, newCurrency, referencePrice, collarPercent);
+        return new Instrument(symbol, tickSize, lotSize, newCurrency, referencePrice, collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption);
+    }
+
+    /** Volatility interruptions: dynamic and static price ranges in percent (either may be null) and call length. */
+    public Instrument withPriceRanges(String dynamicPercent, String staticPercent, Duration length) {
+        return new Instrument(symbol, tickSize, lotSize, currency, referencePrice, collarPercent,
+            dynamicPercent == null ? null : new BigDecimal(dynamicPercent),
+            staticPercent == null ? null : new BigDecimal(staticPercent), length);
     }
 
     public int priceScale() {

@@ -52,6 +52,8 @@ public class GatewayEndToEndTest {
         ServerOptions options = new ServerOptions();
         options.venue = limitforge.core.VenueConfig.builder()
             .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .instrument(limitforge.core.Instrument.of("VOLA", "0.01", 1).withReferencePrice("100.00")
+                .withPriceRanges("1", "5", java.time.Duration.ofSeconds(30)))
             .participant(limitforge.core.Participant.of("BURSTY").withMaxMessagesPerSecond(2))
             .startTime(java.time.LocalTime.of(8, 0))
             .build();
@@ -425,6 +427,39 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aVolatilityInterruptionReachesOrderEntryAndMarketData() throws Exception {
+        post("/steps", "{\"sell\": {\"id\": \"V1\", \"by\": \"MM\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"102.00\"}}");
+        FixClient client = connect("JUMPY");
+        client.send(marketDataRequest("VOLA", "V", '1', 1, "01A"));
+        assertEquals("3", client.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH).getGroup(1, 268).getString(625));
+
+        // 102.00 is 2% from the reference 100.00, outside VOLA's 1% dynamic range: an IOC is cancelled...
+        Message ioc = newOrder("VOLA", "V-IOC", '1', 10, "102.00");
+        ioc.setChar(59, '3');
+        client.send(ioc);
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message cancelled = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('4', cancelled.getChar(150));
+        assertEquals("OUTSIDE_PRICE_RANGE", cancelled.getString(58));
+
+        // ...a day order interrupts trading and waits for the interruption's auction.
+        client.send(newOrder("VOLA", "V-DAY", '1', 10, "102.00"));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message snapshot = client.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        assertTrue(snapshot.getInt(268) > 0, snapshot.toString());
+        for (int i = 1; i <= snapshot.getInt(268); i++) {
+            assertEquals("9", snapshot.getGroup(i, 268).getString(625), "unscheduled intraday auction: " + snapshot);
+        }
+        assertTrue(text("/state").contains("VOLATILITY_INTERRUPTION"), text("/state"));
+
+        assertTrue(post("/clock", "{\"to\": \"09:31:30\"}").get("ok").asBoolean());
+        Message fill = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('F', fill.getChar(150));
+        assertEquals("102.00", fill.getString(31));
+        assertFalse(fill.isSetField(851), "auction fills carry no LastLiquidityInd, as for scheduled auctions");
+    }
+
+    @Test
     void malformedStatusAndMassCancelRequestsStillGetAValidAnswer() throws Exception {
         FixClient client = connect("ODD");
         client.send(statusRequest("Z1", "99999999999999999999", "huge"));
@@ -508,7 +543,7 @@ public class GatewayEndToEndTest {
         client.send(iceberg);
         Message ack = client.next(MsgType.EXECUTION_REPORT);
         assertEquals("100", ack.getString(111), "MaxFloor echoed");
-        assertTrue(post("/steps", "[{\"expect\": {\"book\": {\"asks\": [[\"100.50\", 100]]}}}]").get("ok").asBoolean());
+        assertTrue(post("/steps", "[{\"expect\": {\"book\": {\"DEMO\": {\"asks\": [[\"100.50\", 100]]}}}}]").get("ok").asBoolean());
 
         Message changeFloor = replace("I1", "I2", "300", "100.50");
         changeFloor.setChar(54, '2');
@@ -730,6 +765,10 @@ public class GatewayEndToEndTest {
     }
 
     private static Message marketDataRequest(String id, char subscription, int depth, String types) {
+        return marketDataRequest("DEMO", id, subscription, depth, types);
+    }
+
+    private static Message marketDataRequest(String symbolName, String id, char subscription, int depth, String types) {
         quickfix.fix44.MarketDataRequest request = new quickfix.fix44.MarketDataRequest();
         request.setString(262, id);
         request.setChar(263, subscription);
@@ -740,7 +779,7 @@ public class GatewayEndToEndTest {
             request.addGroup(group);
         }
         quickfix.fix44.MarketDataRequest.NoRelatedSym symbol = new quickfix.fix44.MarketDataRequest.NoRelatedSym();
-        symbol.setString(55, "DEMO");
+        symbol.setString(55, symbolName);
         request.addGroup(symbol);
         return request;
     }

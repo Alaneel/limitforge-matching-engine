@@ -109,17 +109,28 @@ public final class Venue {
                 if (candidate.next != null && (flow == null || candidate.next.isBefore(flow.next))) flow = candidate;
             }
             boolean flowDue = flow != null && !flow.next.isAfter(time);
+            InstrumentState ending = null;
+            for (InstrumentState candidate : states.values()) {
+                if (candidate.interruptionEnds != null
+                    && (ending == null || candidate.interruptionEnds.isBefore(ending.interruptionEnds))) {
+                    ending = candidate;
+                }
+            }
+            boolean interruptionDue = ending != null && !ending.interruptionEnds.isAfter(time);
             while (!expiries.isEmpty() && !expiries.first().isWorking()) expiries.pollFirst();
             Order expiring = expiries.isEmpty() ? null : expiries.first();
             boolean expiryDue = expiring != null && !expiring.expireAt.isAfter(time);
+            // At one instant: expiries, then the schedule, then the end of a volatility interruption, then flow.
             if (expiryDue && (!scheduleDue || !expiring.expireAt.isAfter(scheduled))
+                && (!interruptionDue || !expiring.expireAt.isAfter(ending.interruptionEnds))
                 && (!flowDue || !expiring.expireAt.isAfter(flow.next))) {
                 // An order is no longer valid at its expire time, so it expires before anything else at that instant.
                 expiries.pollFirst();
                 now = expiring.expireAt;
                 terminate(expiring, CancelReason.EXPIRED, null);
                 publishMarketData(states.get(expiring.symbol));
-            } else if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))) {
+            } else if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))
+                && (!interruptionDue || !ending.interruptionEnds.isBefore(scheduled))) {
                 // A phase change at the same instant as a flow tick happens first.
                 now = scheduled;
                 if (schedulePhase == Phase.OPENING_CALL) {
@@ -132,6 +143,9 @@ public final class Venue {
                     schedulePhase = Phase.CLOSED;
                     closeMarket();
                 }
+            } else if (interruptionDue && (!flowDue || !flow.next.isBefore(ending.interruptionEnds))) {
+                now = ending.interruptionEnds;
+                endInterruption(ending);
             } else if (flowDue) {
                 now = flow.next;
                 tick(flow);
@@ -257,13 +271,24 @@ public final class Venue {
             publishMarketData(state);
             return view(order);
         }
-        if (order.tif == TimeInForce.FOK && !fillable(state, order)) {
+        if (order.tif == TimeInForce.FOK && !fillable(state, order, false)) {
             terminate(order, CancelReason.FOK_UNFILLED, null);
             return view(order);
         }
-        matchAggressor(state, order);
+        if (order.tif == TimeInForce.FOK && !fillable(state, order, true)) {
+            terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
+            return view(order);
+        }
+        Breach breach = matchAggressor(state, order);
         if (order.isWorking()) {
-            if (order.isMarket()) terminate(order, CancelReason.NO_LIQUIDITY, null);
+            if (breach != null && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
+                terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
+            } else if (breach != null) {
+                // The rest of the order waits in the book for the interruption's own price determination.
+                order.showPeak();
+                state.book.add(order);
+                interrupt(state, AuctionType.VOLATILITY, breach);
+            } else if (order.isMarket()) terminate(order, CancelReason.NO_LIQUIDITY, null);
             else if (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK) {
                 terminate(order, CancelReason.IOC_REMAINDER, null);
             } else {
@@ -413,11 +438,13 @@ public final class Venue {
         if (order.held) {
             state.heldForClose.put(order.prioritySeq, order);
         } else if (inBook) {
+            Breach breach = null;
             if (state.phase == Phase.CONTINUOUS && priceChanged) {
-                matchAggressor(state, order);
+                breach = matchAggressor(state, order);
                 order.showPeak(); // as for a new order: whatever rests after trading shows a fresh peak
             }
             if (order.isWorking()) state.book.add(order);
+            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
         }
         publishMarketData(state);
     }
@@ -433,14 +460,22 @@ public final class Venue {
         publishMarketData(state);
     }
 
-    /** Ends a halt: in continuous trading the instrument re-opens through an auction. */
+    /**
+     * Ends a halt: in continuous trading the instrument re-opens through an auction. Also ends an
+     * extended volatility interruption, with its price determination at whatever price the book gives.
+     */
     public void resume(String symbol) {
         InstrumentState state = state(symbol);
-        if (!state.halted) throw new IllegalStateException(symbol + " is not halted");
+        if (state.phase == Phase.VOLATILITY_INTERRUPTION && state.interruptionEnds == null) {
+            finishInterruption(state);
+            return;
+        }
+        if (!state.halted) {
+            throw new IllegalStateException(symbol + " is neither halted nor in an extended volatility interruption");
+        }
         state.halted = false;
         if (schedulePhase == Phase.CONTINUOUS) {
-            uncross(state, AuctionType.REOPENING);
-            changePhase(state, Phase.CONTINUOUS);
+            if (auction(state, AuctionType.REOPENING)) changePhase(state, Phase.CONTINUOUS);
         } else {
             changePhase(state, schedulePhase);
         }
@@ -494,6 +529,11 @@ public final class Venue {
 
     public VenueConfig config() {
         return config;
+    }
+
+    /** When the instrument's volatility interruption ends; null if there is none or it is extended. */
+    public LocalTime interruptionEnds(String symbol) {
+        return state(symbol).interruptionEnds;
     }
 
     public Phase phase(String symbol) {
@@ -589,8 +629,7 @@ public final class Venue {
     private void openMarket() {
         for (InstrumentState state : states.values()) {
             if (state.halted) continue;
-            uncross(state, AuctionType.OPENING);
-            changePhase(state, Phase.CONTINUOUS);
+            if (auction(state, AuctionType.OPENING)) changePhase(state, Phase.CONTINUOUS);
             publishMarketData(state);
         }
     }
@@ -602,6 +641,9 @@ public final class Venue {
                 state.book.add(order);
             }
             state.heldForClose.clear();
+            // A volatility interruption still running gives way to the closing auction (T7 Xetra 9.2.1).
+            state.interruptionEnds = null;
+            state.interrupted = null;
             if (!state.halted) changePhase(state, Phase.CLOSING_CALL);
             publishMarketData(state);
         }
@@ -611,18 +653,111 @@ public final class Venue {
         for (InstrumentState state : states.values()) {
             state.halted = false;
             if (state.phase != Phase.CLOSING_CALL) changePhase(state, Phase.CLOSING_CALL);
-            uncross(state, AuctionType.CLOSING);
-            for (Order order : new ArrayList<>(ordersById.values())) {
-                if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
-                if (order.isMarket() || order.tif == TimeInForce.AT_THE_CLOSE) {
-                    terminate(order, CancelReason.AUCTION_REMAINDER, null);
-                } else if (order.tif != TimeInForce.GTC && order.tif != TimeInForce.GTD) {
-                    terminate(order, CancelReason.EXPIRED, null); // GTD orders expire at their own time, even after the close
-                }
-            }
-            changePhase(state, Phase.CLOSED);
-            publishMarketData(state);
+            if (auction(state, AuctionType.CLOSING)) finishClose(state);
+            else publishMarketData(state); // closes when the volatility interruption ends
         }
+    }
+
+    private void finishClose(InstrumentState state) {
+        for (Order order : new ArrayList<>(ordersById.values())) {
+            if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
+            if (order.isMarket() || order.tif == TimeInForce.AT_THE_CLOSE) {
+                terminate(order, CancelReason.AUCTION_REMAINDER, null);
+            } else if (order.tif != TimeInForce.GTC && order.tif != TimeInForce.GTD) {
+                terminate(order, CancelReason.EXPIRED, null); // GTD orders expire at their own time, even after the close
+            }
+        }
+        changePhase(state, Phase.CLOSED);
+        publishMarketData(state);
+    }
+
+    // ------------------------------------------------------------------ volatility interruptions
+
+    /** A potential price outside one of the instrument's price ranges. */
+    private record Breach(BigDecimal price, String range, BigDecimal reference, BigDecimal lower, BigDecimal upper) {
+    }
+
+    /**
+     * The first price range {@code price} lies outside: the dynamic range around
+     * {@code dynamicReference} (skipped when null), then the static range around the last auction
+     * price. Null when the price is inside both, or the instrument has no ranges.
+     */
+    private Breach breach(InstrumentState state, BigDecimal price, BigDecimal dynamicReference) {
+        if (price == null) return null;
+        Breach dynamic = outside(price, "DYNAMIC", dynamicReference, state.instrument.dynamicRangePercent());
+        return dynamic != null ? dynamic : outside(price, "STATIC", state.staticReference, state.instrument.staticRangePercent());
+    }
+
+    private static Breach outside(BigDecimal price, String range, BigDecimal reference, BigDecimal percent) {
+        if (reference == null || percent == null) return null;
+        BigDecimal hundred = BigDecimal.valueOf(100);
+        BigDecimal lower = reference.multiply(hundred.subtract(percent)).movePointLeft(2).stripTrailingZeros();
+        BigDecimal upper = reference.multiply(hundred.add(percent)).movePointLeft(2).stripTrailingZeros();
+        if (price.compareTo(lower) >= 0 && price.compareTo(upper) <= 0) return null;
+        // Plain scale (no exponent), e.g. 49 rather than 4.9E+1, for events and JSON.
+        return new Breach(price, range, reference, new BigDecimal(lower.toPlainString()), new BigDecimal(upper.toPlainString()));
+    }
+
+    /**
+     * Runs a scheduled (or re-opening) auction, unless its price would leave a price range: then a
+     * volatility interruption extends the call phase instead (T7 Xetra 9.2.2). Returns whether the
+     * auction took place.
+     */
+    private boolean auction(InstrumentState state, AuctionType type) {
+        if (state.instrument.hasPriceRanges()) {
+            AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
+                state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.tickSize());
+            BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
+            Breach breach = breach(state, price, state.referencePrice);
+            if (breach != null) {
+                interrupt(state, type, breach);
+                return false;
+            }
+        }
+        uncross(state, type);
+        return true;
+    }
+
+    private void interrupt(InstrumentState state, AuctionType type, Breach breach) {
+        LocalTime end = now.plus(state.instrument.interruptionLength());
+        state.interruptionEnds = end.isBefore(now) ? LocalTime.MAX : end; // never wrap past midnight
+        state.interrupted = type;
+        emit(new Event.VolatilityInterruption(seq(), now, state.instrument.symbol(), type, breach.price(), breach.range(),
+            breach.reference(), breach.lower(), breach.upper(), state.interruptionEnds));
+        changePhase(state, Phase.VOLATILITY_INTERRUPTION);
+        publishMarketData(state);
+    }
+
+    /**
+     * End of the interruption's call phase: the price determination takes place if its price lies
+     * in the static range; otherwise the interruption is extended until {@link #resume}.
+     */
+    private void endInterruption(InstrumentState state) {
+        AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
+            state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.tickSize());
+        BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
+        Breach breach = breach(state, price, null);
+        if (breach != null) {
+            state.interruptionEnds = null;
+            emit(new Event.VolatilityInterruption(seq(), now, state.instrument.symbol(), state.interrupted, breach.price(),
+                breach.range(), breach.reference(), breach.lower(), breach.upper(), null));
+            publishMarketData(state);
+            return;
+        }
+        finishInterruption(state);
+    }
+
+    private void finishInterruption(InstrumentState state) {
+        AuctionType type = state.interrupted;
+        state.interrupted = null;
+        state.interruptionEnds = null;
+        uncross(state, type);
+        if (type == AuctionType.CLOSING) {
+            finishClose(state);
+            return;
+        }
+        changePhase(state, Phase.CONTINUOUS);
+        publishMarketData(state);
     }
 
     private void uncross(InstrumentState state, AuctionType type) {
@@ -666,6 +801,7 @@ public final class Venue {
                 order.showPeak();
                 state.book.add(order);
             }
+            state.staticReference = price;
             if (type == AuctionType.OPENING) state.openPrice = price;
             if (type == AuctionType.CLOSING) state.closePrice = price;
         }
@@ -695,19 +831,30 @@ public final class Venue {
 
     // ------------------------------------------------------------------ continuous matching
 
-    private void matchAggressor(InstrumentState state, Order order) {
+    /**
+     * Matches an incoming order against the book. Stops, and returns the breach, when the next
+     * execution price would leave a price range; the dynamic range stays centred on the last price
+     * before this order until it has matched as far as it can (T7 Xetra 9.1).
+     */
+    private Breach matchAggressor(InstrumentState state, Order order) {
         Side contra = order.side.opposite();
+        BigDecimal dynamicReference = state.referencePrice;
+        boolean ranges = state.instrument.hasPriceRanges();
         while (order.leavesQty > 0) {
             TreeMap<Long, Order> level = state.book.bestLevel(contra);
-            if (level == null) return;
+            if (level == null) return null;
             BigDecimal levelPrice = state.book.bestPrice(contra);
-            if (!order.isMarket() && !crosses(order.side, order.price, levelPrice)) return;
+            if (!order.isMarket() && !crosses(order.side, order.price, levelPrice)) return null;
+            if (ranges) {
+                Breach breach = breach(state, levelPrice, dynamicReference);
+                if (breach != null) return breach;
+            }
             Order resting = level.firstEntry().getValue();
             if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
                 switch (order.stpMode) {
                     case CANCEL_TAKER -> {
                         terminate(order, CancelReason.SELF_TRADE, null);
-                        return;
+                        return null;
                     }
                     case CANCEL_MAKER -> {
                         terminate(resting, CancelReason.SELF_TRADE, null);
@@ -716,7 +863,7 @@ public final class Venue {
                     case CANCEL_BOTH -> {
                         terminate(resting, CancelReason.SELF_TRADE, null);
                         terminate(order, CancelReason.SELF_TRADE, null);
-                        return;
+                        return null;
                     }
                     default -> throw new IllegalStateException("unexpected STP mode " + order.stpMode);
                 }
@@ -730,21 +877,24 @@ public final class Venue {
             else trade(state, resting, order, levelPrice, qty, Side.SELL, null);
             if (resting.isWorking() && resting.isIceberg() && resting.peak == 0) refreshPeak(state, resting);
         }
+        return null;
     }
 
-    /** Whether a fill-or-kill order can be filled completely right now. */
     /**
      * Whether a fill-or-kill order can be filled completely right now. Icebergs' hidden quantity at
      * a price is only reached after their refreshed peaks go to the back of the level, so it counts
      * only once the whole level is passed: if an order the FOK may not trade with (STP) sits at that
-     * price, matching stops there first.
+     * price, matching stops there first. With {@code withinRanges}, only prices inside the
+     * instrument's price ranges count.
      */
-    private boolean fillable(InstrumentState state, Order order) {
+    private boolean fillable(InstrumentState state, Order order, boolean withinRanges) {
         long available = 0;
         long hiddenAtLevel = 0;
         BigDecimal level = null;
+        boolean ranges = withinRanges && state.instrument.hasPriceRanges();
         for (Order resting : state.book.limitOrdersInPriority(order.side.opposite())) {
             if (!order.isMarket() && !crosses(order.side, order.price, resting.price)) break;
+            if (ranges && breach(state, resting.price, state.referencePrice) != null) break;
             if (level == null || resting.price.compareTo(level) != 0) {
                 available += hiddenAtLevel; // the previous level was passed completely
                 hiddenAtLevel = 0;
@@ -858,6 +1008,7 @@ public final class Venue {
         AuctionType type = switch (state.phase) {
             case OPENING_CALL -> AuctionType.OPENING;
             case CLOSING_CALL -> AuctionType.CLOSING;
+            case VOLATILITY_INTERRUPTION -> state.interrupted;
             default -> AuctionType.REOPENING;
         };
         BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
@@ -1114,6 +1265,12 @@ public final class Venue {
         Phase phase;
         boolean halted;
         BigDecimal referencePrice;
+        /** Reference for the static price range: the last auction price of the day, else the instrument's reference. */
+        BigDecimal staticReference;
+        /** The auction a volatility interruption extends (VOLATILITY if it interrupted continuous trading). */
+        AuctionType interrupted;
+        /** End of the interruption's call phase; null when there is none or it is extended. */
+        LocalTime interruptionEnds;
         Event.BookTop lastTop;
         Event.AuctionIndication lastIndication;
         Event.AuctionCompleted lastAuction;
@@ -1130,6 +1287,7 @@ public final class Venue {
             this.instrument = instrument;
             this.phase = phase;
             this.referencePrice = instrument.referencePrice();
+            this.staticReference = instrument.referencePrice();
         }
 
         void recordTrade(BigDecimal price, long qty) {

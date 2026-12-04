@@ -49,6 +49,10 @@ public final class Explainer {
                 String note = auctionNote(order, auction, venue);
                 if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             }
+            if (event instanceof Event.VolatilityInterruption vi && vi.symbol().equals(order.symbol())
+                && vi.seq() > acceptedSeq) {
+                lines.add("  " + Json.time(event.time()) + "  " + EventText.interruption(vi));
+            }
             String note = describeFor(order, event, trades);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             done = endsOrder(order, event);
@@ -96,6 +100,8 @@ public final class Explainer {
                 case IOC_REMAINDER -> "immediate-or-cancel remainder";
                 case FOK_UNFILLED -> "fill-or-kill could not be filled completely on arrival";
                 case NO_LIQUIDITY -> "market order ran out of liquidity";
+                case OUTSIDE_PRICE_RANGE -> "its next execution would have been outside the price range"
+                    + " (immediate-or-cancel and fill-or-kill orders do not start a volatility interruption)";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
                 case EXPIRED -> order.timeInForce() == limitforge.core.TimeInForce.GTD

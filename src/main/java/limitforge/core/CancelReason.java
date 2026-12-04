@@ -10,6 +10,12 @@ public enum CancelReason {
     FOK_UNFILLED,
     /** Market order remainder with nothing left to trade against. */
     NO_LIQUIDITY,
+    /**
+     * Immediate-or-cancel remainder (or a whole fill-or-kill order) whose next execution would be
+     * outside the instrument's price ranges. Unlike other orders it does not start a volatility
+     * interruption.
+     */
+    OUTSIDE_PRICE_RANGE,
     /** Removed by self-trade prevention. */
     SELF_TRADE,
     /** Market or auction-only order that was not executed in its auction. */

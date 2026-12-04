@@ -1,0 +1,72 @@
+name: Volatility interruptions
+description: >
+  Xetra-style price ranges. An execution further than dynamicRangePercent from the last traded
+  price, or staticRangePercent from the last auction price, does not happen: trading stops and a
+  call phase starts instead, ending in an auction. IOC and FOK orders are cut back rather than
+  interrupting trading. If the interruption's own price is still outside the static range, the
+  interruption is extended until resumed by hand. An auction whose price is out of range is
+  extended the same way.
+venue: {start: "10:00:00", open: "09:30:00", closingCall: "17:30:00", close: "17:35:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00", dynamicRangePercent: 2, staticRangePercent: 5, interruption: 2m}
+steps:
+  - sell: {id: S1, by: MM, qty: 100, price: "50.50"}
+  - sell: {id: S2, by: MM, qty: 100, price: "51.60"}
+
+  # The IOC takes 50.50; 51.60 would be 2.2% above that last price, so the rest is cancelled.
+  # The FOK cannot fill inside the range at all.
+  - buy: {id: IOC, by: ALGO, qty: 200, price: "52.00", tif: IOC}
+  - buy: {id: FOK, by: ALGO, qty: 100, price: "52.00", tif: FOK}
+  - expect:
+      trades: [{qty: 100, price: "50.50"}]
+      events:
+        - {type: OrderCancelled, clOrdId: IOC, reason: OUTSIDE_PRICE_RANGE}
+        - {type: OrderCancelled, clOrdId: FOK, reason: OUTSIDE_PRICE_RANGE}
+      phase: CONTINUOUS
+
+  # A day order at the same price interrupts trading instead and waits in the book.
+  - buy: {id: B1, by: ALGO, qty: 100, price: "52.00"}
+  - expect:
+      noTrades: true
+      events:
+        - {type: VolatilityInterruption, auction: VOLATILITY, price: "51.60", range: DYNAMIC,
+           referencePrice: "50.50", lowerBound: "49.49", upperBound: "51.51", endsAt: "10:02:00"}
+      phase: VOLATILITY_INTERRUPTION
+      indication: {price: "51.60", paired: 100}
+  - at: "10:02:00"
+  - expect:
+      auction: {auction: VOLATILITY, price: "51.60", volume: 100}
+      orders: {B1: FILLED}
+      phase: CONTINUOUS
+
+  # A fall of 6%: still outside the static range (5% around the interruption's price, 51.60) when
+  # the call ends, so the interruption is extended until resumed.
+  - buy: {id: B2, by: MM, qty: 100, price: "48.50"}
+  - sell: {id: S3, by: ALGO, qty: 100, price: "48.00"}
+  - at: "10:04:00"
+  - expect:
+      events:
+        - {type: VolatilityInterruption, price: "48.50", range: STATIC, referencePrice: "51.60"}
+      phase: VOLATILITY_INTERRUPTION
+      noTrades: true
+  - at: "10:10:00"
+  - expect: {phase: VOLATILITY_INTERRUPTION}       # no end time: it lasts until resumed
+  - resume: XYZ
+  - expect:
+      auction: {auction: VOLATILITY, price: "48.50", volume: 100}
+      phase: CONTINUOUS
+
+  # The closing auction would price 50.00, 3.1% above the last price: the call is extended by an
+  # interruption, and the market closes after it.
+  - at: "17:30:00"
+  - sell: {id: C1, by: MM, qty: 100, price: "50.00"}
+  - buy: {id: C2, by: FUND, qty: 100, tif: MOC}
+  - at: "17:35:00"
+  - expect:
+      events:
+        - {type: VolatilityInterruption, auction: CLOSING, price: "50.00", range: DYNAMIC, endsAt: "17:37:00"}
+      phase: VOLATILITY_INTERRUPTION
+  - at: "17:37:00"
+  - expect:
+      auction: {auction: CLOSING, price: "50.00", volume: 100}
+      phase: CLOSED
