@@ -55,7 +55,7 @@ final class Expectations {
             switch (entry.getKey()) {
                 case "trades" -> checkList("trades", expected, ofType(window, Event.Trade.class), failures, venue);
                 case "day" -> {
-                    if (!expected.canConvertToInt() || expected.asInt() != venue.day()) {
+                    if (!expected.asText().trim().equals(Integer.toString(venue.day()))) {
                         failures.add(new Failure("day", "expected trading day " + expected + ", it is day " + venue.day(),
                             Set.of()));
                     }

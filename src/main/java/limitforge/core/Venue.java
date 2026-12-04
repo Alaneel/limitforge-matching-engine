@@ -140,7 +140,7 @@ public final class Venue {
                 && (!flowDue || !expiring.expireAt.isAfter(flow.next))) {
                 // An order is no longer valid at its expire time, so it expires before anything else at that instant.
                 expiries.pollFirst();
-                now = expiring.expireAt;
+                if (expiring.expireAt.isAfter(now)) now = expiring.expireAt; // never back in time
                 terminate(expiring, CancelReason.EXPIRED, null);
                 publishMarketData(states.get(expiring.symbol));
             } else if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))
@@ -629,7 +629,10 @@ public final class Venue {
         }
         java.util.Set<InstrumentState> changed = new java.util.LinkedHashSet<>();
         for (Order order : new ArrayList<>(ordersById.values())) {
-            if (order.isWorking() && order.tif == TimeInForce.GTD && order.expireDay <= day) {
+            // Due today, or tomorrow at or before the session starts: no longer valid when it does.
+            boolean due = order.expireDay <= day || order.expireDay == day + 1 && order.expireAt != null
+                && !order.expireAt.isAfter(config.startTime());
+            if (order.isWorking() && order.tif == TimeInForce.GTD && due) {
                 terminate(order, CancelReason.EXPIRED, null);
                 changed.add(states.get(order.symbol));
             }

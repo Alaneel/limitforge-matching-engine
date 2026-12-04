@@ -311,8 +311,9 @@ final class FixGateway implements Application {
                 : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
+                // Resending the same expiry is fine, including ExpireDate alone for an order with an ExpireTime.
                 : expires != null && !(java.util.Objects.equals(expires.day(), current.expireDay())
-                    && java.util.Objects.equals(expires.time(), current.expireTime()))
+                    && (expires.time() == null || expires.time().equals(current.expireTime())))
                     ? "ExpireTime(126) and ExpireDate(432) cannot be changed by a replace"
                 : null;
             if (problem != null) {
@@ -541,6 +542,7 @@ final class FixGateway implements Application {
             LocalDateTime time = message.getUtcTimeStamp(126);
             fromTime = new Expiry(dayOf(time.toLocalDate()), time.toLocalTime());
         }
+        if (fromTime != null && fromTime.day() < 1) return "ExpireTime(126) is before the first trading day, " + firstDate;
         if (!message.isSetField(432)) return fromTime;
         LocalDate date;
         try {
@@ -548,6 +550,7 @@ final class FixGateway implements Application {
         } catch (java.time.format.DateTimeParseException e) {
             return "ExpireDate(432) must be a date written YYYYMMDD";
         }
+        if (dayOf(date) < 1) return "ExpireDate(432) is before the first trading day, " + firstDate;
         if (fromTime != null && fromTime.day() != dayOf(date)) return "ExpireDate(432) and ExpireTime(126) name different days";
         return fromTime != null ? fromTime : new Expiry(dayOf(date), null);
     }

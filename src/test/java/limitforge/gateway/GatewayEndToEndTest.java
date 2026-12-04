@@ -993,6 +993,43 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aLiveNextDayAtATimeBeforeTheCloseAndAnExpiryBeforeTheFirstDayReplay() throws Exception {
+        FixClient client = connect("EARLY");
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneOffset.UTC);
+        Message yesterday = newOrder("Y1", '1', 10, "99.00");
+        yesterday.setChar(59, '6');
+        yesterday.setUtcTimeStamp(126, java.time.LocalDateTime.of(today.minusDays(1), java.time.LocalTime.of(12, 0)), true);
+        client.send(yesterday);
+        Message rejected = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', rejected.getChar(150));
+        assertTrue(rejected.getString(58).contains("before the first trading day"), rejected.getString(58));
+
+        // Restating the expiry date alone on a replace is not a change.
+        Message dated = newOrder("D1", '1', 10, "98.00");
+        dated.setChar(59, '6');
+        dated.setUtcTimeStamp(126, java.time.LocalDateTime.of(today.plusDays(1), java.time.LocalTime.of(11, 0)), true);
+        client.send(dated);
+        client.next(MsgType.EXECUTION_REPORT);
+        Message restate = replace("D1", "D2", "10", "98.50");
+        restate.setString(432, today.plusDays(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        client.send(restate);
+        Message replaced = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('5', replaced.getChar(150), replaced.toString());
+
+        JsonNode rolled = post("/steps", """
+            [{"buy": {"id": "G", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "99.00", "tif": "GTC"}},
+             {"at": "12:00:00", "nextDay": true}]""");
+        assertTrue(rolled.get("ok").asBoolean(), rolled.toString());
+        assertEquals(2, Json.JSON.readTree(text("/state")).get("day").asInt());
+
+        Scenario replay = ScenarioParser.parse(text("/journal"), null);
+        ScenarioRunner.Result replayed = ScenarioRunner.run(replay);
+        assertTrue(replayed.passed(), replayed.failures() + " " + replayed.error());
+        List<String> liveEvents = live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList());
+        assertEquals(liveEvents, replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList());
+    }
+
+    @Test
     void aBustedTradeIsWithdrawnFromIncrementalMarketData() throws Exception {
         FixClient snapshots = connect("SNAP");
         snapshots.send(marketDataRequest("F", '1', 0, "2B"));

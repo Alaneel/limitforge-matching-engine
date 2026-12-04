@@ -68,7 +68,8 @@ public final class Explainer {
                 ? "amended (" + r.origClOrdId() + " → " + r.clOrdId() + ") to " + r.quantity()
                     + (r.price() == null ? "" : " @ " + r.price().toPlainString()) + ", stop " + r.stopPrice().toPlainString()
                     + ", while waiting off the book"
-                : describeFor(order, event, trades);
+                // Nothing before the order existed is about it (a ClOrdID may have been used on an earlier day).
+                : event.seq() < acceptedSeq ? null : describeFor(order, event, trades);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             done = done || endsOrder(order, event);
         }
