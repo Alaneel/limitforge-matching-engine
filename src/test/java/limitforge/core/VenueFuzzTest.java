@@ -131,6 +131,7 @@ class VenueFuzzTest {
 
     private static void checkInvariants(Venue venue, long seed, int step, long[] tally) {
         String where = "seed " + seed + " step " + step;
+        venue.verifyBooks();
         for (String symbol : SYMBOLS) {
             if (venue.phase(symbol) == Phase.CONTINUOUS || venue.phase(symbol) == Phase.CLOSED) {
                 List<BookLevel> bids = venue.depth(symbol, Side.BUY);
