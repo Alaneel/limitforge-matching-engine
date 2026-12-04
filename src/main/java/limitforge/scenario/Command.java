@@ -29,6 +29,10 @@ public sealed interface Command {
     record Resume(String symbol) implements Command {
     }
 
+    /** Venue-initiated cancel of a trade, by its trade id. */
+    record Bust(long tradeId) implements Command {
+    }
+
     record FailNext(String participant, int count, String text) implements Command {
     }
 

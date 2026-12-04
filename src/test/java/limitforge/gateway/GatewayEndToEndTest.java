@@ -478,6 +478,51 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aBustedTradeIsCancelledWithAReferenceToTheFill() throws Exception {
+        post("/steps", "{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");
+        FixClient client = connect("BUSTEE");
+        client.send(newOrder("BB1", '1', 10, "100.10"));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message fill = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('F', fill.getChar(150));
+        String trade = fill.getString(527).substring(1);
+        assertEquals("T" + trade + "-B", fill.getString(17), "a fill's ExecID is derived from its trade");
+
+        post("/steps", "{\"bust\": " + trade + "}");
+        Message cancel = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('H', cancel.getChar(150));
+        assertEquals(fill.getString(17), cancel.getString(19), "ExecRefID names the busted fill");
+        assertEquals("BB1", cancel.getString(11));
+        assertEquals(0, cancel.getInt(14), "CumQty no longer counts the busted fill");
+        assertEquals(0, cancel.getInt(151), "the quantity is not reinstated");
+        assertEquals('2', cancel.getChar(39), "a done order stays done");
+        assertEquals(0, cancel.getInt(32));
+        assertFalse(fill.getString(17).equals(cancel.getString(17)), "the trade cancel has its own ExecID");
+        assertTrue(cancel.getString(58).startsWith("TRADE BUSTED: 10 @ 100.10"), cancel.getString(58));
+        assertFalse(get("/state").path("positions").has("BUSTEE"), "the position is gone");
+
+        // FIX 4.2 has no ExecType H: the fill is cancelled with ExecTransType 1 and the same ExecRefID.
+        FixClient old = new FixClient("OLD-BUST", live.fixPort(), "FIX.4.2");
+        clients.add(old);
+        Message oldOrder = newOrder("OB1", '1', 20, "100.10");
+        oldOrder.setChar(21, '1');
+        old.send(oldOrder);
+        assertEquals('0', old.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message oldFill = old.next(MsgType.EXECUTION_REPORT);
+        String oldTrade = oldFill.getString(17).substring(1, oldFill.getString(17).indexOf('-'));
+        post("/steps", "{\"bust\": {\"trade\": " + oldTrade + "}}");
+        Message oldCancel = old.next(MsgType.EXECUTION_REPORT);   // arrives only if valid FIX 4.2
+        assertEquals('1', oldCancel.getChar(20));
+        assertEquals('2', oldCancel.getChar(150), "ExecType is the order's status");
+        assertEquals(oldFill.getString(17), oldCancel.getString(19));
+        assertEquals(0, oldCancel.getInt(14));
+
+        JsonNode again = post("/steps", "{\"bust\": " + trade + "}");
+        assertFalse(again.get("ok").asBoolean());
+        assertTrue(again.toString().contains("already busted"), again.toString());
+    }
+
+    @Test
     void aVolatilityInterruptionReachesOrderEntryAndMarketData() throws Exception {
         post("/steps", "{\"sell\": {\"id\": \"V1\", \"by\": \"MM\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"102.00\"}}");
         FixClient client = connect("JUMPY");

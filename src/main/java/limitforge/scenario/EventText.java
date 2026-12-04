@@ -51,7 +51,15 @@ public final class EventText {
         if (event instanceof Event.Trade e) {
             String how = e.auction() != null ? e.auction() + " auction" : side(e.aggressor()) + " aggressor";
             return "TRADE " + e.symbol() + " " + e.quantity() + " @ " + price(e.price()) + "  " + e.buyer() + " buys from "
-                + e.seller() + " (" + how + ")";
+                + e.seller() + " (" + how + ", trade " + e.tradeId() + ")";
+        }
+        if (event instanceof Event.TradeBusted e) {
+            return "TRADE BUSTED " + e.symbol() + " trade " + e.tradeId() + ": " + e.quantity() + " @ " + price(e.price()) + "  "
+                + e.buyer() + " no longer buys from " + e.seller();
+        }
+        if (event instanceof Event.FillBusted e) {
+            return e.participant() + " " + e.clOrdId() + " fill of " + e.quantity() + " @ " + price(e.price()) + " busted (trade "
+                + e.tradeId() + "; cum " + e.cumQty() + ", leaves " + e.leavesQty() + ", " + e.status() + ")";
         }
         if (event instanceof Event.BookTop e) {
             return e.symbol() + " top " + (e.bidPrice() == null ? "—" : e.bidQty() + " @ " + price(e.bidPrice())) + " / "

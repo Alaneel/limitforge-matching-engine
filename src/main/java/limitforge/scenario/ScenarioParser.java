@@ -28,7 +28,7 @@ import limitforge.core.VenueConfig;
 /** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
 public final class ScenarioParser {
     private static final Set<String> ACTIONS = Set.of(
-        "buy", "sell", "cancel", "amend", "halt", "resume", "failNext", "cancelAll", "expect");
+        "buy", "sell", "cancel", "amend", "halt", "resume", "bust", "failNext", "cancelAll", "expect");
 
     private ScenarioParser() {
     }
@@ -207,8 +207,8 @@ public final class ScenarioParser {
                 if (key.equals("at")) continue;
                 if (!ACTIONS.contains(key)) {
                     throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
-                        Map.of("buy", 1, "sell", 1, "cancel", 1, "amend", 1, "halt", 1, "resume", 1, "failNext", 1,
-                            "cancelAll", 1, "expect", 1)).keySet()));
+                        Map.of("buy", 1, "sell", 1, "cancel", 1, "amend", 1, "halt", 1, "resume", 1, "bust", 1,
+                            "failNext", 1, "cancelAll", 1, "expect", 1)).keySet()));
                 }
                 if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
                 action = key;
@@ -274,6 +274,18 @@ public final class ScenarioParser {
             }
             case "resume" -> {
                 return new Command.Resume(symbolOf(node, path, onlySymbol));
+            }
+            case "bust" -> {
+                // bust: 3, or bust: {trade: 3}; the trade id is shown on each TRADE line ("trade 3").
+                JsonNode trade = node;
+                if (node.isObject()) {
+                    checkKeys(node, path, Set.of("trade"));
+                    trade = required(node, "trade", path);
+                }
+                if (!trade.canConvertToLong() || !trade.isIntegralNumber() || trade.asLong() < 1) {
+                    throw new ScenarioException(path + ": expected a trade id such as 3, got " + trade);
+                }
+                return new Command.Bust(trade.asLong());
             }
             case "failNext" -> {
                 checkKeys(node, path, Set.of("by", "count", "text"));

@@ -1,0 +1,49 @@
+name: Trade busts
+description: >
+  The venue cancels a trade after the fact, as exchanges do for erroneous trades. Positions,
+  volume, VWAP, high, low and last price stop counting it, and each side's order gets a trade
+  cancel (FIX ExecType H, ExecRefID = the busted fill's ExecID). As at Xetra, CME and Nasdaq the
+  busted quantity is not put back on the book: cumQty drops, leavesQty stays, and an order that
+  was done stays done. Every TRADE line shows the trade id to bust.
+venue: {start: "10:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  # A fat finger: FUND meant to buy at 50.10 but sent 55.00 and swept a stale offer at 54.00.
+  - sell: {id: ASK1, by: MM, qty: 100, price: "50.10"}
+  - sell: {id: STALE, by: MM, qty: 50, price: "54.00"}
+  - buy: {id: FAT, by: FUND, qty: 150, price: "55.00"}
+  - expect:
+      trades:
+        - {trade: 1, qty: 100, price: "50.10"}
+        - {trade: 2, qty: 50, price: "54.00"}
+      positions: {FUND: {XYZ: 150}, MM: {XYZ: -150}}
+      stats: {XYZ: {volume: 150, high: "54.00", last: "54.00"}}
+
+  # The venue busts trade 2.
+  - bust: 2
+  - expect:
+      events:
+        - {type: TradeBusted, trade: 2, qty: 50, price: "54.00", buyer: FUND, seller: MM}
+        - {type: FillBusted, id: FAT, qty: 50, cum: 100, leaves: 0, status: FILLED}
+        - {type: FillBusted, id: STALE, qty: 50, cum: 0, leaves: 0, status: FILLED}
+      orders:
+        FAT: {status: FILLED, cum: 100, leaves: 0, busted: 50, avgPx: "50.1"}
+        STALE: {status: FILLED, cum: 0, busted: 50}
+      positions: {FUND: {XYZ: 100}, MM: {XYZ: -100}}
+      stats: {XYZ: {volume: 100, trades: 1, high: "50.10", low: "50.10", last: "50.10", vwap: "50.1"}}
+
+  # A working order whose fill is busted keeps working with the same leaves: the 30 is not
+  # reinstated, so the bid shows 70, and its status goes back to NEW.
+  - buy: {id: BID, by: MM, qty: 100, price: "49.90"}
+  - sell: {id: HIT, by: FUND, qty: 30, price: "49.90"}
+  - bust: {trade: 3}
+  - expect:
+      orders: {BID: {status: NEW, cum: 0, leaves: 70, busted: 30}}
+      book: {bids: [["49.90", 70]], asks: []}
+      positions: {FUND: {XYZ: 100}, MM: {XYZ: -100}}
+
+  # An amend counts busted quantity as used: 80 leaves 50 open (100 - 30 busted would be 70).
+  - amend: {id: BID, by: MM, qty: 80, as: BID2}
+  - expect:
+      orders: {BID2: {quantity: 80, cum: 0, leaves: 50}}

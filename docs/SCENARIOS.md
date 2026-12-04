@@ -90,6 +90,7 @@ steps:
 | `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
 | `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
+| `bust` | trade id, or `{trade: id}` | The venue cancels the trade (an erroneous trade). Trade ids are shown on each `TRADE` line. Positions and statistics drop it; the orders' cum quantity drops, but nothing goes back on the book. See [RULES.md](RULES.md#trade-busts). |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
 | `expect` | see below | Checks; does not change anything. |
@@ -129,7 +130,8 @@ With several instruments, key `book`, `phase`, `auction`, `indication` and `stat
 Objects match when every field you wrote matches; fields you leave out are not checked. Write
 `none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
 `cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (displayed quantity ahead in the
-queue at the same price), `display` (iceberg peak size), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
+queue at the same price), `display` (iceberg peak size), `stop`, `busted` (quantity of busted
+trades), `trade` (trade id), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
 reasons, …) ignore case and accept spaces or hyphens for underscores (`partially filled`); ids
 and participant names must match exactly. Run `limitforge run FILE --json` to see every field of every
 event.

@@ -228,12 +228,38 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 - Cancel and replace requests are throttled first (`THROTTLED`). Cancelling or replacing a finished order is rejected `TOO_LATE`; an unknown order `UNKNOWN_ORDER`.
   Market orders cannot be replaced.
 
+## Trade busts
+
+The venue can cancel a trade after the fact, as exchanges do for erroneous trades (`bust` step,
+or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line and in SecondaryExecID.
+
+- Both participants' positions are restored, and the instrument's volume, trade count, VWAP,
+  high, low and last price are recomputed without the trade.
+- The busted quantity is **not** put back on the book. Each order's CumQty and AvgPx drop, its
+  LeavesQty stays, and an order that was done (filled, cancelled, expired) stays done with its
+  status. A working order goes back to New if nothing else is filled. The order view shows the
+  busted quantity as `bustedQty`. A later amend counts it as used:
+  `leaves = new quantity − cum − busted`.
+- So the FIX invariant `OrderQty = CumQty + LeavesQty` does not hold after a bust. Clients that
+  derive LeavesQty from CumQty, or assume CumQty only grows, get it wrong. Those are the bugs this
+  feature tests for.
+- Busts are allowed in any phase, also after the close, and each trade only once. They do not
+  rewind anything else: auction and opening prices, price range references and stops that the
+  trade triggered all stay.
+- Events: `TradeBusted` (public) and `FillBusted` (one per side, for the order's owner).
+
+FIX 4.4 Vol. 4 App. D J.1 (trade cancels) restores LeavesQty in its examples, which puts the
+quantity back on the book. Real venues do not do that. Xetra mistrades, CME trade busts and
+Nasdaq clearly erroneous trades cancel the trade, and the order is not reinstated. LimitForge
+follows those venues; J.1 is followed for the message itself.
+
 ## FIX 4.4 mapping
 
 | Event | Message | Key fields |
 | --- | --- | --- |
 | accepted | ExecutionReport | ExecType=0 New |
-| fill | ExecutionReport | ExecType=F Trade, LastPx, LastQty, LastLiquidityInd (1 added, 2 removed; omitted for auction fills), SecondaryExecID shared by both sides of the trade |
+| fill | ExecutionReport | ExecType=F Trade, LastPx, LastQty, LastLiquidityInd (1 added, 2 removed; omitted for auction fills), SecondaryExecID `T<trade>` shared by both sides of the trade, ExecID `T<trade>-B` or `T<trade>-S` |
+| trade busted | ExecutionReport | ExecType=H Trade Cancel, ExecRefID = the busted fill's ExecID, LastQty and LastPx 0, CumQty / AvgPx without the trade, LeavesQty unchanged, Text `TRADE BUSTED: <qty> @ <price> (trade <id>)` |
 | replaced | ExecutionReport | ExecType=5, OrigClOrdID |
 | cancelled | ExecutionReport | ExecType=4, Text = reason |
 | expired | ExecutionReport | ExecType=C |
@@ -276,6 +302,7 @@ mass cancel in 4.2):
 | --- | --- |
 | ExecType F (trade) | ExecType 1 partial fill or 2 fill, ExecTransType 0 |
 | ExecType I (order status) | ExecTransType 3 status, ExecType = the order's OrdStatus |
+| ExecType H (trade cancel) | ExecTransType 1 cancel (of the execution in ExecRefID), ExecType = the order's OrdStatus |
 | TimeInForce 7 at the close | OrdType 5 market on close or B limit on close (accepted inbound on either version) |
 | OrdRejReason / CxlRejReason codes 4.2 lacks | 0 / 2 broker option; the reason is still in Text |
 | ExecRestatementReason 8 on a triggered stop | dropped (4.2 defines 0–5); the restatement and its Text stay |
@@ -319,11 +346,13 @@ is no randomness and no wall-clock time. In `serve`, FIX and HTTP requests are a
 time on one event-loop thread, in arrival order, and journaled with the virtual time at which they
 were applied, so the journal replays to the same events.
 [VenueFuzzTest](../src/test/java/limitforge/core/VenueFuzzTest.java) runs 60,000 random
-operations (orders, cancels, amends, halts, clock moves) across 40 seeds. After each one it checks
+operations (orders, cancels, amends, halts, trade busts, clock moves) across 40 seeds. After each one it checks
 that the continuous book is never crossed, no market order rests outside a call phase, positions
 net to the starting holdings, a position-checked participant never goes short, event sequence
-numbers have no gaps, and every trade produces exactly two fills; every 25 operations it checks
-that no order is overfilled and that filled plus open quantity equals order quantity. It also
+numbers have no gaps, every trade not busted has exactly two fills and counts in the volume;
+every 25 operations it checks that no order is overfilled and that filled plus open plus busted
+quantity equals order quantity. A position-checked participant can only go short through a bust of
+its own purchase. It also
 checks that equal seeds produce identical event logs.
 
 ## Sources
@@ -335,3 +364,4 @@ checks that equal seeds produce identical event logs.
 - Binance order amend keep priority: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>
 - FIX 4.4 order state change matrices (OnixS mirror): <https://www.onixs.biz/fix-dictionary/4.4/app_d.html>
+- CME iLink trade cancellation (ExecType H, ExecRefID): <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457096410/iLink+-+Trade+Cancellation>

@@ -49,6 +49,8 @@ public final class Venue {
     private long nextOrderId = 1;
     private long nextTradeId = 1;
     private long nextPriority = 1;
+    /** Every trade of the session by trade id, so it can be busted later. */
+    private final TreeMap<Long, TradeRecord> trades = new TreeMap<>();
 
     public Venue(VenueConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -500,7 +502,7 @@ public final class Venue {
                 "Quantity exceeds the limit of " + owner.maxOrderQty());
             return;
         }
-        long newLeaves = Math.max(0, newQuantity - order.cumQty);
+        long newLeaves = Math.max(0, newQuantity - order.usedQty());
         long extra = newLeaves - order.leavesQty;
         if (order.side == Side.SELL && owner.positionCheck() && extra > 0 && extra > available(participant, order.symbol)) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INSUFFICIENT_POSITION,
@@ -515,8 +517,8 @@ public final class Venue {
             adoptClOrdId(order, newClOrdId);
             order.price = newPrice;
             order.stopPrice = newStop;
-            if (newQuantity <= order.cumQty) { // cannot happen before triggering, but keep the matrix rule
-                order.quantity = order.cumQty;
+            if (newQuantity <= order.usedQty()) { // cannot happen before triggering, but keep the matrix rule
+                order.quantity = order.usedQty();
                 order.leavesQty = 0;
                 order.status = OrderStatus.FILLED;
                 state.stops.remove(order.orderId);
@@ -537,8 +539,8 @@ public final class Venue {
         String previous = order.clOrdId;
         adoptClOrdId(order, newClOrdId);
         order.price = newPrice;
-        if (newQuantity <= order.cumQty) {
-            order.quantity = order.cumQty;
+        if (newQuantity <= order.usedQty()) {
+            order.quantity = order.usedQty();
             order.leavesQty = 0;
             order.status = OrderStatus.FILLED;
             emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
@@ -603,6 +605,44 @@ public final class Venue {
             changePhase(state, schedulePhase);
         }
         publishMarketData(state);
+    }
+
+    /**
+     * Cancels a trade after the fact, as venues do for erroneous trades (a trade bust). Both
+     * participants' positions and the instrument's volume, VWAP, high, low and last price no longer
+     * count it. The busted quantity is not put back on the book, as at Xetra (mistrades), CME and
+     * Nasdaq (clearly erroneous trades): each order's cumQty drops, its leavesQty stays, and an
+     * order that is done stays done. Allowed in any phase, including after the close. Auction
+     * prices, price range references and stops already triggered are not rewound.
+     */
+    public void bust(long tradeId) {
+        TradeRecord trade = trades.get(tradeId);
+        if (trade == null) throw new IllegalArgumentException("Unknown trade " + tradeId);
+        if (trade.busted) throw new IllegalStateException("Trade " + tradeId + " is already busted");
+        trade.busted = true;
+        InstrumentState state = states.get(trade.symbol);
+        positions.computeIfAbsent(trade.buy.participant, id -> new TreeMap<>()).merge(trade.symbol, -trade.quantity, Long::sum);
+        positions.computeIfAbsent(trade.sell.participant, id -> new TreeMap<>()).merge(trade.symbol, trade.quantity, Long::sum);
+        state.volume -= trade.quantity;
+        state.trades--;
+        state.notional = state.notional.subtract(trade.price.multiply(BigDecimal.valueOf(trade.quantity)));
+        state.high = null;
+        state.low = null;
+        state.last = null;
+        for (TradeRecord other : trades.values()) {
+            if (other.busted || !other.symbol.equals(trade.symbol)) continue;
+            state.high = state.high == null || other.price.compareTo(state.high) > 0 ? other.price : state.high;
+            state.low = state.low == null || other.price.compareTo(state.low) < 0 ? other.price : state.low;
+            state.last = other.price;
+        }
+        emit(new Event.TradeBusted(seq(), now, tradeId, trade.symbol, trade.price, trade.quantity, trade.buy.orderId,
+            trade.sell.orderId, trade.buy.participant, trade.sell.participant));
+        int scale = state.instrument.priceScale();
+        for (Order order : List.of(trade.buy, trade.sell)) {
+            order.bust(trade.quantity, trade.price);
+            emit(new Event.FillBusted(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol, order.side,
+                tradeId, trade.price, trade.quantity, order.cumQty, order.leavesQty, order.avgPrice(scale), order.status));
+        }
     }
 
     /** Cancels every working order of a participant (kill switch, cancel-on-disconnect). */
@@ -1075,6 +1115,7 @@ public final class Venue {
         positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
         if (participants.get(sell.participant).positionCheck()) reserve(sell, -qty);
         state.recordTrade(price, qty);
+        trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell));
         emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
             sell.participant, aggressor, auction));
         int scale = state.instrument.priceScale();
@@ -1247,8 +1288,8 @@ public final class Venue {
         long quantity = lots * state.instrument.lotSize();
         String id = flow.nextId();
         if (working) {
-            // Order quantity includes what already traded, so the quote shows the intended size.
-            replace(maker, current.clOrdId, id, current.cumQty + quantity, price);
+            // Order quantity includes what already traded (or was busted), so the quote shows the intended size.
+            replace(maker, current.clOrdId, id, current.usedQty() + quantity, price);
             if (find(maker, id) == null) {
                 // Replace rejected (e.g. cumQty + size over the maker's maxOrderQty): never leave a stale
                 // quote behind; cancel it and quote afresh.
@@ -1395,6 +1436,25 @@ public final class Venue {
     private void emit(Event event) {
         events.add(event);
         for (Consumer<Event> listener : listeners) listener.accept(event);
+    }
+
+    private static final class TradeRecord {
+        final long tradeId;
+        final String symbol;
+        final BigDecimal price;
+        final long quantity;
+        final Order buy;
+        final Order sell;
+        boolean busted;
+
+        TradeRecord(long tradeId, String symbol, BigDecimal price, long quantity, Order buy, Order sell) {
+            this.tradeId = tradeId;
+            this.symbol = symbol;
+            this.price = price;
+            this.quantity = quantity;
+            this.buy = buy;
+            this.sell = sell;
+        }
     }
 
     private static final class InjectedRejects {
