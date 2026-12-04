@@ -841,10 +841,18 @@ public final class Venue {
         if (working) {
             // Order quantity includes what already traded, so the quote shows the intended size.
             replace(maker, current.clOrdId, id, current.cumQty + quantity, price);
+            if (find(maker, id) == null) {
+                // Replace rejected (e.g. cumQty + size over the maker's maxOrderQty): never leave a stale
+                // quote behind; cancel it and quote afresh.
+                cancel(maker, current.clOrdId, flow.nextId());
+                id = flow.nextId();
+                submit(new NewOrder(maker, id, flow.spec.symbol(), side, OrderType.LIMIT, TimeInForce.DAY, quantity, price, null));
+            }
         } else {
             submit(new NewOrder(maker, id, flow.spec.symbol(), side, OrderType.LIMIT, TimeInForce.DAY, quantity, price, null));
         }
-        flow.quotes[slot] = id;
+        // Track the id only if the venue took it, so a rejected order is not mistaken for a quote.
+        flow.quotes[slot] = find(maker, id) != null ? id : null;
     }
 
     private static long lots(Flow spec, java.util.Random random) {

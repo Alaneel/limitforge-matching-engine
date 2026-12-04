@@ -129,6 +129,10 @@ final class FixGateway implements Application {
         else drops.put(participant, count);
     }
 
+    boolean connected(String participant) {
+        return sessions.containsKey(participant);
+    }
+
     /** Fault injection: drops the participant's FIX connection without a Logout, as a network failure would. */
     boolean disconnect(String participant) {
         SessionID sessionId = sessions.get(participant);
@@ -271,9 +275,13 @@ final class FixGateway implements Application {
         char side = message.isSetField(54) ? message.getChar(54) : '1';
         live.query(venue -> {
             OrderView order = null;
-            if (orderIdText != null && orderIdText.chars().allMatch(Character::isDigit) && !orderIdText.isEmpty()) {
-                OrderView byId = venue.order(Long.parseLong(orderIdText));
-                if (byId != null && byId.participant().equals(participant)) order = byId;
+            if (orderIdText != null) {
+                try {
+                    OrderView byId = venue.order(Long.parseLong(orderIdText));
+                    if (byId != null && byId.participant().equals(participant)) order = byId;
+                } catch (NumberFormatException e) {
+                    // not an OrderID this venue issued; fall back to the ClOrdID
+                }
             }
             if (order == null) order = venue.order(participant, clOrdId);
             Message er;
@@ -302,18 +310,19 @@ final class FixGateway implements Application {
         Side side = !message.isSetField(54) ? null : message.getChar(54) == '1' ? Side.BUY
             : message.getChar(54) == '2' ? Side.SELL : null;
         String problem = null;
-        char rejectReason = '0';
+        String rejectReason = "0"; // 0 = mass cancel not supported
         if (type != '1' && type != '7') {
             problem = "MassCancelRequestType(530) must be 1 (by instrument) or 7 (all orders)";
         } else if (type == '1' && symbol == null) {
             problem = "MassCancelRequestType(530)=1 needs Symbol(55)";
-            rejectReason = '1';
+            rejectReason = "1"; // invalid or unknown security
         } else if (type == '1' && !live.query(venue -> venue.symbols().contains(symbol))) {
             problem = "Unknown symbol " + symbol;
-            rejectReason = '1';
+            rejectReason = "1"; // invalid or unknown security
         } else if (message.isSetField(54) && side == null) {
+            // 0 rather than 99 (other): QuickFIX/J's FIX 4.4 dictionary types 532 as CHAR, so validating
+            // clients reject 99.
             problem = "Side(54) must be 1 or 2";
-            rejectReason = '9';
         }
         if (problem != null) {
             sendMassCancelReport(participant, sessionId, clOrdId, type, '0', rejectReason, 0, symbol, side, problem);
@@ -325,18 +334,18 @@ final class FixGateway implements Application {
             for (Event event : events) {
                 if (event instanceof Event.OrderCancelled c && c.reason() == CancelReason.MASS_CANCEL) affected++;
             }
-            sendMassCancelReport(participant, sessionId, clOrdId, type, type, '\0', affected, scope, side, null);
+            sendMassCancelReport(participant, sessionId, clOrdId, type, type, null, affected, scope, side, null);
         });
     }
 
     private void sendMassCancelReport(String participant, SessionID sessionId, String clOrdId, char type, char response,
-                                      char rejectReason, int affected, String symbol, Side side, String text) {
+                                      String rejectReason, int affected, String symbol, Side side, String text) {
         Message report = new quickfix.fix44.OrderMassCancelReport();
         report.setString(11, clOrdId);
         report.setString(37, "MC" + execIds.incrementAndGet());
         report.setChar(530, type);
         report.setChar(531, response);
-        if (response == '0') report.setChar(532, rejectReason);
+        if (rejectReason != null) report.setString(532, rejectReason);
         report.setInt(533, affected);
         if (symbol != null) report.setString(55, symbol);
         if (side != null) report.setChar(54, side == Side.SELL ? '2' : '1');

@@ -46,7 +46,9 @@ the same instant comes first. Each tick:
 2. The maker re-quotes `levels` bids from `mid − ⌊spread/2⌋` ticks downward and `levels` asks
    from `spread` ticks above the best bid upward, by cancel/replace (so quotes that only shrink
    keep priority, as for any participant). The side the mid moves towards is re-quoted last, so
-   the maker never crosses itself. Quotes the price collar would reject are cancelled instead.
+   the maker never crosses itself. Quotes the price collar would reject are cancelled instead; a
+   replace the venue rejects (for example over the maker's `maxOrderQty`) becomes a cancel and a
+   new order, so no stale quote is left behind.
 3. In continuous trading only, with probability `takers`, the taker sends an IOC limit order on a
    random side priced to reach the far level of the maker's quotes.
 
@@ -138,7 +140,10 @@ OrderStatusRequest finds the order by OrderID (37) if given, otherwise by any Cl
 has had, so a client that lost track during a cancel/replace can recover; other participants'
 orders are reported as unknown. Status requests change nothing and are not journaled.
 OrderMassCancelRequest supports MassCancelRequestType 1 (one instrument) and 7 (all the sender's
-orders), optionally limited to one Side (54); other types are refused with MassCancelResponse 0.
+orders), optionally limited to one Side (54, buy or sell); anything else is refused with
+MassCancelResponse 0 and MassCancelRejectReason 0, or 1 for an unknown instrument. (Not 99
+"other": QuickFIX/J's FIX 4.4 dictionary types the field as a single character, so validating
+clients would reject it.)
 Mass cancels are journaled as `cancelAll` steps with reason `MASS_CANCEL`.
 
 ### Market data

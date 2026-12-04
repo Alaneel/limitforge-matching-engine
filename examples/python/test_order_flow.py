@@ -57,6 +57,24 @@ class OrderFlowTest(unittest.TestCase):
         self.fix.cancel("NOPE", "X1", "DEMO")
         self.assertEqual(self.fix.receive()[35], "9")
 
+    def test_a_lost_ack_is_recovered_with_a_status_request(self):
+        self.venue.faults("PY-ALGO", dropNext=1)
+        self.fix.buy("B1", "DEMO", 10, "99.00")
+        with self.assertRaises(TimeoutError):
+            self.fix.receive(timeout=0.5)  # the ack never comes
+
+        self.fix.status("B1", "DEMO", request_id="where-is-B1")
+        status = self.fix.receive()
+        self.assertEqual((status[150], status[39], status[790]), ("I", "0", "where-is-B1"))
+
+        self.fix.buy("B2", "DEMO", 10, "98.00")
+        self.assertEqual(self.fix.receive()[11], "B2")
+        self.fix.mass_cancel("MC1", "DEMO")
+        cancelled = {self.fix.receive()[11], self.fix.receive()[11]}
+        self.assertEqual(cancelled, {"B1", "B2"})
+        report = self.fix.receive()
+        self.assertEqual((report[35], report[531], report[533]), ("r", "1", "2"))
+
     def test_a_failed_expectation_explains_the_order(self):
         self.fix.buy("B1", "DEMO", 10, "99.00")
         self.fix.receive()
