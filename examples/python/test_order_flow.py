@@ -130,6 +130,37 @@ class OrderFlowTest(unittest.TestCase):
         self.fix.status("B1", "DEMO")
         self.assertEqual(self.fix.receive()[39], "4")
 
+    def test_reference_data_comes_from_the_venue(self):
+        """Load lot and tick sizes at startup instead of hard-coding them."""
+        instruments = self.fix.instruments("REF1")
+        self.assertEqual(instruments["DEMO"]["lot"], 1)
+        self.assertEqual(instruments["DEMO"]["tick"], "0.01")
+
+    def test_pending_states_come_before_the_answer(self):
+        """A venue that acknowledges receipt first: Pending New, then New; Pending Cancel, then Cancelled."""
+        self.venue.faults("PY-ALGO", pendingStates=True)
+        try:
+            self.fix.buy("B1", "DEMO", 10, "99.00")
+            self.assertEqual([self.fix.receive()[150] for _ in range(2)], ["A", "0"])
+            self.fix.cancel("B1", "C1", "DEMO")
+            pending, cancelled = self.fix.receive(), self.fix.receive()
+            self.assertEqual((pending[150], pending[39], pending[11], pending[41]), ("6", "6", "C1", "B1"))
+            self.assertEqual(cancelled[150], "4")
+        finally:
+            self.venue.faults("PY-ALGO", pendingStates=False)
+
+    def test_a_corrected_trade_reprices_the_fill(self):
+        """A trade correction changes the fill's price, not the quantity: re-price, don't add a fill."""
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "100.10"}})
+        self.fix.buy("B1", "DEMO", 10, "100.10")
+        self.fix.receive()
+        fill = self.fix.receive()
+        trade = int(fill[527][1:])
+        self.venue.steps({"correct": {"trade": trade, "price": "100.05"}})
+        corrected = self.fix.receive()
+        self.assertEqual((corrected[150], corrected[19], corrected[31], corrected[14]), ("G", fill[17], "100.05", "10"))
+        self.assertEqual(float(corrected[6]), 100.05)
+
     def test_a_failed_expectation_explains_the_order(self):
         self.fix.buy("B1", "DEMO", 10, "99.00")
         self.fix.receive()

@@ -124,7 +124,8 @@ make each one happen.
   MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
   during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,
-  interruptions and phase changes.
+  interruptions and phase changes. SecurityListRequest (x) lists the instruments with their lot
+  and tick sizes.
 - **Dates**: `--date 2027-01-08` fixes the date of trading day 1 (default: today, or the next trading date on a weekend; UTC), so FIX
   dates are the same on every run; later days skip weekends and the venue's `holidays`, and the venue's `earlyCloses` close some days early.
 - **Drop copy**: `--drop-copy RISK` lets session `RISK` receive a copy of every participant's
