@@ -91,12 +91,22 @@ final class FixGateway implements Application {
             settings.setString("SocketAcceptPort", Integer.toString(gateway.port));
             SessionID template = new SessionID("FIX.4.4", options.senderCompId, "*");
             settings.setString(template, "AcceptorTemplate", "Y");
+            SessionID template42 = new SessionID(Fix42.BEGIN_STRING, options.senderCompId, "*");
+            settings.setString(template42, "AcceptorTemplate", "Y");
+            settings.setString(template42, "DataDictionary", "FIX42.xml");
             MemoryStoreFactory store = new MemoryStoreFactory();
             SLF4JLogFactory logs = new SLF4JLogFactory(settings);
             DefaultMessageFactory messages = new DefaultMessageFactory();
             gateway.acceptor = new SocketAcceptor(gateway, store, settings, logs, messages);
             gateway.acceptor.setSessionProvider(new InetSocketAddress(options.bind, gateway.port),
-                new DynamicAcceptorSessionProvider(settings, template, gateway, store, logs, messages));
+                new DynamicAcceptorSessionProvider(settings, List.of(
+                    new DynamicAcceptorSessionProvider.TemplateMapping(
+                        new SessionID(Fix42.BEGIN_STRING, DynamicAcceptorSessionProvider.WILDCARD, DynamicAcceptorSessionProvider.WILDCARD),
+                        template42),
+                    new DynamicAcceptorSessionProvider.TemplateMapping(
+                        new SessionID("FIX.4.4", DynamicAcceptorSessionProvider.WILDCARD, DynamicAcceptorSessionProvider.WILDCARD),
+                        template)),
+                    gateway, store, logs, messages));
             gateway.acceptor.start();
         } catch (ConfigError e) {
             throw new IllegalStateException("cannot start FIX acceptor: " + e.getMessage(), e);
@@ -372,12 +382,16 @@ final class FixGateway implements Application {
         char sideCode = message.getChar(54);
         char ordType = message.getChar(40);
         Side side = sideCode == '1' ? Side.BUY : sideCode == '2' ? Side.SELL : null;
-        OrderType type = ordType == '1' ? OrderType.MARKET : ordType == '2' ? OrderType.LIMIT : null;
-        TimeInForce tif = message.isSetField(59) ? tif(message.getChar(59)) : TimeInForce.DAY;
+        // OrdType 5 (market on close) and B (limit on close) are the FIX 4.2 way to send at-the-close orders.
+        boolean onClose = ordType == '5' || ordType == 'B';
+        OrderType type = ordType == '1' || ordType == '5' ? OrderType.MARKET
+            : ordType == '2' || ordType == 'B' ? OrderType.LIMIT : null;
+        TimeInForce tif = onClose ? TimeInForce.AT_THE_CLOSE
+            : message.isSetField(59) ? tif(message.getChar(59)) : TimeInForce.DAY;
         Long quantity = wholeQuantity(message.getString(38));
         if (side == null || type == null || tif == null || quantity == null) {
             String problem = side == null ? "Side(54) must be 1 or 2"
-                : type == null ? "OrdType(40) must be 1 (market) or 2 (limit)"
+                : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 5 (market on close) or B (limit on close)"
                 : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4 or 7"
                 : "OrderQty(38) must be a whole number";
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
@@ -469,6 +483,7 @@ final class FixGateway implements Application {
 
     private void send(Message message, SessionID sessionId) {
         try {
+            if (Fix42.BEGIN_STRING.equals(sessionId.getBeginString())) message = Fix42.adapt(message);
             Session.sendToTarget(message, sessionId);
         } catch (SessionNotFound e) {
             log.warn("FIX session {} gone; dropped {}", sessionId, message);

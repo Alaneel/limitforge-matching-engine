@@ -411,6 +411,68 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aFix42ClientGetsFix42Messages() throws Exception {
+        FixClient old = new FixClient("OLD-OMS", live.fixPort(), "FIX.4.2");
+        clients.add(old);
+        Message order = newOrder("A1", '1', 100, "100.00");
+        order.setChar(21, '1');                                         // HandlInst: required in 4.2
+        old.send(order);
+        Message ack = old.next(MsgType.EXECUTION_REPORT);              // arrives only if valid FIX 4.2
+        assertEquals("FIX.4.2", ack.getHeader().getString(8));
+        assertEquals('0', ack.getChar(20), "ExecTransType new");
+        assertEquals('0', ack.getChar(150));
+
+        post("/steps", "{\"sell\": {\"id\": \"S1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 40, \"price\": \"100.00\"}}");
+        Message partial = old.next(MsgType.EXECUTION_REPORT);
+        assertEquals('1', partial.getChar(150), "4.2 partial fill, not 4.4 F");
+        assertEquals("40", partial.getString(32));
+        assertFalse(partial.isSetField(527) || partial.isSetField(851));
+        post("/steps", "{\"sell\": {\"id\": \"S2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 60, \"price\": \"100.00\"}}");
+        assertEquals('2', old.next(MsgType.EXECUTION_REPORT).getChar(150), "4.2 fill");
+
+        Message onClose = newOrder("C1", '1', 10, "99.00");
+        onClose.setChar(21, '1');
+        onClose.setChar(40, 'B');                                       // limit on close
+        onClose.removeField(59);
+        old.send(onClose);
+        Message held = old.next(MsgType.EXECUTION_REPORT);
+        assertEquals('B', held.getChar(40));
+        assertFalse(held.isSetField(59), "4.2 has no TimeInForce 7");
+        assertTrue(post("/steps", "[{\"expect\": {\"orders\": {\"OLD-OMS/C1\": {\"tif\": \"AT_THE_CLOSE\"}}}}]").get("ok").asBoolean());
+
+        Message status = new Message();
+        status.getHeader().setString(35, "H");
+        status.setString(11, "C1");
+        status.setString(55, "DEMO");
+        status.setChar(54, '1');
+        old.send(status);
+        Message answer = old.next(MsgType.EXECUTION_REPORT);
+        assertEquals('3', answer.getChar(20), "ExecTransType status");
+        assertEquals('0', answer.getChar(150), "ExecType = the order's status");
+
+        Message collar = newOrder("X1", '1', 10, "150.00");             // outside the collar: code with no 4.2 value
+        collar.setChar(21, '1');
+        old.send(collar);
+        Message rejected = old.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', rejected.getChar(150));
+        assertEquals(0, rejected.getInt(103), "broker option");
+
+        post("/steps", "{\"buy\": {\"id\": \"B9\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 5, \"price\": \"99.50\"}}");
+        old.send(marketDataRequest("MD", '1', 1, "01"));
+        Message snapshot = old.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        assertEquals("99.50", snapshot.getGroup(1, 268).getString(270));
+        assertFalse(snapshot.getGroup(1, 268).isSetField(625), "TradingSessionSubID is 4.3+");
+        Message incremental = marketDataRequest("MDI", '1', 1, "0");
+        incremental.setInt(265, 1);
+        old.send(incremental);
+        old.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        post("/steps", "{\"buy\": {\"id\": \"B10\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 5, \"price\": \"99.60\"}}");
+        old.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);             // subscriptions update in the order they were made
+        Message x = old.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+        assertEquals(2, x.getInt(268), "new 99.60, delete 99.50 (depth 1)");
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");
@@ -706,8 +768,13 @@ public class GatewayEndToEndTest {
         private volatile SessionID session;
 
         public FixClient(String participant, int port) throws Exception {
+            this(participant, port, "FIX.4.4");
+        }
+
+        /** A client of the given FIX version, validating everything it receives against that version's dictionary. */
+        public FixClient(String participant, int port, String beginString) throws Exception {
             SessionSettings settings = new SessionSettings();
-            SessionID id = new SessionID("FIX.4.4", participant, "LIMITFORGE");
+            SessionID id = new SessionID(beginString, participant, "LIMITFORGE");
             settings.setString(id, "ConnectionType", "initiator");
             settings.setString(id, "SocketConnectHost", "127.0.0.1");
             settings.setLong(id, "SocketConnectPort", port);
@@ -717,7 +784,7 @@ public class GatewayEndToEndTest {
             settings.setString(id, "ReconnectInterval", "1");
             settings.setString(id, "ResetOnLogon", "Y");
             settings.setString(id, "UseDataDictionary", "Y");
-            settings.setString(id, "DataDictionary", "FIX44.xml");
+            settings.setString(id, "DataDictionary", beginString.replace("FIX.", "FIX").replace(".", "") + ".xml");
             initiator = new SocketInitiator(this, new MemoryStoreFactory(), settings, new SLF4JLogFactory(settings),
                 new DefaultMessageFactory());
             initiator.start();

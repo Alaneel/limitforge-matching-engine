@@ -146,6 +146,23 @@ MassCancelResponse 0 and MassCancelRejectReason 0, or 1 for an unknown instrumen
 clients would reject it.)
 Mass cancels are journaled as `cancelAll` steps with reason `MASS_CANCEL`.
 
+### FIX 4.2
+
+A session that logs on with BeginString `FIX.4.2` is validated against the FIX 4.2 dictionary and
+gets the same messages translated to 4.2 (order status, market data and order entry; there is no
+mass cancel in 4.2):
+
+| FIX 4.4 | FIX 4.2 |
+| --- | --- |
+| ExecType F (trade) | ExecType 1 partial fill or 2 fill, ExecTransType 0 |
+| ExecType I (order status) | ExecTransType 3 status, ExecType = the order's OrdStatus |
+| TimeInForce 7 at the close | OrdType 5 market on close or B limit on close (accepted inbound on either version) |
+| OrdRejReason / CxlRejReason codes 4.2 lacks | 0 / 2 broker option; the reason is still in Text |
+| SecondaryExecID, LastLiquidityInd, OrdStatusReqID, TradingSessionSubID | omitted (not in 4.2) |
+
+Fields are dropped by checking QuickFIX/J's FIX42 dictionary, and a test client validating
+against it receives every message type the venue sends.
+
 ### Market data
 
 MarketDataRequest (V) with SubscriptionRequestType 0 (snapshot) or 1 (snapshot + updates), any
