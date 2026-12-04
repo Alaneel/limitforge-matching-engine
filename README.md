@@ -28,7 +28,7 @@ $ limitforge test examples/
   PASS  examples/amend-and-priority.yaml  Cancel/replace and time priority  (5 expectations, 9.8 ms)
   PASS  examples/closing-auction-imbalance.yaml  Closing auction with market-on-close imbalance  (4 expectations, 7.2 ms)
   ...
-20 passed, 0 failed
+21 passed, 0 failed
 ```
 
 When an expectation fails, the report names the step, the field, and the order's whole story:
@@ -61,6 +61,7 @@ LimitForge is built for the test, not the exchange:
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
+| US Limit Up-Limit Down: price bands from the five-minute mean, limit states, trading pauses with collared reopening auctions | ✅ | not surveyed | not surveyed |
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | Venue-initiated trade busts (ExecType H with ExecRefID; positions and stats corrected) | ✅ | ✗ | varies |
@@ -240,6 +241,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [midpoint-peg](examples/midpoint-peg.yaml) | hidden midpoint pegs: pegged between ticks, crossing at the midpoint, following the quotes, off the book with no midpoint, cancelled at a halt |
 | [short-sale-price-test](examples/short-sale-price-test.yaml) | short sale marking (Side 5/6) and the Regulation SHO price test: re-pricing above the bid, following it down, IOC and market short sales |
 | [trade-correction](examples/trade-correction.yaml) | a trade corrected to another price: average prices and stats re-priced, quantities kept; an IOC with a minimum quantity |
+| [luld](examples/luld.yaml) | US Limit Up-Limit Down price bands: orders re-priced to the band, a market order stopped at it, a limit state left in time, a trading pause with an extended reopening auction |
 | [tick-table](examples/tick-table.yaml) | tick sizes by price band (0.0001 below 1.00, 0.01 from 1.00): refused off-band prices, the short sale floor and a midpoint across the band edge |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
@@ -259,6 +261,9 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
 - Indicative price, paired quantity and imbalance published during every call phase.
 - Optional volatility interruptions (T7 Xetra §9): an execution outside the dynamic or static price
   range starts a call phase and an auction instead; auctions priced out of range are extended.
+- Optional US Limit Up-Limit Down bands (LULD Plan, Nasdaq Rule 4120): orders priced through a
+  band rest at it, market orders stop there, 15 seconds in a limit state pause trading for five
+  minutes, and the reopening auction must be inside the collars or the pause is extended.
 - Self-trade prevention decided by the incoming order's mode (as on Binance and Coinbase).
 - Trade busts: the venue can cancel a trade later; orders are not reinstated (as at Xetra, CME
   and Nasdaq), so CumQty drops while LeavesQty stays.

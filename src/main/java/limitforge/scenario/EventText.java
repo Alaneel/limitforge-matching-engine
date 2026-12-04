@@ -90,6 +90,15 @@ public final class EventText {
             return e.symbol() + " short sale price test through day " + e.throughDay() + (e.price() == null ? " (operator)"
                 : ": trade at " + price(e.price()) + " is 10% or more below the previous close " + price(e.previousClose()));
         }
+        if (event instanceof Event.PriceBand e) {
+            return e.symbol() + " price band " + price(e.lower()) + " – " + price(e.upper()) + " around " + price(e.reference());
+        }
+        if (event instanceof Event.LimitStateChanged e) {
+            if (e.state() == limitforge.core.LimitState.NORMAL) return e.symbol() + " left the limit state";
+            return e.symbol() + (e.state() == limitforge.core.LimitState.LIMIT_DOWN ? " limit down: best offer at the lower band "
+                : " limit up: best bid at the upper band ") + price(e.band()) + "; trading pauses at " + Json.time(e.pauseAt())
+                + " unless it leaves";
+        }
         if (event instanceof Event.OrderRepriced e) {
             String what = e.participant() + " " + e.clOrdId() + " re-priced " + (e.oldPrice() == null ? "off the book" : price(e.oldPrice()));
             if (e.price() == null) return what + " → off the book (no midpoint)";
@@ -104,6 +113,14 @@ public final class EventText {
 
     /** "XYZ volatility interruption: next price 51.50 outside the DYNAMIC range 49 – 51 around 50.00; call until 10:02:00". */
     static String interruption(Event.VolatilityInterruption e) {
+        if ("LULD".equals(e.range())) {
+            String collars = "; reopening collars " + e.lowerBound().toPlainString() + " – " + e.upperBound().toPlainString()
+                + "; call until " + Json.time(e.endsAt());
+            if (e.price().compareTo(e.referencePrice()) == 0) {
+                return e.symbol() + " Limit Up-Limit Down trading pause: 15 seconds in a limit state at " + price(e.price()) + collars;
+            }
+            return e.symbol() + " trading pause extended: reopening price " + price(e.price()) + " is outside the collars" + collars;
+        }
         String what = e.auction() == limitforge.core.AuctionType.VOLATILITY ? "volatility interruption"
             : "volatility interruption of the " + e.auction().name().toLowerCase() + " auction";
         String until = e.endsAt() == null ? "extended until resumed (the price is still outside the range)"

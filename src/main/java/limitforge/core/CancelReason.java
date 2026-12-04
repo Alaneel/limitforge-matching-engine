@@ -40,6 +40,11 @@ public enum CancelReason {
      * when the test started.
      */
     SHORT_SALE_PRICE_TEST,
+    /**
+     * Market order, immediate-or-cancel or fill-or-kill remainder whose next execution would be
+     * outside a Limit Up-Limit Down price band.
+     */
+    PRICE_BAND,
     /** Day order (or other non-GTC order) still open when the market closed. */
     EXPIRED,
     /** Cancelled by the venue operator. */

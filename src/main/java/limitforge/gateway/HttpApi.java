@@ -214,6 +214,14 @@ final class HttpApi {
             item.put("phase", venue.phase(symbol).name());
             item.set("referencePrice", Json.toNode(venue.referencePrice(symbol)));
             item.put("shortSaleRestricted", venue.shortSalesRestricted(symbol));
+            limitforge.core.Event.PriceBand band = venue.priceBand(symbol);
+            if (band != null) { // Limit Up-Limit Down bands in effect now
+                ObjectNode bands = item.putObject("priceBand");
+                bands.set("reference", Json.toNode(band.reference()));
+                bands.set("lower", Json.toNode(band.lower()));
+                bands.set("upper", Json.toNode(band.upper()));
+                bands.put("limitState", venue.limitState(symbol).name());
+            }
         }
         ArrayNode participants = node.putArray("participants");
         venue.participantIds().forEach(participants::add);

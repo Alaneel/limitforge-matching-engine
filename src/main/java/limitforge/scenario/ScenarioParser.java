@@ -151,7 +151,7 @@ public final class ScenarioParser {
                 continue;
             }
             checkKeys(node, path, Set.of("symbol", "tick", "ticks", "lot", "currency", "reference", "collarPercent",
-                "dynamicRangePercent", "staticRangePercent", "interruption"));
+                "dynamicRangePercent", "staticRangePercent", "interruption", "luld"));
             try {
                 builder.instrument(new Instrument(
                     required(node, "symbol", path).asText(),
@@ -163,7 +163,8 @@ public final class ScenarioParser {
                     decimal(node.path("dynamicRangePercent"), path + ".dynamicRangePercent"),
                     decimal(node.path("staticRangePercent"), path + ".staticRangePercent"),
                     duration(node.path("interruption"), path + ".interruption"),
-                    tickTable(node.path("ticks"), path + ".ticks")));
+                    tickTable(node.path("ticks"), path + ".ticks"),
+                    luldTier(node.path("luld"), path + ".luld")));
             } catch (IllegalArgumentException e) {
                 throw new ScenarioException(path + ": " + e.getMessage(), e);
             }
@@ -499,6 +500,15 @@ public final class ScenarioParser {
         if (node.isIntegralNumber()) return node.asLong();
         if (node.isTextual() && node.asText().matches("\\d+")) return Long.parseLong(node.asText());
         throw new ScenarioException(path + ": expected a whole number, got " + node);
+    }
+
+    /** Limit Up-Limit Down tier: 1 or 2, or absent for none. */
+    private static Integer luldTier(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isInt() || node.asInt() != 1 && node.asInt() != 2) {
+            throw new ScenarioException(path + ": expected the LULD tier, 1 or 2 (got " + node + ")");
+        }
+        return node.asInt();
     }
 
     private static int day(JsonNode node, String path) {

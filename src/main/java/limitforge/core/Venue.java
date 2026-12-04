@@ -2,6 +2,7 @@ package limitforge.core;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.LocalTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -78,6 +79,7 @@ public final class Venue {
         }
         for (InstrumentState state : states.values()) {
             emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), state.phase));
+            if (state.phase == Phase.CONTINUOUS) startBands(state);
         }
         for (Flow flow : config.flows()) {
             Instrument instrument = states.get(flow.symbol()).instrument;
@@ -153,12 +155,24 @@ public final class Venue {
                 }
             }
             boolean interruptionDue = ending != null && !ending.interruptionEnds.isAfter(time);
+            InstrumentState banded = null;
+            LocalTime bandCheck = null;
+            for (InstrumentState candidate : states.values()) {
+                LocalTime due = luldDue(candidate);
+                if (due != null && (bandCheck == null || due.isBefore(bandCheck))) {
+                    banded = candidate;
+                    bandCheck = due;
+                }
+            }
+            boolean bandDue = bandCheck != null && !bandCheck.isAfter(time);
             while (!expiries.isEmpty() && !expiries.first().isWorking()) expiries.pollFirst();
             Order expiring = expiries.isEmpty() ? null : expiries.first();
             boolean expiryDue = expiring != null && expiring.expireDay == day && !expiring.expireAt.isAfter(time);
-            // At one instant: expiries, then the schedule, then the end of a volatility interruption, then flow.
+            // At one instant: expiries, then the schedule, then the end of a volatility interruption,
+            // then Limit Up-Limit Down checks, then flow.
             if (expiryDue && (!scheduleDue || !expiring.expireAt.isAfter(scheduled))
                 && (!interruptionDue || !expiring.expireAt.isAfter(ending.interruptionEnds))
+                && (!bandDue || !expiring.expireAt.isAfter(bandCheck))
                 && (!flowDue || !expiring.expireAt.isAfter(flow.next))) {
                 // An order is no longer valid at its expire time, so it expires before anything else at that instant.
                 expiries.pollFirst();
@@ -166,7 +180,8 @@ public final class Venue {
                 terminate(expiring, CancelReason.EXPIRED, null);
                 publishMarketData(states.get(expiring.symbol));
             } else if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))
-                && (!interruptionDue || !ending.interruptionEnds.isBefore(scheduled))) {
+                && (!interruptionDue || !ending.interruptionEnds.isBefore(scheduled))
+                && (!bandDue || !bandCheck.isBefore(scheduled))) {
                 // A phase change at the same instant as a flow tick happens first.
                 now = scheduled;
                 if (schedulePhase == Phase.OPENING_CALL) {
@@ -180,9 +195,13 @@ public final class Venue {
                     closeMarket();
                 }
                 sessionChanged();
-            } else if (interruptionDue && (!flowDue || !flow.next.isBefore(ending.interruptionEnds))) {
+            } else if (interruptionDue && (!flowDue || !flow.next.isBefore(ending.interruptionEnds))
+                && (!bandDue || !bandCheck.isBefore(ending.interruptionEnds))) {
                 now = ending.interruptionEnds;
                 endInterruption(ending);
+            } else if (bandDue && (!flowDue || !flow.next.isBefore(bandCheck))) {
+                now = bandCheck;
+                luldCheck(banded);
             } else if (flowDue) {
                 now = flow.next;
                 tick(flow);
@@ -415,19 +434,21 @@ public final class Venue {
                 return;
             }
         }
-        if (order.shortSale == ShortSale.SHORT && restricted(state) && order.tif != TimeInForce.IOC
-            && order.tif != TimeInForce.FOK) {
-            if (order.isMarket()) { // a triggered stop: a market short sale has no price to re-price
-                terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
-                return;
-            }
-            BigDecimal floor = shortSaleFloor(state);
-            if (floor != null && order.price.compareTo(floor) < 0) {
+        if (order.shortSale == ShortSale.SHORT && restricted(state) && order.isMarket() && !order.isPeg()
+            && order.tif != TimeInForce.IOC && order.tif != TimeInForce.FOK) {
+            // A triggered stop: a market short sale has no price to re-price.
+            terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+            return;
+        }
+        if (!order.isPeg() && !order.isMarket() && order.tif != TimeInForce.IOC && order.tif != TimeInForce.FOK) {
+            // Priced through a Limit Up-Limit Down band, or a short sale at or below the bid under the price test.
+            BigDecimal target = workingPrice(state, order, order.price, null);
+            if (target.compareTo(order.price) != 0) {
                 BigDecimal limit = order.price;
-                order.price = floor;
+                order.price = target;
                 order.ownLimit = limit;
                 emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
-                    order.side, limit, floor, limit));
+                    order.side, limit, target, limit));
             }
         }
         if (state.phase.isCall()) {
@@ -446,17 +467,26 @@ public final class Venue {
         }
         // Fill-or-kill must fill completely on arrival, an IOC with a minimum quantity at least that much.
         long needed = order.tif == TimeInForce.FOK ? order.leavesQty : order.minQty;
-        if (needed > 0 && !fillable(state, order, false, needed)) {
+        if (needed > 0 && !fillable(state, order, false, false, needed)) {
             terminate(order, order.tif == TimeInForce.FOK ? CancelReason.FOK_UNFILLED : CancelReason.MIN_QTY_UNFILLED, null);
             return;
         }
-        if (needed > 0 && !fillable(state, order, true, needed)) {
+        if (needed > 0 && !fillable(state, order, false, true, needed)) {
+            terminate(order, CancelReason.PRICE_BAND, null);
+            return;
+        }
+        if (needed > 0 && !fillable(state, order, true, true, needed)) {
             terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
             return;
         }
         Breach breach = matchAggressor(state, order);
         if (order.isWorking()) {
-            if (breach != null && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
+            if (breach == BAND_STOP && (order.isMarket() || order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
+                terminate(order, CancelReason.PRICE_BAND, null);
+            } else if (breach == BAND_STOP) {
+                order.showPeak(); // cannot happen: a resting order's price is inside the bands
+                state.book.add(order);
+            } else if (breach != null && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
                 terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
             } else if (breach != null) {
                 // The rest of the order waits in the book for the interruption's own price determination.
@@ -659,11 +689,12 @@ public final class Venue {
         // Restating the price the venue gave it (as FIX clients do) keeps a re-priced short sale's own limit.
         BigDecimal newOwnLimit = order.isPeg() ? null
             : price == null || newPrice.compareTo(order.price) == 0 ? order.ownLimit : null;
-        if (price != null && order.shortSale == ShortSale.SHORT && !order.waiting && !order.isPeg() && restricted(state)) {
-            BigDecimal floor = shortSaleFloor(state);
-            if (floor != null && newPrice.compareTo(floor) < 0) {
-                newOwnLimit = newPrice; // accepted at one tick above the best bid, as a new order would be
-                newPrice = floor;
+        if (price != null && !order.waiting && !order.isPeg()) {
+            // Accepted where a new order would rest: at the band, or one tick above the best bid.
+            BigDecimal target = workingPrice(state, order, newPrice, null);
+            if (target.compareTo(newPrice) != 0) {
+                newOwnLimit = newPrice;
+                newPrice = target;
             }
         }
         Participant owner = participants.get(participant);
@@ -738,7 +769,7 @@ public final class Venue {
                 order.showPeak(); // as for a new order: whatever rests after trading shows a fresh peak
             }
             if (order.isWorking()) state.book.add(order);
-            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+            if (order.isWorking()) interruptFor(state, breach);
         }
         publishMarketData(state);
         triggerStops(state);
@@ -776,7 +807,7 @@ public final class Venue {
         if (target != null) {
             Breach breach = moves ? matchAggressor(state, order) : null;
             if (order.isWorking()) state.book.add(order);
-            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+            if (order.isWorking()) interruptFor(state, breach);
         }
         publishMarketData(state);
         triggerStops(state);
@@ -877,6 +908,13 @@ public final class Venue {
             state.lastAuction = null;
             state.lastIndication = null;
             state.tradePrices.clear();
+            state.luldReference = null;
+            state.lowerBand = null;
+            state.upperBand = null;
+            state.lastBand = null;
+            state.uncrossPrice = null;
+            state.pauseBand = null;
+            state.luldPause = false;
             changePhase(state, schedulePhase);
             restoreShortSales(state);
             publishMarketData(state);
@@ -1198,6 +1236,8 @@ public final class Venue {
             }
             state.interruptionEnds = null;
             state.interrupted = null;
+            state.luldPause = false;
+            state.pauseBand = null;
             if (!state.halted) changePhase(state, Phase.CLOSING_CALL);
             publishMarketData(state);
         }
@@ -1276,7 +1316,16 @@ public final class Venue {
     }
 
     private void interrupt(InstrumentState state, AuctionType type, Breach breach) {
-        long endNanos = now.toNanoOfDay() + state.instrument.interruptionLength().toNanos();
+        interrupt(state, type, breach, state.instrument.interruptionLength());
+    }
+
+    /** Starts the volatility interruption a breach calls for: none when matching stopped at a Limit Up-Limit Down band. */
+    private void interruptFor(InstrumentState state, Breach breach) {
+        if (breach != null && breach != BAND_STOP) interrupt(state, AuctionType.VOLATILITY, breach);
+    }
+
+    private void interrupt(InstrumentState state, AuctionType type, Breach breach, Duration length) {
+        long endNanos = now.toNanoOfDay() + length.toNanos();
         // The venue runs one day: an interruption reaching past midnight lasts until the end of it.
         state.interruptionEnds = endNanos > LocalTime.MAX.toNanoOfDay() ? LocalTime.MAX : LocalTime.ofNanoOfDay(endNanos);
         state.interrupted = type;
@@ -1294,6 +1343,23 @@ public final class Venue {
         AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
             state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.grid());
         BigDecimal price = result.price() == null ? null : state.instrument.normalise(result.price());
+        if (state.luldPause) {
+            LocalTime extended = pauseEnd();
+            if (price != null && extended != null
+                && (price.compareTo(state.collarLower) < 0 || price.compareTo(state.collarUpper) > 0)) {
+                // Outside the collars: five more minutes, with the collar on that side wider (Nasdaq 4120(c)(10)).
+                BigDecimal step = collarStep(state.pauseBand);
+                if (price.compareTo(state.collarLower) < 0) state.collarLower = atLeastFirstTick(state, state.collarLower.subtract(step));
+                else state.collarUpper = state.instrument.roundToTick(state.collarUpper.add(step));
+                state.interruptionEnds = extended;
+                emit(new Event.VolatilityInterruption(seq(), now, state.instrument.symbol(), state.interrupted, price, "LULD",
+                    state.pauseBand, state.collarLower, state.collarUpper, extended));
+                publishMarketData(state);
+                return;
+            }
+            finishInterruption(state);
+            return;
+        }
         Breach breach = breach(state, price, null);
         if (breach != null) {
             state.interruptionEnds = null;
@@ -1307,6 +1373,7 @@ public final class Venue {
 
     private void finishInterruption(InstrumentState state) {
         AuctionType type = state.interrupted;
+        state.luldPause = false;
         state.interrupted = null;
         state.interruptionEnds = null;
         uncross(state, type);
@@ -1330,6 +1397,7 @@ public final class Venue {
             result.explanation(), result.candidates());
         state.lastAuction = completed;
         state.lastIndication = null;
+        state.uncrossPrice = price;
         emit(completed);
         if (price != null) {
             List<Order> eligibleBuys = new ArrayList<>();
@@ -1451,7 +1519,7 @@ public final class Venue {
                 order.showPeak();
             }
             if (order.isWorking()) state.book.add(order);
-            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+            if (order.isWorking()) interruptFor(state, breach);
         }
         if (traded) triggerStops(state);
     }
@@ -1482,30 +1550,62 @@ public final class Venue {
     }
 
     /**
-     * Keeps every resting short sale (not exempt) above the best bid while the price test applies,
-     * as Nasdaq does: priced at or below it, an order rests one tick above; when the bid falls, it
-     * follows down to its own limit. With no bid at all, orders stay where they are. In a call
-     * phase the bid is the last one of continuous trading,
-     * so short sales cannot trade at or below it in the auction. When the test no longer applies,
-     * orders go back to their own limit. Each move is a new price, so a new place in the queue.
+     * Where a limit order on {@code order}'s side with limit {@code limit} works now: inside the
+     * Limit Up-Limit Down bands in continuous trading (a buy at most the upper band, a sell at least
+     * the lower one), and for a short sale (not exempt) under the price test above the best bid.
+     * With no bid to keep above, a short sale stays at {@code current} (null for an order arriving:
+     * its own limit).
      */
-    private boolean repriceShortSales(InstrumentState state) {
-        if (state.repricing || !restricted(state)) return false; // restored when a day starts: restoreShortSales
-        BigDecimal floor = shortSaleFloor(state);
-        if (floor == null) return false; // no bid to keep above: orders stay where they are
+    private BigDecimal workingPrice(InstrumentState state, Order order, BigDecimal limit, BigDecimal current) {
+        boolean bands = bandsActive(state);
+        if (order.side == Side.BUY) return bands ? limit.min(state.upperBand) : limit;
+        BigDecimal price = bands ? limit.max(state.lowerBand) : limit;
+        if (order.shortSale == ShortSale.SHORT && restricted(state)) {
+            BigDecimal floor = shortSaleFloor(state);
+            BigDecimal least = floor != null ? floor : current;
+            if (least != null) price = price.max(least);
+        }
+        return price;
+    }
+
+    /**
+     * Keeps every resting limit order where {@link #workingPrice} says. Under the short sale price
+     * test, short sales (not exempt) rest above the best bid, as at Nasdaq: priced at or below it,
+     * an order rests one tick above; when the bid falls, it follows down to its own limit. With no
+     * bid at all, they stay where they are. In a call phase the bid is the last one of continuous
+     * trading, so short sales cannot trade at or below it in the auction. When the test no longer
+     * applies, orders go back to their own limit. Orders priced through a Limit Up-Limit Down band
+     * rest at it and follow it towards their own limit when it moves; outside continuous trading
+     * there are no bands, so they work at their own limit. A post-only order does not move back to
+     * a price where it would trade. Each move is a new price, so a new place in the queue.
+     */
+    private boolean repriceToLimits(InstrumentState state) {
+        if (state.repricing || !restricted(state) && (state.instrument.luldTier() == null || !state.limitsDirty)) return false;
+        state.limitsDirty = false;
         List<Order> moves = new ArrayList<>();
-        for (Order order : state.book.limitOrders(Side.SELL)) {
-            if (order.shortSale != ShortSale.SHORT || order.isPeg()) continue;
-            BigDecimal limit = order.ownLimit != null ? order.ownLimit : order.price;
-            BigDecimal target = floor != null && limit.compareTo(floor) < 0 ? floor : limit;
-            if (target.compareTo(order.price) != 0) moves.add(order);
+        List<BigDecimal> targets = new ArrayList<>();
+        for (Side side : Side.values()) {
+            BigDecimal contra = state.book.bestPrice(side.opposite());
+            for (Order order : state.book.limitOrders(side)) {
+                if (order.isPeg()) continue;
+                BigDecimal limit = order.ownLimit != null ? order.ownLimit : order.price;
+                BigDecimal target = workingPrice(state, order, limit, order.price);
+                if (target.compareTo(order.price) == 0) continue;
+                if (order.postOnly && contra != null && crosses(side, target, contra)) {
+                    state.limitsDirty = true; // to move once the other side is gone
+                    continue;
+                }
+                moves.add(order);
+                targets.add(target);
+            }
         }
         if (moves.isEmpty()) return false;
         state.repricing = true;
         try {
-            for (Order order : moves) {
+            for (int i = 0; i < moves.size(); i++) {
+                Order order = moves.get(i);
+                BigDecimal target = targets.get(i);
                 BigDecimal limit = order.ownLimit != null ? order.ownLimit : order.price;
-                BigDecimal target = floor != null && limit.compareTo(floor) < 0 ? floor : limit;
                 BigDecimal old = order.price;
                 state.book.remove(order);
                 order.price = target;
@@ -1516,9 +1616,10 @@ public final class Venue {
                 emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                     order.side, old, target, limit));
             }
-            // A move down can reach hidden bids above the best displayed bid. It trades with them, as a
-            // new order at that price would, once midpoint pegs have followed the new quotes.
-            state.movedShortSales.addAll(moves);
+            // A move can reach orders on the other side: hidden bids above the best displayed bid for a
+            // short sale moved down, the offer for a buy moved up with the band. It trades with them, as
+            // a new order at that price would, once midpoint pegs have followed the new quotes.
+            state.movedOrders.addAll(moves);
         } finally {
             state.repricing = false;
         }
@@ -1526,14 +1627,14 @@ public final class Venue {
     }
 
     /**
-     * Lets short sales moved down by the price test trade with the hidden bids they now reach (a
-     * new price is a new order), after pegs have moved to the new midpoint, so none trades with a
-     * peg at a midpoint that no longer holds. Returns whether anything traded.
+     * Lets orders moved by {@link #repriceToLimits} trade with what they now reach (a new price is
+     * a new order), after pegs have moved to the new midpoint, so none trades with a peg at a
+     * midpoint that no longer holds. Returns whether anything traded.
      */
-    private boolean matchMovedShortSales(InstrumentState state) {
-        if (state.movedShortSales.isEmpty()) return false;
-        List<Order> moved = new ArrayList<>(state.movedShortSales);
-        state.movedShortSales.clear();
+    private boolean matchMovedOrders(InstrumentState state) {
+        if (state.movedOrders.isEmpty()) return false;
+        List<Order> moved = new ArrayList<>(state.movedOrders);
+        state.movedOrders.clear();
         boolean traded = false;
         for (Order order : moved) {
             if (state.phase != Phase.CONTINUOUS) break; // an interruption stopped continuous trading
@@ -1546,10 +1647,276 @@ public final class Venue {
                 order.showPeak(); // a partly filled iceberg rests with a fresh peak
                 state.book.add(order);
             }
-            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+            if (order.isWorking()) interruptFor(state, breach);
         }
         if (traded) triggerStops(state);
         return traded;
+    }
+
+    // ------------------------------------------------------------------ Limit Up-Limit Down
+
+    private static final BigDecimal THREE = new BigDecimal("3");
+    private static final BigDecimal FIFTEEN_CENTS = new BigDecimal("0.15");
+    private static final long PAUSE_SECONDS = 300;
+    /** Matching stopped because the next price is outside a Limit Up-Limit Down band. */
+    private static final Breach BAND_STOP = new Breach(null, "LULD", null, null, null);
+
+    /** {@code time} plus {@code seconds}; null if that is past midnight (the venue runs one day). */
+    private static LocalTime later(LocalTime time, long seconds) {
+        long nanos = time.toNanoOfDay() + seconds * 1_000_000_000L;
+        return nanos > LocalTime.MAX.toNanoOfDay() ? null : LocalTime.ofNanoOfDay(nanos);
+    }
+
+    /** Whether the bands apply now: in continuous trading, once there is a reference price. */
+    private static boolean bandsActive(InstrumentState state) {
+        return state.phase == Phase.CONTINUOUS && state.lowerBand != null;
+    }
+
+    /** The lowest price of the instrument: its first tick. */
+    private static BigDecimal atLeastFirstTick(InstrumentState state, BigDecimal price) {
+        BigDecimal first = state.instrument.tickAbove(BigDecimal.ZERO);
+        return price.compareTo(first) <= 0 ? first : state.instrument.roundToTick(price).max(first);
+    }
+
+    /** The price that decides the band percentage: the previous close (Amendment 18), else the reference. */
+    private static BigDecimal bandBasis(InstrumentState state, BigDecimal reference) {
+        return state.previousClose != null ? state.previousClose : reference;
+    }
+
+    /** Start of the last 25 minutes before the closing call (3:35 to 4:00 p.m. on a US day). */
+    private LocalTime doublingStart() {
+        return LocalTime.ofNanoOfDay(Math.max(0, schedule().closingCall().toNanoOfDay() - Duration.ofMinutes(25).toNanos()));
+    }
+
+    /** Tier 1 bands, and Tier 2 ones at $3.00 or less, double in the last 25 minutes. */
+    private static boolean doubles(InstrumentState state, BigDecimal reference) {
+        return state.instrument.luldTier() == 1 || bandBasis(state, reference).compareTo(THREE) <= 0;
+    }
+
+    /**
+     * Sets the reference price and the bands around it (LULD Plan Appendix A): above $3.00, 5% for
+     * Tier 1 and 10% for Tier 2; from $0.75 to $3.00, 20%; below $0.75, the lesser of $0.15 and 75%;
+     * doubled in the last 25 minutes where {@link #doubles}. Bands are rounded to the tick, the lower
+     * one at least the first tick. Sends them when they change, or always with {@code announce}.
+     * Returns whether they changed.
+     */
+    private boolean setBands(InstrumentState state, BigDecimal reference, boolean announce) {
+        Instrument instrument = state.instrument;
+        BigDecimal basis = bandBasis(state, reference);
+        BigDecimal width = basis.compareTo(THREE) > 0
+            ? reference.multiply(new BigDecimal(instrument.luldTier() == 1 ? "0.05" : "0.10"))
+            : basis.compareTo(new BigDecimal("0.75")) >= 0 ? reference.multiply(new BigDecimal("0.20"))
+            : reference.multiply(new BigDecimal("0.75")).min(FIFTEEN_CENTS);
+        state.doubled = doubles(state, reference) && !now.isBefore(doublingStart());
+        if (state.doubled) width = width.multiply(BigDecimal.valueOf(2));
+        BigDecimal lower = atLeastFirstTick(state, reference.subtract(width));
+        BigDecimal upper = instrument.roundToTick(reference.add(width));
+        state.luldSetAt = now;
+        state.luldPending = false;
+        Event.PriceBand last = state.lastBand;
+        boolean changed = last == null || last.reference().compareTo(reference) != 0
+            || last.lower().compareTo(lower) != 0 || last.upper().compareTo(upper) != 0;
+        state.luldReference = reference;
+        state.lowerBand = lower;
+        state.upperBand = upper;
+        state.limitsDirty = true;
+        if (changed || announce) {
+            state.lastBand = new Event.PriceBand(seq(), now, instrument.symbol(), reference, lower, upper);
+            emit(state.lastBand);
+        }
+        return changed;
+    }
+
+    /**
+     * Continuous trading starts (or starts again): the reference is the auction price just
+     * determined, else the band of the limit state that paused trading, else the reference before,
+     * else the previous close. With none of these the first trade sets it.
+     */
+    private void startBands(InstrumentState state) {
+        BigDecimal auctionPrice = state.uncrossPrice;
+        BigDecimal pauseBand = state.pauseBand;
+        state.uncrossPrice = null;
+        state.pauseBand = null;
+        if (state.instrument.luldTier() == null) return;
+        state.recent.clear();
+        state.recentSum = BigDecimal.ZERO;
+        state.limitState = LimitState.NORMAL;
+        state.limitSince = null;
+        state.limitBand = null;
+        BigDecimal reference = auctionPrice != null ? auctionPrice : pauseBand != null ? pauseBand
+            : state.luldReference != null ? state.luldReference : state.previousClose;
+        if (reference == null) {
+            state.luldReference = null;
+            state.lowerBand = null;
+            state.upperBand = null;
+            return;
+        }
+        reference = state.instrument.normalise(reference);
+        if (auctionPrice != null) {
+            // The opening (or reopening) print counts in the five-minute mean (LULD Plan V(B)).
+            state.recent.addLast(new TimedPrice(now, reference));
+            state.recentSum = reference;
+        }
+        setBands(state, reference, true);
+    }
+
+    /** Mean of the last five minutes' continuous trades, rounded to the tick; null if there were none. */
+    private BigDecimal recentMean(InstrumentState state) {
+        long cutoff = now.toNanoOfDay() - Duration.ofMinutes(5).toNanos();
+        while (!state.recent.isEmpty() && state.recent.peekFirst().time().toNanoOfDay() <= cutoff) {
+            state.recentSum = state.recentSum.subtract(state.recent.pollFirst().price());
+        }
+        if (state.recent.isEmpty()) return null;
+        BigDecimal mean = state.recentSum.divide(BigDecimal.valueOf(state.recent.size()),
+            state.instrument.priceScale() + 6, RoundingMode.HALF_UP);
+        return state.instrument.roundToTick(mean);
+    }
+
+    /**
+     * The reference price moves to the five-minute mean once that is 1% or more away and the bands
+     * are at least 30 seconds old; the bands double for the last 25 minutes. In a limit state the
+     * bands stay. Returns whether they changed.
+     */
+    private boolean updateBands(InstrumentState state) {
+        if (state.instrument.luldTier() == null || state.phase != Phase.CONTINUOUS
+            || state.limitState != LimitState.NORMAL) {
+            return false;
+        }
+        if (state.luldReference == null) {
+            if (state.recent.isEmpty()) return false;
+            return setBands(state, state.recent.peekFirst().price(), true); // the first trade
+        }
+        boolean changed = false;
+        if (state.doubled != (doubles(state, state.luldReference) && !now.isBefore(doublingStart()))) {
+            LocalTime setAt = state.luldSetAt;
+            changed = setBands(state, state.luldReference, false);
+            state.luldSetAt = setAt; // the reference itself did not change
+        }
+        BigDecimal mean = recentMean(state);
+        BigDecimal reference = state.luldReference;
+        if (mean == null || mean.subtract(reference).abs().compareTo(reference.movePointLeft(2)) < 0) {
+            state.luldPending = false;
+            return changed;
+        }
+        LocalTime allowed = later(state.luldSetAt, 30);
+        if (allowed == null || now.isBefore(allowed)) {
+            state.luldPending = true;
+            return changed;
+        }
+        return setBands(state, mean, false) | changed;
+    }
+
+    /**
+     * Enters or leaves a limit state: the best displayed offer at the lower band, or the best
+     * displayed bid at the upper band. Leaving one, the reference moves to the five-minute mean at
+     * once. Returns whether the bands changed.
+     */
+    private boolean checkLimitState(InstrumentState state) {
+        if (!bandsActive(state)) return false;
+        BigDecimal bid = state.book.displayedBestPrice(Side.BUY);
+        BigDecimal ask = state.book.displayedBestPrice(Side.SELL);
+        LimitState next = ask != null && ask.compareTo(state.lowerBand) == 0 ? LimitState.LIMIT_DOWN
+            : bid != null && bid.compareTo(state.upperBand) == 0 ? LimitState.LIMIT_UP : LimitState.NORMAL;
+        if (next == state.limitState) return false;
+        state.limitState = next;
+        if (next != LimitState.NORMAL) {
+            state.limitSince = now;
+            state.limitBand = next == LimitState.LIMIT_DOWN ? state.lowerBand : state.upperBand;
+            state.luldPending = false;
+            emit(new Event.LimitStateChanged(seq(), now, state.instrument.symbol(), next, state.limitBand, later(now, 15)));
+            return false;
+        }
+        state.limitSince = null;
+        state.limitBand = null;
+        emit(new Event.LimitStateChanged(seq(), now, state.instrument.symbol(), LimitState.NORMAL, null, null));
+        BigDecimal mean = recentMean(state);
+        return mean != null && setBands(state, mean, false);
+    }
+
+    /**
+     * When the instrument next needs a Limit Up-Limit Down check: the end of a limit state's 15
+     * seconds, a trade leaving the five-minute window, a pending reference update becoming allowed,
+     * or the bands doubling. Null if none is due.
+     */
+    private LocalTime luldDue(InstrumentState state) {
+        if (state.instrument.luldTier() == null || state.phase != Phase.CONTINUOUS) return null;
+        if (state.limitState != LimitState.NORMAL) return after(null, later(state.limitSince, 15));
+        LocalTime due = null;
+        if (!state.recent.isEmpty()) due = after(due, later(state.recent.peekFirst().time(), PAUSE_SECONDS));
+        if (state.luldPending) due = after(due, later(state.luldSetAt, 30));
+        if (state.luldReference != null && !state.doubled && doubles(state, state.luldReference)) {
+            due = after(due, doublingStart());
+        }
+        return due;
+    }
+
+    /**
+     * The earlier of {@code due} and {@code candidate}, at the earliest now: several instruments can
+     * be due at one instant. Each check clears what made it due (the pause starts, the trade leaves
+     * the window, the update or doubling happens), so none comes back at the same instant.
+     */
+    private LocalTime after(LocalTime due, LocalTime candidate) {
+        if (candidate == null) return due;
+        if (candidate.isBefore(now)) candidate = now;
+        return due == null || candidate.isBefore(due) ? candidate : due;
+    }
+
+    /** A timed check: 15 seconds in a limit state pause trading; otherwise the bands are brought up to date. */
+    private void luldCheck(InstrumentState state) {
+        if (state.limitState != LimitState.NORMAL) {
+            LocalTime pauseAt = later(state.limitSince, 15);
+            if (pauseAt != null && !now.isBefore(pauseAt)) {
+                luldPause(state);
+                return;
+            }
+        }
+        publishMarketData(state);
+    }
+
+    /**
+     * A five-minute trading pause, ended by a reopening auction that must be inside the collars
+     * (Nasdaq Rule 4120(c)(10)): for a limit down, from the lower band less 5% ($0.15 at $3.00 or
+     * less) to the upper band; for a limit up, from the lower band to the upper band plus as much.
+     */
+    private void luldPause(InstrumentState state) {
+        BigDecimal band = state.limitBand;
+        boolean down = state.limitState == LimitState.LIMIT_DOWN;
+        BigDecimal step = collarStep(band);
+        state.luldPause = true;
+        state.pauseBand = band;
+        state.collarLower = down ? atLeastFirstTick(state, band.subtract(step)) : state.lowerBand;
+        state.collarUpper = down ? state.upperBand : state.instrument.roundToTick(band.add(step));
+        Breach breach = new Breach(band, "LULD", band, state.collarLower, state.collarUpper);
+        LocalTime ends = pauseEnd();
+        interrupt(state, AuctionType.VOLATILITY, breach,
+            ends == null ? Duration.ofSeconds(PAUSE_SECONDS) : Duration.ofNanos(ends.toNanoOfDay() - now.toNanoOfDay()));
+    }
+
+    /**
+     * When a pause (or extension) starting now ends: in five minutes, but one in the last 10 minutes
+     * before the closing call is not reopened: it lasts until the closing call (LULD Plan VII(C)).
+     * Null past midnight.
+     */
+    private LocalTime pauseEnd() {
+        LocalTime closingCall = schedule().closingCall();
+        LocalTime lastTen = LocalTime.ofNanoOfDay(Math.max(0, closingCall.toNanoOfDay() - Duration.ofMinutes(10).toNanos()));
+        if (!now.isBefore(lastTen) && now.isBefore(closingCall)) return closingCall;
+        return later(now, PAUSE_SECONDS);
+    }
+
+    private static BigDecimal collarStep(BigDecimal band) {
+        return band.compareTo(THREE) > 0 ? band.multiply(new BigDecimal("0.05")) : FIFTEEN_CENTS;
+    }
+
+    /** The Limit Up-Limit Down bands in effect now; null outside continuous trading or without bands. */
+    public Event.PriceBand priceBand(String symbol) {
+        InstrumentState state = state(symbol);
+        return bandsActive(state) ? state.lastBand : null;
+    }
+
+    /** The symbol's Limit Up-Limit Down state (NORMAL without bands or outside continuous trading). */
+    public LimitState limitState(String symbol) {
+        return state(symbol).limitState;
     }
 
     /**
@@ -1572,8 +1939,10 @@ public final class Venue {
             int scale = Math.max(instrument.floorToTick(mid).scale() + 1, mid.stripTrailingZeros().scale());
             mid = mid.setScale(scale, RoundingMode.UNNECESSARY);
         }
-        if (limit == null) return mid;
-        return side == Side.BUY ? limit.min(mid) : limit.max(mid);
+        BigDecimal price = limit == null ? mid : side == Side.BUY ? limit.min(mid) : limit.max(mid);
+        // Inside the Limit Up-Limit Down bands: a quote outside them can put the midpoint there.
+        if (bandsActive(state)) price = side == Side.BUY ? price.min(state.upperBand) : price.max(state.lowerBand);
+        return price;
     }
 
     /**
@@ -1585,6 +1954,10 @@ public final class Venue {
      */
     private boolean repricePegs(InstrumentState state) {
         if (state.repegging || state.phase != Phase.CONTINUOUS || state.pegs.isEmpty()) return false;
+        BigDecimal shownBid = state.book.displayedBestPrice(Side.BUY);
+        BigDecimal shownAsk = state.book.displayedBestPrice(Side.SELL);
+        // An order moved with a band crosses the quotes until it has traded: pegs wait for a midpoint again.
+        if (shownBid != null && shownAsk != null && shownBid.compareTo(shownAsk) >= 0) return false;
         List<Order> moved = new ArrayList<>();
         boolean traded = false;
         state.repegging = true;
@@ -1616,7 +1989,7 @@ public final class Venue {
                 Breach breach = matchAggressor(state, peg);
                 traded |= peg.leavesQty != before;
                 if (peg.isWorking()) state.book.add(peg);
-                if (breach != null && peg.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+                if (peg.isWorking()) interruptFor(state, breach);
             }
         } finally {
             state.repegging = false;
@@ -1649,7 +2022,16 @@ public final class Venue {
         if (state.phase == phase) return;
         if (state.phase == Phase.CONTINUOUS) state.lastContinuousBid = state.book.displayedBestPrice(Side.BUY);
         state.phase = phase;
+        state.limitsDirty = true; // bands apply in continuous trading only
         emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), phase));
+        if (phase == Phase.CONTINUOUS) {
+            startBands(state);
+        } else if (state.limitState != LimitState.NORMAL) {
+            state.limitState = LimitState.NORMAL;
+            state.limitSince = null;
+            state.limitBand = null;
+            emit(new Event.LimitStateChanged(seq(), now, state.instrument.symbol(), LimitState.NORMAL, null, null));
+        }
         if (phase != Phase.CONTINUOUS) {
             for (Order peg : new ArrayList<>(state.pegs.values())) {
                 if (peg.isWorking()) terminate(peg, CancelReason.PEG_OUTSIDE_CONTINUOUS, null);
@@ -1677,11 +2059,15 @@ public final class Venue {
         Side contra = order.side.opposite();
         BigDecimal dynamicReference = state.referencePrice;
         boolean ranges = state.instrument.hasPriceRanges();
+        boolean bands = bandsActive(state);
         while (order.leavesQty > 0) {
             TreeMap<Long, Order> level = state.book.bestLevel(contra);
             if (level == null) return null;
             BigDecimal levelPrice = state.book.bestPrice(contra);
             if (!order.isMarket() && !crosses(order.side, order.price, levelPrice)) return null;
+            if (bands && (levelPrice.compareTo(state.lowerBand) < 0 || levelPrice.compareTo(state.upperBand) > 0)) {
+                return BAND_STOP;
+            }
             if (ranges) {
                 Breach breach = breach(state, levelPrice, dynamicReference);
                 if (breach != null) return breach;
@@ -1724,16 +2110,18 @@ public final class Venue {
      * only once the whole level is passed: if an order the FOK may not trade with (STP) sits at that
      * price, matching stops there first. Hidden orders rank behind every displayed peak, refreshed
      * ones included, so reaching the first hidden order at a price means the icebergs there are used
-     * up. With {@code withinRanges}, only prices inside the
-     * instrument's price ranges count.
+     * up. With {@code withinRanges}, only prices inside the instrument's price ranges count; with
+     * {@code withinBands}, only prices inside the Limit Up-Limit Down bands.
      */
-    private boolean fillable(InstrumentState state, Order order, boolean withinRanges, long needed) {
+    private boolean fillable(InstrumentState state, Order order, boolean withinRanges, boolean withinBands, long needed) {
         long available = 0;
         long hiddenAtLevel = 0;
         BigDecimal level = null;
         boolean ranges = withinRanges && state.instrument.hasPriceRanges();
+        boolean bands = withinBands && bandsActive(state);
         for (Order resting : state.book.limitOrdersInPriority(order.side.opposite())) {
             if (!order.isMarket() && !crosses(order.side, order.price, resting.price)) break;
+            if (bands && (resting.price.compareTo(state.lowerBand) < 0 || resting.price.compareTo(state.upperBand) > 0)) break;
             if (ranges && breach(state, resting.price, state.referencePrice) != null) break;
             if (level == null || resting.price.compareTo(level) != 0) {
                 available += hiddenAtLevel; // the previous level was passed completely
@@ -1778,6 +2166,10 @@ public final class Venue {
         positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
         if (reserves(sell)) reserve(sell, -qty);
         state.recordTrade(price, qty);
+        if (state.instrument.luldTier() != null && state.phase == Phase.CONTINUOUS) {
+            state.recent.addLast(new TimedPrice(now, price)); // for the reference price's five-minute mean
+            state.recentSum = state.recentSum.add(price);
+        }
         checkShortSaleTrigger(state, price);
         trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell));
         emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
@@ -1835,8 +2227,8 @@ public final class Venue {
     }
 
     private void publishTop(InstrumentState state) {
-        // Short sales follow the displayed bid and pegs the displayed quotes, which re-priced short
-        // sales may be: repeat until both settle. Each step leaves the book uncrossed (a move that
+        // Short sales follow the displayed bid, orders priced through a band the band, and pegs the
+        // displayed quotes, which re-priced orders may be: repeat until all settle. Each step leaves the book uncrossed (a move that
         // reaches a hidden bid trades with it), so this ends; the cap is a safeguard.
         // A peg trade can start the price test, so that is checked every round.
         for (int round = 0; round < 200; round++) {
@@ -1845,10 +2237,12 @@ public final class Venue {
                 state.triggeredAt = null;
                 startShortSaleTest(state, price);
             }
-            boolean moved = repriceShortSales(state);
+            boolean banded = updateBands(state);
+            boolean moved = repriceToLimits(state);
             boolean pegged = repricePegs(state);
-            boolean traded = matchMovedShortSales(state);
-            if (!pegged && !moved && !traded && state.triggeredAt == null) break;
+            boolean traded = matchMovedOrders(state);
+            boolean left = checkLimitState(state);
+            if (!banded && !pegged && !moved && !traded && !left && state.triggeredAt == null) break;
         }
         OrderBook book = state.book;
         BigDecimal bid = book.displayedBestPrice(Side.BUY);
@@ -2142,6 +2536,9 @@ public final class Venue {
         }
     }
 
+    private record TimedPrice(LocalTime time, BigDecimal price) {
+    }
+
     private static final class InjectedRejects {
         int remaining;
         final String text;
@@ -2168,11 +2565,41 @@ public final class Venue {
         /** The best bid when continuous trading last ended: re-pricing short sales in a call phase. */
         BigDecimal lastContinuousBid;
         boolean repricing;
-        /** Short sales the price test moved down, to trade with hidden bids they reach once pegs have moved. */
-        final List<Order> movedShortSales = new ArrayList<>();
+        /** Orders moved by the price test or the bands, to trade with what they reach once pegs have moved. */
+        final List<Order> movedOrders = new ArrayList<>();
         /** Working midpoint pegs by order id, in the book or waiting for a midpoint (entries may be done: skipped). */
         final TreeMap<Long, Order> pegs = new TreeMap<>();
         boolean repegging;
+        /** Limit Up-Limit Down: the reference price and bands; null until there is a reference. */
+        BigDecimal luldReference;
+        BigDecimal lowerBand;
+        BigDecimal upperBand;
+        /** When the reference last changed: a new one stays at least 30 seconds. */
+        LocalTime luldSetAt;
+        /** The bands in effect are doubled (the last 25 minutes before the closing call). */
+        boolean doubled;
+        /** The five-minute mean moved 1% from the reference before the bands were 30 seconds old. */
+        boolean luldPending;
+        /** Continuous trades of the last five minutes, oldest first, and the sum of their prices. */
+        final ArrayDeque<TimedPrice> recent = new ArrayDeque<>();
+        BigDecimal recentSum = BigDecimal.ZERO;
+        LimitState limitState = LimitState.NORMAL;
+        LocalTime limitSince;
+        BigDecimal limitBand;
+        /** A Limit Up-Limit Down trading pause is running: its reopening auction must be inside the collars. */
+        boolean luldPause;
+        BigDecimal collarLower;
+        BigDecimal collarUpper;
+        /** The band of the limit state that paused trading: the reference if the reopening does not trade. */
+        BigDecimal pauseBand;
+        /** The price of the last auction (null if it did not trade), until continuous trading starts after it. */
+        BigDecimal uncrossPrice;
+        Event.PriceBand lastBand;
+        /**
+         * The bands or the phase changed (or a post-only order is waiting to move back): resting
+         * orders may need to move. Without it, a deep book is not walked on every update.
+         */
+        boolean limitsDirty = true;
         /** Reference for the static price range: the last auction price of the day, else the instrument's reference. */
         BigDecimal staticReference;
         /** The auction a volatility interruption extends (VOLATILITY if it interrupted continuous trading). */

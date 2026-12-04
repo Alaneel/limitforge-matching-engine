@@ -19,13 +19,16 @@ import org.junit.jupiter.api.Test;
  * satisfy its invariants, and replaying the same stream must reproduce the same events.
  */
 class VenueFuzzTest {
-    private static final List<String> SYMBOLS = List.of("AAA", "BBB");
+    private static final List<String> SYMBOLS = List.of("AAA", "BBB", "CCC");
     // AAA's tick depends on the price: 0.005 below 10.00, 0.01 from 10.00.
     private static final Instrument AAA = new Instrument("AAA", null, 10, null, new BigDecimal("10.00"), null)
         .withTickTable(Map.of(BigDecimal.ZERO, new BigDecimal("0.005"), BigDecimal.TEN, new BigDecimal("0.01")));
     // BBB has price ranges: big moves interrupt trading, and some interruptions stay extended until resumed.
     private static final Instrument BBB = new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null)
         .withPriceRanges("3", "6", java.time.Duration.ofSeconds(30));
+    // CCC has Limit Up-Limit Down bands (Tier 1: 5%), and orders priced through them.
+    private static final Instrument CCC = new Instrument("CCC", new BigDecimal("0.01"), 1, null, new BigDecimal("20.00"), null)
+        .withLuld(1);
     private static final List<String> PEOPLE = List.of("p1", "p2", "p3", "p4", "p5");
 
     @Test
@@ -40,7 +43,11 @@ class VenueFuzzTest {
                     || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY || rejected.code() == RejectCode.SHORT_SALE_PRICE_TEST)) {
                     key += ":" + rejected.code();
                 }
-                if (event instanceof Event.VolatilityInterruption vi) key += ":" + (vi.endsAt() == null ? "EXTENDED" : vi.auction());
+                if (event instanceof Event.VolatilityInterruption vi) {
+                    key += ":" + ("LULD".equals(vi.range()) ? (vi.price().compareTo(vi.referencePrice()) == 0 ? "LULD" : "LULD_EXTENDED")
+                        : vi.endsAt() == null ? "EXTENDED" : vi.auction());
+                }
+                if (event instanceof Event.LimitStateChanged limit) key += ":" + limit.state();
                 if (event instanceof Event.OrderRepriced repriced && repriced.price() == null) key += ":OFF_BOOK";
                 seen.merge(key, 1, Integer::sum);
             }
@@ -54,7 +61,9 @@ class VenueFuzzTest {
             "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted",
             "OrderRejected:WOULD_TAKE_LIQUIDITY", "OrderCancelled:POST_ONLY_CALL_PHASE",
             "ShortSaleRestricted", "OrderRepriced", "OrderRejected:SHORT_SALE_PRICE_TEST", "OrderCancelled:SHORT_SALE_PRICE_TEST",
-            "OrderCancelled:PEG_OUTSIDE_CONTINUOUS", "OrderCancelled:NO_MIDPOINT", "OrderRepriced:OFF_BOOK")) {
+            "OrderCancelled:PEG_OUTSIDE_CONTINUOUS", "OrderCancelled:NO_MIDPOINT", "OrderRepriced:OFF_BOOK",
+            "PriceBand", "LimitStateChanged:LIMIT_UP", "LimitStateChanged:LIMIT_DOWN", "LimitStateChanged:NORMAL",
+            "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -72,6 +81,7 @@ class VenueFuzzTest {
         VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0));
         builder.instrument(AAA);
         builder.instrument(BBB);
+        builder.instrument(CCC);
         builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER));
         builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
         builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
@@ -87,8 +97,8 @@ class VenueFuzzTest {
         Random corrections = new Random(~seed); // apart, so corrections leave the order stream as it was
         Venue venue = new Venue(config());
         Map<String, List<String>> ids = new HashMap<>();
-        // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB, today's trade quantity
-        long[] tally = new long[6];
+        // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB, today's trade quantity, p4's of CCC
+        long[] tally = new long[7];
         Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
         List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
         Map<Long, TradeAt> standing = new HashMap<>(); // every trade not busted, at its current price
@@ -107,6 +117,13 @@ class VenueFuzzTest {
                 && !venue.order(trade.buyOrderId()).hidden() && venue.order(trade.buyOrderId()).orderType() != OrderType.MIDPOINT_PEG
                 && restrictedThrough.getOrDefault(trade.symbol(), 0) >= today[0]) {
                 breaches.add("short sale hit the bid under the price test: " + trade);
+            }
+            // Under Limit Up-Limit Down nothing trades outside the bands in continuous trading.
+            if (event instanceof Event.Trade trade && trade.auction() == null && venue.priceBand(trade.symbol()) != null) {
+                Event.PriceBand band = venue.priceBand(trade.symbol());
+                if (trade.price().compareTo(band.lower()) < 0 || trade.price().compareTo(band.upper()) > 0) {
+                    breaches.add("trade outside the price band " + band + ": " + trade);
+                }
             }
             if (event instanceof Event.Trade trade) {
                 trades.add(trade.tradeId());
@@ -154,7 +171,7 @@ class VenueFuzzTest {
             if (corrections.nextInt(60) == 0 && !trades.isEmpty()) {
                 long id = trades.get(corrections.nextInt(trades.size()));
                 TradeAt trade = standing.get(id);
-                Instrument instrument = trade.symbol().equals("AAA") ? AAA : BBB;
+                Instrument instrument = instrument(trade.symbol());
                 int ticks = corrections.nextInt(3) + 1;
                 // From the tick grid: a midpoint peg's trade can be between ticks, a correction cannot.
                 BigDecimal price = instrument.step(instrument.floorToTick(trade.price()), corrections.nextBoolean() ? ticks : -ticks);
@@ -253,7 +270,20 @@ class VenueFuzzTest {
             postOnly, mark, hidden);
     }
 
+    private static Instrument instrument(String symbol) {
+        return symbol.equals("AAA") ? AAA : symbol.equals("BBB") ? BBB : CCC;
+    }
+
+    /** Index in the tally of p4's busted buys of the symbol. */
+    private static int bustedBuys(String symbol) {
+        return symbol.equals("AAA") ? 3 : symbol.equals("BBB") ? 4 : 6;
+    }
+
     private static BigDecimal price(Random random, String symbol) {
+        if (symbol.equals("CCC")) {
+            // 18.60 to 21.20: inside and outside the bands around 20.00, 19.00 to 21.00.
+            return new BigDecimal("18.60").add(new BigDecimal("0.20").multiply(BigDecimal.valueOf(random.nextInt(14))));
+        }
         if (symbol.equals("AAA")) {
             // Both of AAA's bands: 9.900 to 9.995 in 0.005, 10.00 to 10.09 in 0.01.
             int n = random.nextInt(30);
@@ -318,7 +348,7 @@ class VenueFuzzTest {
             }
             long net = 0;
             for (Map<String, Long> held : venue.allPositions().values()) net += held.getOrDefault(symbol, 0L);
-            long initial = symbol.equals("AAA") ? 500 : 50;
+            long initial = symbol.equals("AAA") ? 500 : symbol.equals("BBB") ? 50 : 0;
             assertEquals(initial, net, where + ": positions in " + symbol + " must net to the initial holdings");
         }
         boolean fullCheck = step % 25 == 0 || step < 0; // order snapshots are costly; sample them
@@ -350,7 +380,7 @@ class VenueFuzzTest {
                 assertTrue(bid == null || order.price().compareTo(bid.price()) > 0,
                     where + ": short sale resting at or below the bid " + bid + " under the price test " + order);
             }
-            Instrument instrument = order.symbol().equals("AAA") ? AAA : BBB;
+            Instrument instrument = instrument(order.symbol());
             for (BigDecimal price : java.util.Arrays.asList(order.orderType() == OrderType.MIDPOINT_PEG ? order.pegLimit() : order.price(),
                 order.stopPrice())) {
                 // On the grid, with the decimals of the price's own band.
@@ -366,9 +396,19 @@ class VenueFuzzTest {
                     BigDecimal mid = bid.price().add(ask.price()).divide(BigDecimal.valueOf(2));
                     BigDecimal limit = order.pegLimit();
                     expected = limit == null ? mid : order.side() == Side.BUY ? limit.min(mid) : limit.max(mid);
+                    Event.PriceBand band = venue.priceBand(order.symbol());
+                    if (band != null) expected = order.side() == Side.BUY ? expected.min(band.upper()) : expected.max(band.lower());
                 }
                 assertTrue(expected == null ? order.price() == null : order.price() != null && order.price().compareTo(expected) == 0,
                     where + ": midpoint peg at " + order.price() + ", expected " + expected + " (" + bid + " / " + ask + ") " + order);
+            }
+            // Under Limit Up-Limit Down, a working order in the book is inside the bands: a buy at most the
+            // upper band, a sell at least the lower one (stops waiting and orders held for the close are off the book).
+            Event.PriceBand band = venue.priceBand(order.symbol());
+            if (band != null && !order.status().isDone() && order.price() != null && order.triggered() != Boolean.FALSE
+                && order.timeInForce() != TimeInForce.AT_THE_CLOSE) {
+                assertTrue(order.side() == Side.BUY ? order.price().compareTo(band.upper()) <= 0
+                    : order.price().compareTo(band.lower()) >= 0, where + ": order outside the price band " + band + " " + order);
             }
             if (order.minQty() != null && order.bustedQty() == 0 && order.cumQty() > 0) {
                 assertTrue(order.cumQty() >= order.minQty(), where + ": traded less than its minimum " + order);
@@ -394,7 +434,7 @@ class VenueFuzzTest {
             if (event instanceof Event.FillBusted busted) {
                 tally[1] -= busted.quantity();
                 if (busted.participant().equals("p4") && busted.side() == Side.BUY) {
-                    tally[busted.symbol().equals("AAA") ? 3 : 4] += busted.quantity();
+                    tally[bustedBuys(busted.symbol())] += busted.quantity();
                 }
             }
             if (event instanceof Event.TradeBusted busted) {
@@ -450,7 +490,7 @@ class VenueFuzzTest {
         }
         // Position checks keep p4 from going short, except by the buys the venue busted afterwards
         // (counted above, including a bust in this very step).
-        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= -tally[symbol.equals("AAA") ? 3 : 4],
+        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= -tally[bustedBuys(symbol)],
             where + ": p4 short " + symbol + " " + qty));
         for (Map.Entry<Long, BigDecimal[]> entry : stops.entrySet()) {
             OrderView stop = venue.order(entry.getKey());
@@ -465,7 +505,7 @@ class VenueFuzzTest {
         long filled = tally[1];
         long traded = tally[2];
         assertEquals(2 * traded, filled, where + ": every trade not busted has exactly two fills");
-        assertEquals(tally[5], venue.stats("AAA").volume() + venue.stats("BBB").volume(),
+        assertEquals(tally[5], venue.stats("AAA").volume() + venue.stats("BBB").volume() + venue.stats("CCC").volume(),
             where + ": today's volume, without busted trades");
     }
 }

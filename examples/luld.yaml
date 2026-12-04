@@ -1,0 +1,64 @@
+name: Limit Up-Limit Down price bands
+description: >
+  US Limit Up-Limit Down (LULD Plan, Nasdaq Rule 4120(c)(10)). In continuous trading a Tier 1
+  stock above $3 may only trade within 5% of its reference price: at first the previous close,
+  later the mean of the last five minutes' trades once that moves 1% or more. A buy priced above
+  the upper band (a sell below the lower one) rests at the band; a market order stops at it.
+  When the best offer sits at the lower band (or the best bid at the upper one) for 15 seconds,
+  trading pauses for five minutes. The reopening auction must be inside the collars, or the
+  pause is extended by five minutes with a wider collar.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}
+steps:
+  - expect: {events: [{type: PriceBand, reference: "50.00", lower: "47.50", upper: "52.50"}]}
+  - buy: {id: B1, by: MM, qty: 100, price: "49.90"}
+  - sell: {id: S1, by: MM, qty: 100, price: "50.10"}
+  - sell: {id: S2, by: MM, qty: 100, price: "53.00"}
+
+  # A market buy takes 50.10, then stops: 53.00 is above the upper band.
+  - buy: {id: MKT, by: FUND, qty: 200}
+  - expect:
+      trades: [{price: "50.10", qty: 100}]
+      events: [{type: OrderCancelled, id: MKT, reason: PRICE_BAND, cancelledQty: 100}]
+
+  # A sell priced through the lower band is re-priced to it, trades with the bid, and rests at the band.
+  - sell: {id: DUMP, by: SELLER, qty: 300, price: "45.00"}
+  - expect:
+      trades: [{price: "49.90", qty: 100}]
+      events:
+        - {type: OrderRepriced, id: DUMP, oldPrice: "45.00", price: "47.50", limit: "45.00"}
+        - {type: LimitStateChanged, state: LIMIT_DOWN, band: "47.50", pauseAt: "10:00:15"}
+      book: {XYZ: {asks: [["47.50", 200], ["53.00", 100]]}}
+
+  # Buyers take the offer at the band within 15 seconds: the limit state ends, and the reference
+  # moves to the mean of the last five minutes (50.10, 49.90, 47.50) at once.
+  - {at: "10:00:10", buy: {id: B2, by: FUND, qty: 200, price: "47.50"}}
+  - expect:
+      trades: [{price: "47.50", qty: 200}]
+      events:
+        - {type: LimitStateChanged, state: NORMAL}
+        - {type: PriceBand, reference: "49.17", lower: "46.71", upper: "51.63"}
+
+  # Another sell through the band, and nobody buys for 15 seconds: a five-minute pause.
+  - {at: "10:00:20", sell: {id: DUMP2, by: SELLER, qty: 100, price: "40.00"}}
+  - expect: {events: [{type: LimitStateChanged, state: LIMIT_DOWN, band: "46.71", pauseAt: "10:00:35"}]}
+  - at: "10:00:35"
+  - expect:
+      phase: VOLATILITY_INTERRUPTION
+      events:
+        - {type: VolatilityInterruption, range: LULD, price: "46.71", lowerBound: "44.37", upperBound: "51.63", endsAt: "10:05:35"}
+        # There are no bands in the pause: the order works at its own limit in the reopening auction.
+        - {type: OrderRepriced, id: DUMP2, oldPrice: "46.71", price: "40.00"}
+
+  # The auction would reopen at 43.00, below the lower collar: five more minutes, collar 5% lower.
+  - buy: {id: B3, by: FUND, qty: 100, price: "43.00"}
+  - at: "10:05:35"
+  - expect:
+      phase: VOLATILITY_INTERRUPTION
+      events: [{type: VolatilityInterruption, range: LULD, price: "43.00", lowerBound: "42.03", endsAt: "10:10:35"}]
+  - at: "10:10:35"
+  - expect:
+      phase: CONTINUOUS
+      auction: {price: "43.00", volume: 100}
+      events: [{type: PriceBand, reference: "43.00", lower: "40.85", upper: "45.15"}]

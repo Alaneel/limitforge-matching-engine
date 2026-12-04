@@ -58,8 +58,29 @@ public sealed interface Event {
     }
 
     /**
+     * US Limit Up-Limit Down: the price bands continuous trading must stay within, around the
+     * reference price {@code reference}. Sent when they are first set in a session phase and each
+     * time they change. Trades outside them do not happen: orders priced through a band rest at it.
+     */
+    record PriceBand(
+        long seq, LocalTime time, String symbol, BigDecimal reference, BigDecimal lower, BigDecimal upper
+    ) implements Event {
+    }
+
+    /**
+     * The best displayed offer reached the lower band (LIMIT_DOWN) or the best displayed bid the
+     * upper band (LIMIT_UP), or the book left the band (NORMAL). Still in a limit state at
+     * {@code pauseAt}, the symbol pauses for five minutes; null when NORMAL.
+     */
+    record LimitStateChanged(
+        long seq, LocalTime time, String symbol, LimitState state, BigDecimal band, LocalTime pauseAt
+    ) implements Event {
+    }
+
+    /**
      * The venue moved a resting order to another price: a short sale re-priced to one tick above
-     * the best bid under the price test, or back towards its own limit {@code limit}.
+     * the best bid under the price test, an order priced through a Limit Up-Limit Down band re-priced
+     * to it, or either back towards its own limit {@code limit}.
      */
     record OrderRepriced(
         long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol, Side side,
