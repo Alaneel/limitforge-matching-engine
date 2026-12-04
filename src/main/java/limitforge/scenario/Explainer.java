@@ -44,7 +44,8 @@ public final class Explainer {
         boolean done = false;
         boolean waiting = order.stopPrice() != null; // a stop order is off the book until triggered
         for (Event event : venue.events()) {
-            if (done) break;
+            // After the order is done only a busted fill can still change it.
+            if (done && !(event instanceof Event.FillBusted b && b.orderId() == order.orderId())) continue;
             if (event instanceof Event.Trade trade) trades.put(trade.tradeId(), trade);
             if (event instanceof Event.AuctionCompleted auction && auction.symbol().equals(order.symbol())
                 && auction.seq() > acceptedSeq && !waiting) { // a waiting stop takes no part in auctions
@@ -62,10 +63,11 @@ public final class Explainer {
                     + ", while waiting off the book"
                 : describeFor(order, event, trades);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
-            done = endsOrder(order, event);
+            done = done || endsOrder(order, event);
         }
         lines.add("  now: " + order.status() + ", filled " + order.cumQty() + ", leaves " + order.leavesQty()
-            + (order.avgPrice() == null ? "" : ", avg " + order.avgPrice().toPlainString()));
+            + (order.avgPrice() == null ? "" : ", avg " + order.avgPrice().toPlainString())
+            + (order.bustedQty() == null ? "" : ", busted " + order.bustedQty()));
         if (!order.status().isDone()) lines.addAll(whyResting(venue, order));
         return lines;
     }
@@ -100,6 +102,11 @@ public final class Explainer {
             };
             return "filled " + e.quantity() + " @ " + e.price().toPlainString() + " against " + contra + " (" + how
                 + "), leaves " + e.leavesQty();
+        }
+        if (event instanceof Event.FillBusted e && e.orderId() == order.orderId()) {
+            return "fill of " + e.quantity() + " @ " + e.price().toPlainString() + " busted by the venue (trade " + e.tradeId()
+                + "): filled now " + e.cumQty() + "; the quantity is not put back on the book, leaves " + e.leavesQty()
+                + (e.status().isDone() ? ", the order stays " + e.status() : "");
         }
         if (event instanceof Event.OrderReplaced e && e.orderId() == order.orderId()) {
             return "amended (" + e.origClOrdId() + " → " + e.clOrdId() + ") to " + e.quantity() + " @ " + e.price().toPlainString()

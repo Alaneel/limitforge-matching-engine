@@ -520,6 +520,7 @@ final class FixGateway implements Application {
         if (event instanceof Event.OrderCancelled e) return e.participant();
         if (event instanceof Event.OrderReplaced e) return e.participant();
         if (event instanceof Event.OrderTriggered e) return e.participant();
+        if (event instanceof Event.FillBusted e) return e.participant();
         if (event instanceof Event.CancelRejected e) return e.participant();
         return null;
     }
@@ -547,6 +548,21 @@ final class FixGateway implements Application {
             // fills carry none, because standard dictionaries reject other values.
             if (e.liquidity() != limitforge.core.Liquidity.AUCTION) er.setChar(851, e.liquidity() == limitforge.core.Liquidity.MAKER ? '1' : '2');
             er.setString(527, "T" + e.tradeId()); // SecondaryExecID: same on both sides of a trade (TrdMatchID 880 is not in the FIX 4.4 ER)
+            er.setString(17, fillExecId(e.tradeId(), e.side())); // so a later trade cancel can refer to it
+            return er;
+        }
+        if (event instanceof Event.FillBusted e) {
+            // Trade cancel (FIX 4.4 Vol 4 App D J.1): ExecRefID names the busted fill; LastQty and LastPx are 0.
+            Message er = executionReport(venue.order(e.orderId()), 'H', e.clOrdId(), null, event);
+            er.setString(19, fillExecId(e.tradeId(), e.side()));
+            er.setString(31, "0");
+            er.setString(32, "0");
+            er.setString(151, Long.toString(e.leavesQty()));
+            er.setString(14, Long.toString(e.cumQty()));
+            er.setString(6, e.avgPrice() == null ? "0" : e.avgPrice().toPlainString());
+            er.setChar(39, status(e.status()));
+            er.setString(527, "T" + e.tradeId());
+            er.setString(58, "TRADE BUSTED: " + e.quantity() + " @ " + e.price().toPlainString() + " (trade " + e.tradeId() + ")");
             return er;
         }
         if (event instanceof Event.OrderCancelled e) {
@@ -584,6 +600,11 @@ final class FixGateway implements Application {
             return reject;
         }
         return null;
+    }
+
+    /** ExecID of one side's fill in a trade: derived from the trade, so it is the same on every replay. */
+    private static String fillExecId(long tradeId, Side side) {
+        return "T" + tradeId + (side == Side.BUY ? "-B" : "-S");
     }
 
     private static char ordType(OrderType type) {

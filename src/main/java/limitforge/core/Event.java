@@ -92,6 +92,28 @@ public sealed interface Event {
     ) implements Event {
     }
 
+    /**
+     * The venue cancelled a trade after the fact (a trade bust, as for an erroneous trade).
+     * Positions and statistics no longer count it; see {@link FillBusted} for each side's order.
+     */
+    record TradeBusted(
+        long seq, LocalTime time, long tradeId, String symbol, BigDecimal price, long quantity,
+        long buyOrderId, long sellOrderId, String buyer, String seller
+    ) implements Event {
+    }
+
+    /**
+     * One side of a busted trade, as reported to the order's owner: {@code cumQty} and
+     * {@code avgPrice} no longer include it. The quantity is not reinstated, so {@code leavesQty}
+     * is unchanged and a done order keeps its status.
+     */
+    record FillBusted(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol,
+        Side side, long tradeId, BigDecimal price, long quantity, long cumQty, long leavesQty,
+        BigDecimal avgPrice, OrderStatus status
+    ) implements Event {
+    }
+
     /** Best bid and offer after a change. Prices are null when a side is empty. */
     record BookTop(
         long seq, LocalTime time, String symbol, BigDecimal bidPrice, long bidQty,

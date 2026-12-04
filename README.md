@@ -63,6 +63,7 @@ LimitForge is built for the test, not the exchange:
 | Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
 | Self-trade prevention, cancel/replace priority rules, iceberg and stop orders, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
+| Venue-initiated trade busts (ExecType H with ExecRefID; positions and stats corrected) | ✅ | ✗ | varies |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
 | Live session → replayable scenario file | ✅ | ✗ | separate product |
 | Open source, runs offline in one JAR | ✅ (MIT) | ✅ | ✗ |
@@ -207,6 +208,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
 | [risk-checks-and-faults](examples/risk-checks-and-faults.yaml) | collars, max size, position checks, injected rejects, kill switch |
 | [message-throttle](examples/message-throttle.yaml) | per-participant message rate on the virtual clock, recovery after backing off |
+| [trade-bust](examples/trade-bust.yaml) | an erroneous trade busted after the fact: cum quantity drops, nothing reinstated, positions and stats corrected |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
 ## Market model
@@ -223,6 +225,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
 - Optional volatility interruptions (T7 Xetra §9): an execution outside the dynamic or static price
   range starts a call phase and an auction instead; auctions priced out of range are extended.
 - Self-trade prevention decided by the incoming order's mode (as on Binance and Coinbase).
+- Trade busts: the venue can cancel a trade later; orders are not reinstated (as at Xetra, CME
+  and Nasdaq), so CumQty drops while LeavesQty stays.
 - Amend: reducing quantity keeps priority; anything else loses it. Replacing below the filled
   quantity completes the order (FIX 4.4 order state matrices).
 - Optional seeded background flow: a market maker re-quoting around a random-walking mid and

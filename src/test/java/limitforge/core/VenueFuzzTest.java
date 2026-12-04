@@ -40,7 +40,7 @@ class VenueFuzzTest {
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
-            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered")) {
+            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -74,8 +74,13 @@ class VenueFuzzTest {
         Random random = new Random(seed);
         Venue venue = new Venue(config());
         Map<String, List<String>> ids = new HashMap<>();
-        long[] tally = new long[3]; // last checked seq, fill quantity, trade quantity
+        long[] tally = new long[5]; // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB
         Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
+        List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
+        venue.addListener(event -> {
+            if (event instanceof Event.Trade trade) trades.add(trade.tradeId());
+            if (event instanceof Event.TradeBusted busted) trades.remove(busted.tradeId());
+        });
         int nextId = 0;
         LocalTime time = LocalTime.of(8, 0);
         for (int step = 0; step < 1500; step++) {
@@ -86,6 +91,8 @@ class VenueFuzzTest {
             String who = PEOPLE.get(random.nextInt(PEOPLE.size()));
             String symbol = SYMBOLS.get(random.nextInt(SYMBOLS.size()));
             int action = random.nextInt(100);
+            // Now and then the venue busts an earlier trade, in any phase.
+            if (random.nextInt(40) == 0 && !trades.isEmpty()) venue.bust(trades.get(random.nextInt(trades.size())));
             List<String> mine = ids.computeIfAbsent(who, k -> new ArrayList<>());
             if (action < 70 || mine.isEmpty()) {
                 String id = "o" + nextId++;
@@ -169,16 +176,26 @@ class VenueFuzzTest {
             if (order.status().isDone()) {
                 assertEquals(0, order.leavesQty(), where + ": done order with leaves " + order);
             } else {
-                assertEquals(order.quantity(), order.cumQty() + order.leavesQty(), where + ": " + order);
+                long busted = order.bustedQty() == null ? 0 : order.bustedQty();
+                assertEquals(order.quantity(), order.cumQty() + order.leavesQty() + busted, where + ": " + order);
             }
-            assertTrue(order.cumQty() <= order.quantity(), where + ": overfilled " + order);
+            assertTrue(order.cumQty() >= 0 && order.cumQty() <= order.quantity(), where + ": overfilled " + order);
         }
-        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= 0, where + ": p4 short " + symbol));
+        // Position checks keep p4 from going short, except by the buys the venue busted afterwards.
+        venue.positions("p4").forEach((symbol, qty) -> assertTrue(qty >= -tally[symbol.equals("AAA") ? 3 : 4],
+            where + ": p4 short " + symbol + " " + qty));
 
         for (Event event : venue.eventsAfter(tally[0])) {
             assertEquals(tally[0] + 1, event.seq(), where + ": sequence gap");
             tally[0] = event.seq();
             if (event instanceof Event.Fill fill) tally[1] += fill.quantity();
+            if (event instanceof Event.FillBusted busted) {
+                tally[1] -= busted.quantity();
+                if (busted.participant().equals("p4") && busted.side() == Side.BUY) {
+                    tally[busted.symbol().equals("AAA") ? 3 : 4] += busted.quantity();
+                }
+            }
+            if (event instanceof Event.TradeBusted busted) tally[2] -= busted.quantity();
             if (event instanceof Event.Trade trade) {
                 tally[2] += trade.quantity();
                 assertTrue(trade.quantity() > 0, where + ": zero-quantity trade " + trade);
@@ -218,6 +235,7 @@ class VenueFuzzTest {
         }
         long filled = tally[1];
         long traded = tally[2];
-        assertEquals(2 * traded, filled, where + ": every trade has exactly two fills");
+        assertEquals(2 * traded, filled, where + ": every trade not busted has exactly two fills");
+        assertEquals(traded, venue.stats("AAA").volume() + venue.stats("BBB").volume(), where + ": volume excludes busted trades");
     }
 }

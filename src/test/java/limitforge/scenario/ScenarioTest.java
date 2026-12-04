@@ -98,7 +98,7 @@ class ScenarioTest {
     @Test
     void writtenScenariosReadBackToTheSameEvents() {
         for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
-            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml")) {
+            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);
@@ -521,6 +521,65 @@ class ScenarioTest {
         String limit = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "SL2")));
         assertFalse(limit.contains("auction"), limit);
         assertTrue(limit.contains("stop 41.00, while waiting off the book"), limit);
+    }
+
+    @Test
+    void tradeBustEdgeCases() {
+        String yaml = """
+            venue: {start: "09:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+            participants:
+              - {id: SELLER, positionCheck: true, positions: {XYZ: 100}}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - buy: {id: B, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: S, by: SELLER, qty: 100, price: "50.00"}
+              - at: "09:30:00"
+              - expect: {auction: {auction: OPENING, price: "50.00", volume: 100}, positions: {SELLER: {}}}
+              # An auction trade can be busted; the auction price stays the open price.
+              - bust: 1
+              - expect:
+                  stats: {XYZ: {open: "50.00", volume: 0, trades: 0}}
+                  orders: {B: {status: FILLED, cum: 0, busted: 100}, S: {status: FILLED, cum: 0, busted: 100}}
+                  positions: {SELLER: {XYZ: 100}}
+              # The seller's position is back, so position checks allow selling it again.
+              - sell: {id: S2, by: SELLER, qty: 100, price: "51.00"}
+              - expect: {orders: {S2: NEW}}
+              # A stop triggered by a busted trade stays triggered.
+              - buy: {id: STOP, by: ALGO, qty: 10, stop: "51.00", price: "52.00"}
+              - buy: {id: LIFT, by: FUND, qty: 10, price: "51.00"}
+              - bust: 2
+              - expect:
+                  orders: {STOP: {triggered: true, status: FILLED, cum: 10}}
+                  stats: {XYZ: {volume: 10, high: "51.00", low: "51.00", last: "51.00"}}
+              # Busts are allowed after the close.
+              - at: "16:05:00"
+              - bust: {trade: 3}
+              - expect:
+                  events: [{type: TradeBusted, trade: 3}]
+                  stats: {XYZ: {volume: 0, trades: 0, vwap: null}}
+                  positions: {ALGO: {}, SELLER: {XYZ: 100}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        assertNull(result.venue().stats("XYZ").high(), "no trades left, so no high");
+        String explained = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "B")));
+        assertTrue(explained.contains("busted by the venue (trade 1)"), explained);
+        assertTrue(explained.contains("busted 100"), explained);
+
+        String base = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              - sell: {id: S, by: MM, qty: 10, price: "50.00"}
+              - buy: {id: B, by: FUND, qty: 10, price: "50.00"}
+            """;
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(base + "  - bust: 7\n", null)).error().contains("Unknown trade 7"));
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(base + "  - bust: 1\n  - bust: 1\n", null)).error()
+            .contains("already busted"));
+        for (String bad : List.of("bust: 0", "bust: \"1\"", "bust: 1.5", "bust: {trade: 1, by: MM}", "bust: {}")) {
+            ScenarioException e = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(base + "  - " + bad + "\n", null));
+            assertTrue(e.getMessage().contains("step 3.bust"), bad + ": " + e.getMessage());
+        }
     }
 
     @Test

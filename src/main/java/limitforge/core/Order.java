@@ -23,6 +23,8 @@ final class Order {
     long quantity;
     long cumQty;
     long leavesQty;
+    /** Quantity of busted trades: no longer filled, and not put back on the book either. */
+    long bustedQty;
     BigDecimal notional = BigDecimal.ZERO;
     long prioritySeq;
     OrderStatus status = OrderStatus.NEW;
@@ -94,6 +96,22 @@ final class Order {
         status = leavesQty == 0 ? OrderStatus.FILLED : OrderStatus.PARTIALLY_FILLED;
     }
 
+    /**
+     * Takes a busted trade out of the order's executions. The quantity is not reinstated: leaves
+     * stay as they are, and an order that is done stays done with its status.
+     */
+    void bust(long qty, BigDecimal tradePrice) {
+        cumQty -= qty;
+        bustedQty += qty;
+        notional = notional.subtract(tradePrice.multiply(BigDecimal.valueOf(qty)));
+        if (!status.isDone()) status = cumQty == 0 ? OrderStatus.NEW : OrderStatus.PARTIALLY_FILLED;
+    }
+
+    /** Quantity that can no longer be worked: filled, or taken by a busted trade. */
+    long usedQty() {
+        return cumQty + bustedQty;
+    }
+
     BigDecimal avgPrice(int priceScale) {
         if (cumQty == 0) return null;
         return notional.divide(BigDecimal.valueOf(cumQty), priceScale + 4, RoundingMode.HALF_EVEN).stripTrailingZeros();
@@ -103,6 +121,6 @@ final class Order {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice == null ? null : stopPrice.setScale(Math.max(priceScale, 0)),
-            type.isStop() ? !waiting : null);
+            type.isStop() ? !waiting : null, bustedQty == 0 ? null : bustedQty);
     }
 }
