@@ -473,6 +473,48 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void icebergsOverFixShowOnlyTheirPeak() throws Exception {
+        FixClient client = connect("ICY");
+        Message iceberg = newOrder("I1", '2', 300, "100.50");
+        iceberg.setString(111, "100");
+        client.send(iceberg);
+        Message ack = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("100", ack.getString(111), "MaxFloor echoed");
+        assertTrue(post("/steps", "[{\"expect\": {\"book\": {\"asks\": [[\"100.50\", 100]]}}}]").get("ok").asBoolean());
+
+        Message changeFloor = replace("I1", "I2", "300", "100.50");
+        changeFloor.setChar(54, '2');
+        changeFloor.setString(111, "50");
+        client.send(changeFloor);
+        assertTrue(client.next(MsgType.ORDER_CANCEL_REJECT).getString(58).contains("MaxFloor"));
+
+        Message tooBig = newOrder("I3", '2', 100, "100.50");
+        tooBig.setString(111, "100");
+        client.send(tooBig);
+        assertEquals('8', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+    }
+
+    @Test
+    void anOnCloseOrderSentAsOrdTypeBCanBeReplacedTheSameWay() throws Exception {
+        FixClient old = new FixClient("OLD-LOC", live.fixPort(), "FIX.4.2");
+        clients.add(old);
+        Message onClose = newOrder("C1", '1', 10, "99.00");
+        onClose.setChar(21, '1');
+        onClose.setChar(40, 'B');
+        onClose.removeField(59);
+        old.send(onClose);
+        old.next(MsgType.EXECUTION_REPORT);
+        Message replace = replace("C1", "C2", "20", "99.00");
+        replace.setChar(21, '1');
+        replace.setChar(40, 'B');
+        replace.removeField(59);
+        old.send(replace);
+        Message replaced = old.next(MsgType.EXECUTION_REPORT);
+        assertEquals('5', replaced.getChar(150));
+        assertEquals("20", replaced.getString(38));
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");

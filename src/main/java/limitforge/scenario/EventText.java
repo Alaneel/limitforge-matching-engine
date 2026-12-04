@@ -34,6 +34,10 @@ public final class EventText {
             return e.participant() + " " + e.origClOrdId() + " → " + e.clOrdId() + " amended to " + e.quantity() + " @ "
                 + price(e.price()) + (e.priorityKept() ? " (keeps priority)" : " (loses priority)");
         }
+        if (event instanceof Event.PeakRefreshed e) {
+            return e.participant() + " " + e.clOrdId() + " iceberg shows a new peak of " + e.displayed() + " @ " + price(e.price())
+                + " (" + e.hidden() + " hidden, back of the queue)";
+        }
         if (event instanceof Event.CancelRejected e) {
             return e.participant() + " " + e.responseTo().name().toLowerCase() + " of " + e.origClOrdId() + " rejected "
                 + e.code() + ": " + e.text();

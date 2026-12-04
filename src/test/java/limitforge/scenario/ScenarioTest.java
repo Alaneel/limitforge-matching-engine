@@ -266,6 +266,16 @@ class ScenarioTest {
     }
 
     @Test
+    void icebergsSurviveWritingAndReading() {
+        Scenario original = ScenarioParser.parse(java.nio.file.Path.of("examples/iceberg-orders.yaml"));
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("display: 100"), written);
+        Scenario reread = ScenarioParser.parse(written, null);
+        assertTrue(ScenarioRunner.run(reread).passed());
+        assertEquals(ScenarioRunner.run(original).venue().events(), ScenarioRunner.run(reread).venue().events());
+    }
+
+    @Test
     void twoFlowsCannotShareAParticipant() {
         String yaml = """
             venue: {start: "09:31:00"}

@@ -36,7 +36,7 @@ class VenueFuzzTest {
         for (String required : List.of("Trade", "OrderReplaced", "CancelRejected", "AuctionIndication",
             "AuctionCompleted:OPENING", "AuctionCompleted:CLOSING", "AuctionCompleted:REOPENING",
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
-            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected")) {
+            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "PeakRefreshed")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -116,8 +116,12 @@ class VenueFuzzTest {
             : kind < 92 ? TimeInForce.AT_THE_CLOSE
             : TimeInForce.AT_THE_OPEN;
         boolean market = random.nextInt(10) == 0;
+        long lot = symbol.equals("AAA") ? 10 : 1;
+        // Some resting limit orders are icebergs with a random peak smaller than the order.
+        long display = !market && (tif == TimeInForce.DAY || tif == TimeInForce.GTC) && qty > lot && qty % lot == 0
+            && random.nextInt(5) == 0 ? lot * (1 + random.nextInt((int) (qty / lot) - 1)) : 0;
         return new NewOrder(who, id, symbol, side, market ? OrderType.MARKET : OrderType.LIMIT, tif, qty,
-            market ? null : price(random, symbol), null);
+            market ? null : price(random, symbol), null, display);
     }
 
     private static BigDecimal price(Random random, String symbol) {

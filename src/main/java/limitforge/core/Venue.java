@@ -183,6 +183,15 @@ public final class Venue {
             return reject(request, RejectCode.EXCEEDS_MAX_QUANTITY,
                 "Quantity exceeds the limit of " + participant.maxOrderQty());
         }
+        if (request.displayQty() != 0) {
+            String problem = request.displayQty() < 0 || request.displayQty() % instrument.lotSize() != 0
+                ? "Display quantity must be a positive multiple of the lot size " + instrument.lotSize()
+                : request.displayQty() >= request.quantity() ? "Display quantity must be less than the order quantity"
+                : request.orderType() != OrderType.LIMIT ? "Only limit orders can be icebergs"
+                : request.timeInForce() == TimeInForce.IOC || request.timeInForce() == TimeInForce.FOK
+                    ? "Immediate-or-cancel and fill-or-kill orders cannot be icebergs" : null;
+            if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
+        }
         String tifProblem = tifProblem(state, request);
         if (tifProblem != null) {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
@@ -200,7 +209,7 @@ public final class Venue {
             : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
             request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
-            now, nextPriority++);
+            now, nextPriority++, request.displayQty());
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.side == Side.SELL && participant.positionCheck()) reserve(order, order.leavesQty);
@@ -226,7 +235,10 @@ public final class Venue {
             if (order.isMarket()) terminate(order, CancelReason.NO_LIQUIDITY, null);
             else if (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK) {
                 terminate(order, CancelReason.IOC_REMAINDER, null);
-            } else state.book.add(order);
+            } else {
+                order.showPeak(); // a partly filled iceberg rests with a fresh peak
+                state.book.add(order);
+            }
         }
         publishMarketData(state);
         return view(order);
@@ -347,7 +359,12 @@ public final class Venue {
         }
         order.quantity = newQuantity;
         order.leavesQty = newLeaves;
-        if (!keepsPriority) order.prioritySeq = nextPriority++;
+        if (!keepsPriority) {
+            order.prioritySeq = nextPriority++;
+            order.showPeak();
+        } else if (order.isIceberg()) {
+            order.peak = Math.min(order.peak, order.leavesQty);
+        }
         emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
             order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status));
         if (order.held) {
@@ -589,6 +606,9 @@ public final class Venue {
             if (executed != result.volume()) {
                 throw new IllegalStateException("auction allocated " + executed + " but determined " + result.volume());
             }
+            // Auctions execute icebergs' full quantity; whatever is left shows a fresh peak and keeps its priority.
+            for (Order order : buys) if (order.isIceberg() && order.isWorking()) order.showPeak();
+            for (Order order : sells) if (order.isIceberg() && order.isWorking()) order.showPeak();
             if (type == AuctionType.OPENING) state.openPrice = price;
             if (type == AuctionType.CLOSING) state.closePrice = price;
         }
@@ -644,9 +664,10 @@ public final class Venue {
                     default -> throw new IllegalStateException("unexpected STP mode " + order.stpMode);
                 }
             }
-            long qty = Math.min(order.leavesQty, resting.leavesQty);
+            long qty = Math.min(order.leavesQty, resting.displayed());
             if (order.side == Side.BUY) trade(state, order, resting, levelPrice, qty, Side.BUY, null);
             else trade(state, resting, order, levelPrice, qty, Side.SELL, null);
+            if (resting.isWorking() && resting.isIceberg() && resting.peak == 0) refreshPeak(state, resting);
         }
     }
 
@@ -693,6 +714,16 @@ public final class Venue {
             emitFill(buy, tradeId, price, qty, buyLiquidity, scale);
             emitFill(sell, tradeId, price, qty, sellLiquidity, scale);
         }
+    }
+
+    /** A used-up iceberg peak is replaced by a new one at the back of the queue (LSE, CME, Binance style). */
+    private void refreshPeak(InstrumentState state, Order order) {
+        state.book.remove(order);
+        order.showPeak();
+        order.prioritySeq = nextPriority++;
+        state.book.add(order);
+        emit(new Event.PeakRefreshed(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol, order.side,
+            order.price, order.peak, order.leavesQty - order.peak));
     }
 
     private void emitFill(Order order, long tradeId, BigDecimal price, long qty, Liquidity liquidity, int scale) {

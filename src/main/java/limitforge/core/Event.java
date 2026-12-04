@@ -16,6 +16,16 @@ public sealed interface Event {
     /** The symbol the event belongs to. */
     String symbol();
 
+    /**
+     * An iceberg order's peak was used up in continuous trading and a new one is shown. The order
+     * goes to the back of the queue at its price.
+     */
+    record PeakRefreshed(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol, Side side,
+        BigDecimal price, long displayed, long hidden
+    ) implements Event {
+    }
+
     /** Phase of one instrument changed. */
     record PhaseChanged(long seq, LocalTime time, String symbol, Phase phase) implements Event {
     }

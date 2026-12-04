@@ -19,5 +19,6 @@ public enum RejectCode {
     UNKNOWN_ORDER,
     TOO_LATE,
     NOT_REPLACEABLE,
+    INVALID_DISPLAY_QTY,
     INJECTED
 }

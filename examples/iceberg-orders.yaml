@@ -1,0 +1,60 @@
+name: Iceberg orders
+description: >
+  An iceberg shows only its peak. When the peak trades away in continuous trading, a new peak is
+  shown at the back of the queue at that price (as on LSE, CME and Binance), so an order that
+  sweeps the level alternates between the iceberg and the orders behind it. Auctions execute the
+  full quantity, hidden part included.
+venue: {start: "10:00:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", lot: 10}
+steps:
+  - sell: {id: ICE, by: HIDDEN, qty: 500, price: "50.00", display: 100}
+  - sell: {id: S2, by: MM, qty: 100, price: "50.00"}
+  - expect:
+      book: {asks: [["50.00", 200]]}           # 100 of the iceberg + 100 behind it
+      orders: {ICE: {ahead: 0, display: 100}, S2: {ahead: 100}}
+
+  # 150 takes the iceberg's peak, then 50 from S2; the iceberg's new peak queues behind S2.
+  - buy: {id: B1, by: ALGO, qty: 150, price: "50.00"}
+  - expect:
+      trades:
+        - {qty: 100, seller: HIDDEN}
+        - {qty: 50, seller: MM}
+      events:
+        - {type: PeakRefreshed, clOrdId: ICE, displayed: 100, hidden: 300}
+      book: {asks: [["50.00", 150]]}
+      orders: {S2: {leaves: 50, ahead: 0}, ICE: {leaves: 400, ahead: 50}}
+
+  # A larger order works through the level: S2's 50, then peak after peak of the iceberg.
+  - buy: {id: B2, by: ALGO, qty: 400, price: "50.00"}
+  - expect:
+      trades:
+        - {qty: 50, seller: MM}
+        - {qty: 100, seller: HIDDEN}
+        - {qty: 100, seller: HIDDEN}
+        - {qty: 100, seller: HIDDEN}
+        - {qty: 50, seller: HIDDEN}
+      orders: {B2: FILLED, ICE: {leaves: 50}}
+      book: {asks: [["50.00", 50]]}
+
+  # Validation: the peak must be smaller than the order and a whole number of lots.
+  - sell: {id: BAD1, by: HIDDEN, qty: 100, price: "50.10", display: 100}
+  - sell: {id: BAD2, by: HIDDEN, qty: 100, price: "50.10", display: 15}
+  - sell: {id: BAD3, by: HIDDEN, qty: 100, price: "50.10", display: 10, tif: IOC}
+  - expect:
+      rejects:
+        - {clOrdId: BAD1, code: INVALID_DISPLAY_QTY}
+        - {clOrdId: BAD2, code: INVALID_DISPLAY_QTY}
+        - {clOrdId: BAD3, code: INVALID_DISPLAY_QTY}
+
+  # In the closing auction the whole iceberg counts: 300 shown as 50 still pairs with 250.
+  - sell: {id: ICE2, by: HIDDEN, qty: 300, price: "50.20", display: 50}
+  - at: "16:00:00"
+  - buy: {id: MOC, by: FUND, qty: 300, tif: MOC}
+  - expect:
+      book: {asks: [["50.00", 50], ["50.20", 50]]}
+      indication: {price: "50.20", paired: 300}
+  - at: "16:05:00"
+  - expect:
+      auction: {auction: CLOSING, price: "50.20", volume: 300}
+      orders: {MOC: FILLED, ICE: FILLED, ICE2: {cum: 250, status: EXPIRED}}
