@@ -809,6 +809,62 @@ class ScenarioTest {
     }
 
     @Test
+    void anAuctionTradeThatStartsThePriceTestFinishesTheAuctionFirst() {
+        String yaml = """
+            venue: {start: "09:00:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - sell: {id: M1, by: MM, qty: 100}
+              - sell: {id: MS, by: FUND, qty: 100, short: true}
+              - buy: {id: B, by: BUYER, qty: 200, price: "45.00"}
+              # The opening auction at 45.00 is 10% below the previous close: it completes, then the test starts.
+              - at: "09:30:00"
+              - expect:
+                  orders: {M1: FILLED, MS: FILLED, B: FILLED}
+                  events:
+                    - {type: Trade, quantity: 100}
+                    - {type: Trade, quantity: 100}
+                    - {type: ShortSaleRestricted, price: "45.00"}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
+    void shortSaleCasesFromTheReview() {
+        String yaml = """
+            venue: {start: "09:30:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              # A market-on-close short sale held off the book is cancelled when the test starts.
+              - sell: {id: MOC, by: FUND, qty: 100, tif: MOC, short: true}
+              - restrictShortSales: XYZ
+              - expect: {orders: {MOC: CANCELLED}, events: [{type: OrderCancelled, id: MOC, reason: SHORT_SALE_PRICE_TEST}]}
+              - buy: {id: B, by: MM, qty: 100, price: "49.00", tif: GTC}
+              - sell: {id: SS, by: FUND, qty: 100, price: "48.00", tif: GTC, short: true}
+              - expect: {orders: {SS: {price: "49.01"}}}
+              # Restating the price the venue gave it keeps its own limit: it still follows the bid down.
+              - amend: {id: SS, by: FUND, as: SS2, price: "49.01", qty: 90}
+              - buy: {id: LOWER, by: MM, qty: 10, price: "48.50", tif: GTC}
+              - cancel: {id: B, by: MM}
+              - expect: {orders: {SS2: {price: "48.51", qty: 90}}}
+              # A post-only amend is judged at the price asked for, as a new order is.
+              - sell: {id: PO, by: FUND, qty: 10, price: "49.50", short: true, postOnly: true}
+              - amend: {id: PO, by: FUND, as: PO2, price: "48.00"}
+              - expect: {events: [{type: CancelRejected, code: WOULD_TAKE_LIQUIDITY}], orders: {PO: {price: "49.50"}}}
+              - buy: {id: B2, by: MM, qty: 100, price: "48.50", tif: GTC}
+              - expect: {orders: {SS2: {price: "48.51", cum: 0}}}
+              # Day 3, starting in continuous trading: back at its own limit 48.00, it trades with the 48.50 bids.
+              - nextDay: true
+              - nextDay: true
+              - expect:
+                  orders: {SS2: {status: FILLED, cum: 90, avgPx: "48.5", price: "48.00"}, LOWER: FILLED, B2: {cum: 80}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
     void inACallPhaseShortSalesRestAboveTheLastContinuousBid() {
         String yaml = """
             venue: {start: "09:30:00"}

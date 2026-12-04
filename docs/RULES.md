@@ -306,7 +306,9 @@ price. It can also be started by the operator (`restrictShortSales: XYZ`), as th
 market would. It applies for the rest of that day and the whole next trading day
 (`ShortSaleRestricted`, with the day it holds through; `/state` shows `shortSaleRestricted`).
 A further trigger on the next day extends it by a day. Busts and corrections neither start nor
-lift it. A trade that triggers it does not affect the rest of the incoming order that made it.
+lift it. It starts once the incoming order or auction that made the triggering trade is done, so
+the rest of that order and that auction are not affected. FIX 4.4 has no field for it, so FIX
+sessions are not told; `/state` and the event log show it.
 
 While it applies, a short sale (not exempt) may not trade at or below the best bid. Following
 Nasdaq's handling:
@@ -315,7 +317,9 @@ Nasdaq's handling:
   (`OrderRepriced`; FIX ExecType D, ExecRestatementReason 3). As the bid falls, the order follows
   it down, always one tick above, until it is back at its own limit. With no bid at all it stays
   where it is. Each move is a new price, so a new place in the queue. An amend to a price at or
-  below the bid is accepted one tick above it.
+  below the bid is accepted one tick above it; an amend that restates the price the venue gave
+  it (as FIX clients resend Price) keeps its own limit. A post-only short sale is judged at the
+  price asked for, new or amended: at or below the bid it is refused (`WOULD_TAKE_LIQUIDITY`).
 - In a call phase (auction, halt, volatility interruption) the bid is the one when continuous
   trading last stopped: short sales are kept one tick above it, so they cannot trade in an
   auction that uncrosses at or below it.
@@ -323,10 +327,12 @@ Nasdaq's handling:
   (`SHORT_SALE_PRICE_TEST`); it is not re-priced. (Every bid is at or below the best bid, so
   nothing in the book could trade with it.)
 - A market short sale is refused (`SHORT_SALE_PRICE_TEST`): there is no limit to re-price. One
-  already waiting for an auction when the test starts is cancelled, as is a stop market short
-  sale when it triggers. (Nasdaq re-prices market short sales instead.)
+  already waiting for an auction when the test starts (in the book, or a market-on-close order
+  held for the closing call) is cancelled, as is a stop market short sale when it triggers.
+  (Nasdaq re-prices market short sales instead.)
 - When the test no longer applies, re-priced orders go back to their own limit at the start of
-  the day.
+  the day. If the day starts in continuous trading, one whose limit reaches the bid trades then,
+  as an amend to that price would.
 
 The best bid is this venue's own; a real venue uses the national best bid across markets.
 

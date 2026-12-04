@@ -578,14 +578,7 @@ public final class Venue {
             }
             newPrice = state.instrument.normalise(price);
         }
-        BigDecimal newOwnLimit = price == null ? order.ownLimit : null;
-        if (price != null && order.shortSale == ShortSale.SHORT && !order.waiting && restricted(state)) {
-            BigDecimal floor = shortSaleFloor(state);
-            if (floor != null && newPrice.compareTo(floor) < 0) {
-                newOwnLimit = newPrice; // accepted at one tick above the best bid, as a new order would be
-                newPrice = floor;
-            }
-        }
+        // The price asked for decides, as for a new order: before any short sale re-pricing.
         if (order.postOnly && state.phase == Phase.CONTINUOUS && newPrice.compareTo(order.price) != 0) {
             BigDecimal contra = state.book.bestPrice(order.side.opposite());
             if (contra != null && crosses(order.side, newPrice, contra)) {
@@ -593,6 +586,15 @@ public final class Venue {
                     "Post-only order at " + newPrice.toPlainString() + " would trade against the best "
                         + (order.side == Side.BUY ? "offer " : "bid ") + contra.toPlainString());
                 return;
+            }
+        }
+        // Restating the price the venue gave it (as FIX clients do) keeps a re-priced short sale's own limit.
+        BigDecimal newOwnLimit = price == null || newPrice.compareTo(order.price) == 0 ? order.ownLimit : null;
+        if (price != null && order.shortSale == ShortSale.SHORT && !order.waiting && restricted(state)) {
+            BigDecimal floor = shortSaleFloor(state);
+            if (floor != null && newPrice.compareTo(floor) < 0) {
+                newOwnLimit = newPrice; // accepted at one tick above the best bid, as a new order would be
+                newPrice = floor;
             }
         }
         Participant owner = participants.get(participant);
@@ -765,6 +767,7 @@ public final class Venue {
             state.lastIndication = null;
             state.tradePrices.clear();
             changePhase(state, schedulePhase);
+            restoreShortSales(state);
             publishMarketData(state);
         }
         for (FlowState flow : flows) flow.next = firstTick(flow.spec);
@@ -1272,19 +1275,56 @@ public final class Venue {
      * sale price test for the rest of the day and the next trading day.
      */
     private void checkShortSaleTrigger(InstrumentState state, BigDecimal price) {
-        if (state.previousClose == null || state.shortSaleTestThrough > day) return;
+        if (state.previousClose == null || state.shortSaleTestThrough > day || state.triggeredAt != null) return;
         if (price.compareTo(state.previousClose.multiply(new BigDecimal("0.9"))) > 0) return;
-        startShortSaleTest(state, price);
+        // Started once the order or auction that traded is done (at the next market data update), so
+        // it never changes the book in the middle of matching or an uncross.
+        state.triggeredAt = price;
     }
 
     private void startShortSaleTest(InstrumentState state, BigDecimal price) {
         state.shortSaleTestThrough = day + 1;
         emit(new Event.ShortSaleRestricted(seq(), now, state.instrument.symbol(), price,
             price == null ? null : state.previousClose, state.shortSaleTestThrough));
-        // A market short sale waiting for an auction has no price to keep above the bid.
-        for (Order order : state.book.marketOrders(Side.SELL)) {
-            if (order.shortSale == ShortSale.SHORT) terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+        // A market short sale waiting for an auction (in the book, or held for the close) has no price to keep above the bid.
+        List<Order> waiting = new ArrayList<>(state.book.marketOrders(Side.SELL));
+        waiting.addAll(state.heldForClose.values());
+        for (Order order : waiting) {
+            if (order.shortSale == ShortSale.SHORT && order.isMarket() && order.isWorking()) {
+                terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+            }
         }
+    }
+
+    /**
+     * The price test no longer applies: re-priced short sales go back to their own limit. In
+     * continuous trading one whose limit reaches the bid trades, as an amend to that price would.
+     */
+    private void restoreShortSales(InstrumentState state) {
+        if (restricted(state)) return;
+        boolean traded = false;
+        for (Order order : state.book.limitOrders(Side.SELL)) {
+            if (order.ownLimit == null || !order.isWorking() || !state.book.contains(order)) continue;
+            BigDecimal old = order.price;
+            BigDecimal limit = order.ownLimit;
+            state.book.remove(order);
+            order.price = limit;
+            order.ownLimit = null;
+            order.prioritySeq = nextPriority++;
+            order.showPeak();
+            emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
+                order.side, old, limit, limit));
+            Breach breach = null;
+            if (state.phase == Phase.CONTINUOUS) {
+                long before = order.leavesQty;
+                breach = matchAggressor(state, order);
+                traded |= order.leavesQty != before;
+                order.showPeak();
+            }
+            if (order.isWorking()) state.book.add(order);
+            if (breach != null && order.isWorking()) interrupt(state, AuctionType.VOLATILITY, breach);
+        }
+        if (traded) triggerStops(state);
     }
 
     /** The lowest price a short sale may rest at under the price test: one tick above the bid; null if there is no bid. */
@@ -1315,10 +1355,9 @@ public final class Venue {
      * orders go back to their own limit. Each move is a new price, so a new place in the queue.
      */
     private void repriceShortSales(InstrumentState state) {
-        if (state.repricing) return;
-        boolean restricted = restricted(state);
-        BigDecimal floor = restricted ? shortSaleFloor(state) : null;
-        if (restricted && floor == null) return; // no bid to keep above: orders stay where they are
+        if (state.repricing || !restricted(state)) return; // restored when a day starts: restoreShortSales
+        BigDecimal floor = shortSaleFloor(state);
+        if (floor == null) return; // no bid to keep above: orders stay where they are
         List<Order> moves = new ArrayList<>();
         for (Order order : state.book.limitOrders(Side.SELL)) {
             if (order.shortSale != ShortSale.SHORT) continue;
@@ -1523,6 +1562,11 @@ public final class Venue {
     }
 
     private void publishTop(InstrumentState state) {
+        if (state.triggeredAt != null) {
+            BigDecimal price = state.triggeredAt;
+            state.triggeredAt = null;
+            startShortSaleTest(state, price);
+        }
         repriceShortSales(state);
         OrderBook book = state.book;
         BigDecimal bid = book.bestPrice(Side.BUY);
@@ -1836,6 +1880,8 @@ public final class Venue {
         BigDecimal previousClose;
         /** The short sale price test applies until the end of this trading day; 0 if it never has. */
         int shortSaleTestThrough;
+        /** A trade that starts the short sale price test once the current order or auction is done. */
+        BigDecimal triggeredAt;
         /** The best bid when continuous trading last ended: re-pricing short sales in a call phase. */
         BigDecimal lastContinuousBid;
         boolean repricing;
