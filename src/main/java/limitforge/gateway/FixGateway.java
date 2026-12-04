@@ -56,6 +56,7 @@ final class FixGateway implements Application {
     private final Map<String, SessionID> sessions = new ConcurrentHashMap<>();
     private final Map<String, Long> ackDelays = new ConcurrentHashMap<>();
     private final Map<String, Integer> drops = new ConcurrentHashMap<>();
+    private final Map<String, Integer> duplicates = new ConcurrentHashMap<>();
     private final Map<String, java.util.ArrayDeque<Pending>> pending = new java.util.HashMap<>();
     private final ScheduledExecutorService outbound = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "limitforge-fix-out");
@@ -139,6 +140,16 @@ final class FixGateway implements Application {
         else drops.put(participant, count);
     }
 
+    /**
+     * Fault injection: send each of the participant's next {@code count} order-entry responses
+     * twice. The copy follows the original with the same body (same ExecID) and PossResend (97)=Y,
+     * as a venue or gateway recovering from a failure may do; clients must recognise it by ExecID.
+     */
+    void duplicateNext(String participant, int count) {
+        if (count <= 0) duplicates.remove(participant);
+        else duplicates.put(participant, count);
+    }
+
     boolean connected(String participant) {
         return sessions.containsKey(participant);
     }
@@ -156,23 +167,32 @@ final class FixGateway implements Application {
         return true;
     }
 
-    private boolean dropped(String participant, Message message) {
-        if (drops.isEmpty()) return false;
+    /** ExecutionReport (other than a status answer), OrderCancelReject or OrderMassCancelReport. */
+    private static boolean orderEntryResponse(Message message) {
         try {
             String type = message.getHeader().getString(MsgType.FIELD);
-            boolean orderEntry = (MsgType.EXECUTION_REPORT.equals(type) && message.getChar(150) != 'I')
+            return (MsgType.EXECUTION_REPORT.equals(type) && message.getChar(150) != 'I')
                 || MsgType.ORDER_CANCEL_REJECT.equals(type) || MsgType.ORDER_MASS_CANCEL_REPORT.equals(type);
-            if (!orderEntry) return false;
         } catch (FieldNotFound e) {
             return false;
         }
-        boolean[] drop = {false};
-        drops.computeIfPresent(participant, (p, left) -> {
-            drop[0] = true;
+    }
+
+    /** Uses up one of the participant's injected faults of this kind, if any is left and the message qualifies. */
+    private static boolean take(Map<String, Integer> faults, String participant, Message message) {
+        if (faults.isEmpty() || !orderEntryResponse(message)) return false;
+        boolean[] taken = {false};
+        faults.computeIfPresent(participant, (p, left) -> {
+            taken[0] = true;
             return left > 1 ? left - 1 : null;
         });
-        if (drop[0]) log.info("fault injection: dropped {} to {}", message, participant);
-        return drop[0];
+        return taken[0];
+    }
+
+    private boolean dropped(String participant, Message message) {
+        boolean drop = take(drops, participant, message);
+        if (drop) log.info("fault injection: dropped {} to {}", message, participant);
+        return drop;
     }
 
     // ------------------------------------------------------------------ session callbacks
@@ -480,12 +500,19 @@ final class FixGateway implements Application {
      */
     void deliver(String participant, SessionID sessionId, Message message) {
         if (dropped(participant, message)) return;
+        Message copy = null;
+        if (take(duplicates, participant, message)) {
+            copy = (Message) message.clone();
+            copy.getHeader().setBoolean(97, true); // PossResend
+            log.info("fault injection: duplicated {} to {}", message, participant);
+        }
         long delay = TimeUnit.MILLISECONDS.toNanos(ackDelays.getOrDefault(participant, 0L));
         synchronized (pending) {
             java.util.ArrayDeque<Pending> queue = pending.computeIfAbsent(participant, p -> new java.util.ArrayDeque<>());
             long due = System.nanoTime() + delay;
             if (!queue.isEmpty() && queue.peekLast().due() > due) due = queue.peekLast().due();
             queue.addLast(new Pending(due, sessionId, message));
+            if (copy != null) queue.addLast(new Pending(due, sessionId, copy));
             outbound.schedule(() -> drain(participant), due - System.nanoTime(), TimeUnit.NANOSECONDS);
         }
     }

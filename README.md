@@ -147,6 +147,10 @@ curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by"
 ```
 
 ```bash
+curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "duplicateNext": 1}' # send the next report twice (PossResend)
+```
+
+```bash
 curl -X POST localhost:8080/faults -H 'Content-Type: application/json' -d '{"by": "MY-ALGO", "disconnect": true}'  # drop the connection
 ```
 
