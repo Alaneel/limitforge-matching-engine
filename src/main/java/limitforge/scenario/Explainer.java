@@ -97,6 +97,7 @@ public final class Explainer {
                 case EXPIRED -> "day order expired at the close";
                 case ADMIN -> "cancelled by the venue operator";
                 case CANCEL_ON_DISCONNECT -> "owner's session disconnected";
+                case MASS_CANCEL -> "owner's mass cancel request";
             };
         }
         if (event instanceof Event.CancelRejected e && e.participant().equals(order.participant())

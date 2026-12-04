@@ -267,10 +267,13 @@ public final class ScenarioParser {
             }
             case "cancelAll" -> {
                 if (node.isTextual()) return new Command.CancelAll(node.asText(), null);
-                checkKeys(node, path, Set.of("by", "reason"));
+                checkKeys(node, path, Set.of("by", "reason", "symbol", "side"));
                 JsonNode reason = node.path("reason");
+                JsonNode side = node.path("side");
                 return new Command.CancelAll(required(node, "by", path).asText(), reason.isMissingNode() ? null
-                    : parseEnum(limitforge.core.CancelReason.class, reason.asText(), path + ".reason"));
+                    : parseEnum(limitforge.core.CancelReason.class, reason.asText(), path + ".reason"),
+                    node.hasNonNull("symbol") ? node.get("symbol").asText() : null,
+                    side.isMissingNode() ? null : parseEnum(limitforge.core.Side.class, side.asText(), path + ".side"));
             }
             case "expect" -> {
                 if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping");

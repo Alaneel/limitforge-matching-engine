@@ -109,8 +109,9 @@ java -jar target/limitforge.jar serve --venue examples/closing-auction-imbalance
 or with Docker: `docker compose up`.
 
 - **FIX 4.4** on port 9876. TargetCompID `LIMITFORGE`; your SenderCompID is your participant id.
-  NewOrderSingle (D), OrderCancelRequest (F) and OrderCancelReplaceRequest (G) in; ExecutionReport (8)
-  and OrderCancelReject (9) out. Both sides of a trade carry the same SecondaryExecID (527).
+  NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H)
+  and OrderMassCancelRequest (q) in; ExecutionReport (8), OrderCancelReject (9) and
+  OrderMassCancelReport (r) out. Both sides of a trade carry the same SecondaryExecID (527).
   MarketDataRequest (V) subscribes to full-refresh snapshots (W): book depth with order counts,
   trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance during auctions.
 - **HTTP control API** on port 8080. `POST /steps` takes the same steps as a scenario file — your

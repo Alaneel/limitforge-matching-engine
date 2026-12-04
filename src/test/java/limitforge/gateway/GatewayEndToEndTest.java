@@ -244,6 +244,103 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void orderStatusRequestsReportTheCurrentStateOfAnyOfTheOrdersIds() throws Exception {
+        FixClient client = connect("OMS");
+        client.send(newOrder("Q1", '1', 100, "99.00"));
+        Message ack = client.next(MsgType.EXECUTION_REPORT);
+        client.send(replace("Q1", "Q1-r", "80", "99.00"));
+        assertEquals('5', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        String journal = text("/journal");
+
+        client.send(statusRequest("Q1", null, "R1"));         // the original ClOrdID still finds the order
+        Message status = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('I', status.getChar(150));
+        assertEquals('0', status.getChar(39));
+        assertEquals("R1", status.getString(790));
+        assertEquals("Q1-r", status.getString(11), "the order's current ClOrdID");
+        assertEquals(ack.getString(37), status.getString(37));
+        assertEquals("80", status.getString(151));
+
+        client.send(statusRequest("whatever", ack.getString(37), null)); // OrderID wins
+        assertEquals("Q1-r", client.next(MsgType.EXECUTION_REPORT).getString(11));
+
+        client.send(statusRequest("NOPE", null, "R3"));
+        Message unknown = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('I', unknown.getChar(150));
+        assertEquals('8', unknown.getChar(39));
+        assertEquals("R3", unknown.getString(790));
+
+        FixClient other = connect("OTHER");
+        other.send(statusRequest("x", ack.getString(37), null)); // someone else's order is unknown to you
+        assertEquals('8', other.next(MsgType.EXECUTION_REPORT).getChar(39));
+        assertEquals(steps(journal), steps(text("/journal")), "status requests are read-only and not journaled");
+    }
+
+    @Test
+    void massCancelByInstrumentAndSideThenEverything() throws Exception {
+        FixClient client = connect("MM");
+        client.send(newOrder("B1", '1', 10, "99.00"));
+        client.send(newOrder("B2", '1', 10, "98.00"));
+        client.send(newOrder("S1", '2', 10, "101.00"));
+        for (int i = 0; i < 3; i++) assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+        client.send(massCancel("MC1", '1', "DEMO", '1'));
+        List<String> cancelled = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            Message er = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('4', er.getChar(150));
+            cancelled.add(er.getString(11));
+        }
+        assertEquals(List.of("B1", "B2"), cancelled);
+        Message report = client.next(MsgType.ORDER_MASS_CANCEL_REPORT);
+        assertEquals("MC1", report.getString(11));
+        assertEquals('1', report.getChar(531));
+        assertEquals(2, report.getInt(533));
+
+        client.send(massCancel("MC2", '7', null, null));
+        assertEquals("S1", client.next(MsgType.EXECUTION_REPORT).getString(11));
+        assertEquals(1, client.next(MsgType.ORDER_MASS_CANCEL_REPORT).getInt(533));
+
+        client.send(massCancel("MC3", '7', null, null));
+        assertEquals(0, client.next(MsgType.ORDER_MASS_CANCEL_REPORT).getInt(533), "nothing left to cancel");
+
+        client.send(massCancel("MC4", '1', "NOPE", null));
+        Message rejected = client.next(MsgType.ORDER_MASS_CANCEL_REPORT);
+        assertEquals('0', rejected.getChar(531));
+        assertEquals('1', rejected.getChar(532));
+
+        String journal = text("/journal");
+        assertTrue(journal.contains("cancelAll"), journal);
+        assertTrue(journal.contains("MASS_CANCEL"), journal);
+        JsonNode order = awaitOrder("MM", "B1", "CANCELLED");
+        assertTrue(order.get("explanation").toString().contains("mass cancel"), order.toString());
+    }
+
+    private static String steps(String journal) {
+        return journal.substring(journal.indexOf("steps:"));
+    }
+
+    private static Message statusRequest(String clOrdId, String orderId, String reqId) {
+        quickfix.fix44.OrderStatusRequest request = new quickfix.fix44.OrderStatusRequest();
+        request.setString(11, clOrdId);
+        if (orderId != null) request.setString(37, orderId);
+        if (reqId != null) request.setString(790, reqId);
+        request.setString(55, "DEMO");
+        request.setChar(54, '1');
+        return request;
+    }
+
+    private static Message massCancel(String clOrdId, char type, String symbol, Character side) {
+        quickfix.fix44.OrderMassCancelRequest request = new quickfix.fix44.OrderMassCancelRequest();
+        request.setString(11, clOrdId);
+        request.setChar(530, type);
+        if (symbol != null) request.setString(55, symbol);
+        if (side != null) request.setChar(54, side);
+        request.setUtcTimeStamp(60, java.time.LocalDateTime.now(), true);
+        return request;
+    }
+
+    @Test
     void loweringTheAckDelayNeverReordersMessages() throws Exception {
         FixClient client = connect("SLOW");
         post("/faults", "{\"by\": \"SLOW\", \"ackDelayMs\": 800}");

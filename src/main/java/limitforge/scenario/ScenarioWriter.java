@@ -122,6 +122,8 @@ public final class ScenarioWriter {
             ObjectNode body = node.putObject("cancelAll");
             body.put("by", all.participant());
             if (all.reason() != limitforge.core.CancelReason.ADMIN) body.put("reason", all.reason().name());
+            if (all.symbol() != null) body.put("symbol", all.symbol());
+            if (all.side() != null) body.put("side", all.side().name());
         } else if (command instanceof Command.Expect expect) {
             node.set("expect", expect.spec());
         }
