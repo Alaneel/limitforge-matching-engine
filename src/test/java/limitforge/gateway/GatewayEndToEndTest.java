@@ -755,6 +755,7 @@ public class GatewayEndToEndTest {
         Message fillAfterReset = client.next(MsgType.EXECUTION_REPORT);
         assertEquals("T1", fillAfterReset.getString(527), "trade ids restart with the venue");
         assertNotEquals(fill.getString(17), fillAfterReset.getString(17), "ExecIDs do not");
+        assertEquals("T1-B.1", fillAfterReset.getString(17), "T<trade>-<side>, then the number of resets");
         post("/steps", "{\"bust\": 1}");
         assertEquals(fillAfterReset.getString(17), client.next(MsgType.EXECUTION_REPORT).getString(19));
 

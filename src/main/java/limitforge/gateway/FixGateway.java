@@ -793,15 +793,9 @@ final class FixGateway implements Application {
 
     /** ExecID of one side's fill in a trade: derived from the trade, so it is the same on every replay. */
     private String fillExecId(long tradeId, Side side) {
-        return tradeKey(tradeId) + (side == Side.BUY ? "-B" : "-S");
-    }
-
-    /**
-     * A trade's id in FIX: {@code T<trade id>}, with the number of venue resets appended once there
-     * have been any, because trade ids restart when the venue is reset while sessions stay up.
-     */
-    private String tradeKey(long tradeId) {
-        return resets == 0 ? "T" + tradeId : "T" + tradeId + "." + resets;
+        String id = "T" + tradeId + (side == Side.BUY ? "-B" : "-S");
+        // Trade ids restart when the venue is reset while FIX sessions stay up; ExecIDs must not repeat.
+        return resets == 0 ? id : id + "." + resets;
     }
 
     private static char ordType(OrderType type) {
