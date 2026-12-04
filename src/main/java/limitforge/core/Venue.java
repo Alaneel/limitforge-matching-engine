@@ -67,7 +67,7 @@ public final class Venue {
     public Venue(VenueConfig config) {
         this.config = Objects.requireNonNull(config, "config");
         this.now = config.startTime();
-        this.schedulePhase = config.schedule().phaseAt(now);
+        this.schedulePhase = schedule().phaseAt(now);
         for (Participant participant : config.participants()) register(participant);
         for (Instrument instrument : config.instruments()) {
             InstrumentState state = new InstrumentState(instrument, schedulePhase);
@@ -103,13 +103,18 @@ public final class Venue {
         listeners.add(listener);
     }
 
+    /** Today's schedule: the venue's, or an earlier close on an early close day. */
+    public Schedule schedule() {
+        return config.calendar().scheduleOf(day, config.schedule());
+    }
+
     /** Moves virtual time forward, running every scheduled phase change and auction on the way. */
     public void advanceTo(LocalTime time) {
         Objects.requireNonNull(time, "time");
         if (time.isBefore(now)) {
             throw new IllegalArgumentException("time cannot go backwards: now " + now + ", requested " + time);
         }
-        Schedule schedule = config.schedule();
+        Schedule schedule = schedule();
         while (true) {
             LocalTime scheduled = switch (schedulePhase) {
                 case OPENING_CALL -> schedule.open();
@@ -608,7 +613,7 @@ public final class Venue {
      *                               interruption (the clock has moved through the close by then)
      */
     public void closeDay() {
-        if (schedulePhase != Phase.CLOSED) advanceTo(config.schedule().close());
+        if (schedulePhase != Phase.CLOSED) advanceTo(schedule().close());
         // A closing auction in a volatility interruption closes when the interruption ends.
         while (true) {
             LocalTime ends = null;
@@ -661,7 +666,7 @@ public final class Venue {
         }
         day++;
         now = config.startTime();
-        schedulePhase = config.schedule().phaseAt(now);
+        schedulePhase = schedule().phaseAt(now);
         messageTimes.clear();
         trades.clear();
         firstTradeToday = nextTradeId;

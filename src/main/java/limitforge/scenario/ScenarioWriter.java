@@ -31,6 +31,10 @@ public final class ScenarioWriter {
             ArrayNode holidays = venue.putArray("holidays");
             config.calendar().holidays().stream().sorted().forEach(date -> holidays.add(date.toString()));
         }
+        if (!config.calendar().earlyCloses().isEmpty()) {
+            ObjectNode early = venue.putObject("earlyCloses");
+            config.calendar().earlyCloses().forEach((date, close) -> early.put(date.toString(), Json.time(close)));
+        }
         ArrayNode instruments = root.putArray("instruments");
         for (Instrument instrument : config.instruments()) {
             ObjectNode node = instruments.addObject();

@@ -586,6 +586,51 @@ class ScenarioTest {
     }
 
     @Test
+    void anEarlyCloseDayRunsTheClosingCallAndAuctionEarlier() {
+        String yaml = """
+            venue: {start: "09:00:00", closingCall: "16:00:00", close: "16:05:00", date: "2027-12-23", earlyCloses: {"2027-12-24": "13:00"}}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - nextDay: true
+              # Friday 24 December closes at 13:00: the closing call starts 5 minutes before.
+              - buy: {id: D, by: FUND, qty: 10, price: "49.00"}
+              - buy: {id: G, by: FUND, qty: 10, price: "48.00", tif: GTD, expireDay: 2}
+              - at: "12:54:59"
+              - expect: {phase: {XYZ: CONTINUOUS}}
+              - at: "12:55:00"
+              - expect: {phase: {XYZ: CLOSING_CALL}}
+              - at: "13:00:00"
+              - expect: {phase: {XYZ: CLOSED}, orders: {D: EXPIRED, G: EXPIRED}}
+              # Monday 27 December has the usual hours again.
+              - nextDay: true
+              - at: "15:59:59"
+              - expect: {day: 3, phase: {XYZ: CONTINUOUS}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        assertEquals(LocalTime.of(16, 5), result.venue().schedule().close());
+        Scenario original = ScenarioParser.parse(yaml, null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("2027-12-24"), written);
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(written, null)).passed(), written);
+
+        String venue = "venue: {date: \"2027-12-23\", %s}\ninstruments: [{symbol: XYZ}]\nsteps: []\n";
+        for (String[] bad : new String[][] {
+            {"earlyCloses: {\"2027-12-25\": \"13:00\"}", "weekend day or holiday"},
+            {"earlyCloses: {\"2027-12-24\": \"16:30\"}", "before the usual close"},
+            {"earlyCloses: {\"2027-12-24\": \"09:32\"}", "after the open"},
+            {"earlyCloses: {\"2027-12-24\": null}", "expected a closing time"},
+            {"earlyCloses: [\"2027-12-24\"]", "expected dates with closing times"},
+            {"earlyCloses: {\"24 Dec\": \"13:00\"}", "is not a date"}}) {
+            ScenarioException e = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(String.format(venue, bad[0]), null));
+            assertTrue(e.getMessage().contains(bad[1]), bad[0] + ": " + e.getMessage());
+        }
+        ScenarioException noDate = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
+            "venue: {earlyCloses: {\"2027-12-24\": \"13:00\"}}\ninstruments: [{symbol: XYZ}]\nsteps: []\n", null));
+        assertTrue(noDate.getMessage().contains("needs venue.date"), noDate.getMessage());
+    }
+
+    @Test
     void aCorrectedTradeCountsAtItsNewPrice() {
         String yaml = """
             venue: {start: "10:00:00"}

@@ -639,7 +639,8 @@ public class GatewayEndToEndTest {
         ServerOptions options = new ServerOptions();
         options.venue = limitforge.core.VenueConfig.builder().instrument(ServerOptions.demoVenue().instruments().get(0))
             .startTime(java.time.LocalTime.of(9, 31))
-            .calendar(new limitforge.core.TradingCalendar(null, java.util.Set.of(java.time.LocalDate.of(2027, 1, 11))))
+            .calendar(new limitforge.core.TradingCalendar(java.time.LocalDate.of(2027, 1, 8), java.util.Set.of(java.time.LocalDate.of(2027, 1, 11)),
+                java.util.Map.of(java.time.LocalDate.of(2027, 1, 12), java.time.LocalTime.of(13, 0))))
             .build();
         options.date = java.time.LocalDate.of(2027, 1, 8);
         options.fixPort = 0;
@@ -690,6 +691,9 @@ public class GatewayEndToEndTest {
         post("/clock", "{\"to\": \"10:00:00\"}");
         Message expired = client.next(MsgType.EXECUTION_REPORT);
         assertEquals("G2", expired.getString(11));
+        JsonNode state = Json.JSON.readTree(text("/state"));
+        assertEquals("13:00:00", state.get("close").asText(), "Tuesday is an early close day");
+        assertEquals("12:55:00", state.get("closingCall").asText());
         assertEquals(java.time.LocalDateTime.of(2027, 1, 12, 10, 0), expired.getUtcTimeStamp(60),
             "day 2 is Tuesday: the weekend and Monday's holiday are skipped");
 
@@ -697,6 +701,8 @@ public class GatewayEndToEndTest {
         Scenario journal = ScenarioParser.parse(text("/journal"), null);
         assertEquals(java.time.LocalDate.of(2027, 1, 8), journal.config().calendar().firstDate());
         assertEquals(java.util.Set.of(java.time.LocalDate.of(2027, 1, 11)), journal.config().calendar().holidays());
+        assertEquals(java.util.Map.of(java.time.LocalDate.of(2027, 1, 12), java.time.LocalTime.of(13, 0)),
+            journal.config().calendar().earlyCloses());
     }
 
     @Test

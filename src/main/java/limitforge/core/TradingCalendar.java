@@ -1,7 +1,11 @@
 package limitforge.core;
 
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.Map;
+import java.util.TreeMap;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
 
@@ -12,13 +16,29 @@ import java.util.Set;
  *
  * @param firstDate the first trading day, or null for the first trading date on or after the day the
  *                  venue starts (UTC)
- * @param holidays  dates without trading
+ * @param holidays    dates without trading
+ * @param earlyCloses trading dates whose closing auction is earlier, with its time; the closing
+ *                    call starts the usual interval before it
  */
-public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays) {
+public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays, Map<LocalDate, LocalTime> earlyCloses) {
     public static final TradingCalendar DEFAULT = new TradingCalendar(null, Set.of());
+
+    public TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays) {
+        this(firstDate, holidays, Map.of());
+    }
 
     public TradingCalendar {
         holidays = holidays == null ? Set.of() : Set.copyOf(holidays);
+        earlyCloses = earlyCloses == null ? Map.of() : java.util.Collections.unmodifiableMap(new TreeMap<>(earlyCloses));
+        for (LocalDate date : earlyCloses.keySet()) {
+            if (!isTradingDate(date, holidays)) {
+                throw new IllegalArgumentException("early close on " + date + ", which is a weekend day or holiday");
+            }
+        }
+        if (!earlyCloses.isEmpty() && firstDate == null) {
+            // Without a first date, which trading day an early close falls on is unknown.
+            throw new IllegalArgumentException("early closes need the first trading date");
+        }
         if (firstDate != null && !isTradingDate(firstDate, holidays)) {
             throw new IllegalArgumentException("the first trading date " + firstDate + " is a weekend day or holiday");
         }
@@ -32,7 +52,22 @@ public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays) {
         if (firstDate != null) return this;
         LocalDate first = today;
         while (!isTradingDate(first)) first = first.plusDays(1);
-        return new TradingCalendar(first, holidays);
+        return new TradingCalendar(first, holidays, earlyCloses);
+    }
+
+    /**
+     * The schedule of trading day {@code day}: {@code normal}, or on an early close day the closing
+     * auction at the early time and the closing call the usual interval before it.
+     */
+    public Schedule scheduleOf(int day, Schedule normal) {
+        if (earlyCloses.isEmpty()) return normal;
+        LocalTime close = earlyCloses.get(date(day));
+        return close == null ? normal : earlyClose(normal, close);
+    }
+
+    static Schedule earlyClose(Schedule normal, LocalTime close) {
+        Duration call = Duration.between(normal.closingCall(), normal.close());
+        return new Schedule(normal.open(), close.minus(call), close);
     }
 
     /** Not a Saturday, Sunday or holiday. */

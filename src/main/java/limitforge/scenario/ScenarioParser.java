@@ -90,7 +90,27 @@ public final class ScenarioParser {
             throw new ScenarioException("venue.date: " + first + " is a " + (holidays.contains(first) ? "holiday" : first.getDayOfWeek()
                 .toString().toLowerCase()) + ", not a trading day");
         }
-        return new limitforge.core.TradingCalendar(first, holidays);
+        java.util.Map<java.time.LocalDate, java.time.LocalTime> earlyCloses = new java.util.TreeMap<>();
+        JsonNode early = venue.path("earlyCloses");
+        if (!early.isMissingNode() && !early.isNull()) {
+            if (!early.isObject()) throw new ScenarioException("venue.earlyCloses: expected dates with closing times, like {\"2027-12-24\": \"13:00\"}");
+            for (Iterator<String> dates = early.fieldNames(); dates.hasNext(); ) {
+                String text = dates.next();
+                String path = "venue.earlyCloses." + text;
+                java.time.LocalDate date = date(com.fasterxml.jackson.databind.node.TextNode.valueOf(text), path);
+                java.time.LocalTime close = time(early.get(text), path, null);
+                if (close == null) throw new ScenarioException(path + ": expected a closing time like \"13:00\"");
+                earlyCloses.put(date, close);
+            }
+            if (first == null && !earlyCloses.isEmpty()) {
+                throw new ScenarioException("venue.earlyCloses: needs venue.date, the first trading day, to know which day each is");
+            }
+        }
+        try {
+            return new limitforge.core.TradingCalendar(first, holidays, earlyCloses);
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException("venue.earlyCloses: " + e.getMessage());
+        }
     }
 
     private static java.time.LocalDate date(JsonNode node, String path) {
@@ -105,7 +125,7 @@ public final class ScenarioParser {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
             checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
-                "holidays"));
+                "holidays", "earlyCloses"));
         }
         Schedule defaults = Schedule.DEFAULT;
         Schedule schedule = new Schedule(
