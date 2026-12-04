@@ -49,6 +49,9 @@ public final class ScenarioWriter {
                     participant.currencies().forEach(currencies::add);
                 }
                 if (participant.maxOrderQty() > 0) node.put("maxOrderQty", participant.maxOrderQty());
+                if (participant.maxMessagesPerSecond() > 0) {
+                    node.put("maxMessagesPerSecond", participant.maxMessagesPerSecond());
+                }
                 if (!participant.positions().isEmpty()) {
                     ObjectNode positions = node.putObject("positions");
                     participant.positions().forEach(positions::put);

@@ -61,7 +61,7 @@ LimitForge is built for the test, not the exchange:
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
-| Self-trade prevention, cancel/replace priority rules, iceberg orders, risk rejects | ✅ | partial | ✅ |
+| Self-trade prevention, cancel/replace priority rules, iceberg orders, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
 | Live session → replayable scenario file | ✅ | ✗ | separate product |
@@ -204,6 +204,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [self-trade-prevention](examples/self-trade-prevention.yaml) | cancel-taker, cancel-maker, cancel-both within an STP group |
 | [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
 | [risk-checks-and-faults](examples/risk-checks-and-faults.yaml) | collars, max size, position checks, injected rejects, kill switch |
+| [message-throttle](examples/message-throttle.yaml) | per-participant message rate on the virtual clock, recovery after backing off |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
 ## Market model

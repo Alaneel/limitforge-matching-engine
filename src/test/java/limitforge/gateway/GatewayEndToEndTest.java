@@ -50,7 +50,11 @@ public class GatewayEndToEndTest {
     @BeforeEach
     void start() throws Exception {
         ServerOptions options = new ServerOptions();
-        options.venue = ServerOptions.demoVenue();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .participant(limitforge.core.Participant.of("BURSTY").withMaxMessagesPerSecond(2))
+            .startTime(java.time.LocalTime.of(8, 0))
+            .build();
         options.fixPort = 0;
         options.httpPort = 0;
         live = LiveVenue.start(options);
@@ -341,6 +345,30 @@ public class GatewayEndToEndTest {
         if (side != null) request.setChar(54, side);
         request.setUtcTimeStamp(60, java.time.LocalDateTime.now(), true);
         return request;
+    }
+
+    @Test
+    void messagesOverTheParticipantsRateAreRejected() throws Exception {
+        FixClient client = connect("BURSTY");
+        client.send(newOrder("T1", '1', 10, "99.00"));
+        client.send(newOrder("T2", '1', 10, "99.00"));
+        client.send(newOrder("T3", '1', 10, "99.00"));
+        client.send(cancel("T1", "T1-c"));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message rejected = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals("T3", rejected.getString(11));
+        assertEquals('8', rejected.getChar(150));
+        assertEquals(99, rejected.getInt(103), "other");
+        assertEquals("THROTTLED: Message rate exceeds 2 per second", rejected.getString(58));
+        Message cancelReject = client.next(MsgType.ORDER_CANCEL_REJECT);
+        assertEquals(99, cancelReject.getInt(102), "other");
+        assertEquals("THROTTLED: Message rate exceeds 2 per second", cancelReject.getString(58));
+
+        // One virtual second later the window is empty again.
+        assertTrue(post("/clock", "{\"to\": \"09:31:01\"}").get("ok").asBoolean());
+        client.send(cancel("T1", "T1-c2"));
+        assertEquals('4', client.next(MsgType.EXECUTION_REPORT).getChar(150));
     }
 
     @Test

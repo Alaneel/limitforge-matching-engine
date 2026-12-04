@@ -129,7 +129,7 @@ public final class ScenarioParser {
                 builder.participant(Participant.of(node.asText()));
                 continue;
             }
-            checkKeys(node, path, Set.of("id", "stpGroup", "stp", "positionCheck", "currencies", "maxOrderQty", "positions"));
+            checkKeys(node, path, Set.of("id", "stpGroup", "stp", "positionCheck", "currencies", "maxOrderQty", "maxMessagesPerSecond", "positions"));
             Set<String> currencies = new LinkedHashSet<>();
             node.path("currencies").forEach(c -> currencies.add(c.asText()));
             Map<String, Long> positions = new TreeMap<>();
@@ -141,7 +141,8 @@ public final class ScenarioParser {
                 node.path("positionCheck").asBoolean(false),
                 currencies,
                 node.path("maxOrderQty").asLong(0),
-                positions));
+                positions,
+                node.path("maxMessagesPerSecond").asInt(0)));
         }
         JsonNode flows = root.path("flows");
         if (!flows.isMissingNode() && !flows.isNull() && !flows.isArray()) {

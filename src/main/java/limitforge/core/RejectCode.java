@@ -21,5 +21,6 @@ public enum RejectCode {
     NOT_REPLACEABLE,
     INVALID_DISPLAY_QTY,
     INVALID_EXPIRE_TIME,
+    THROTTLED,
     INJECTED
 }
