@@ -55,11 +55,25 @@ public final class EventText {
             return e.symbol() + " " + e.auction() + " indicative " + price(e.price()) + ", paired " + e.pairedQty()
                 + (e.surplusSide() == null ? ", no surplus" : ", surplus " + e.surplusQty() + " " + e.surplusSide());
         }
+        if (event instanceof Event.VolatilityInterruption e) {
+            return interruption(e);
+        }
         if (event instanceof Event.AuctionCompleted e) {
             return e.symbol() + " " + e.auction() + " auction " + (e.price() == null ? "did not uncross"
                 : "uncrossed at " + price(e.price()) + " for " + e.volume()) + " [" + e.rule() + "]";
         }
         return event.toString();
+    }
+
+    /** "XYZ volatility interruption: next price 51.50 outside the DYNAMIC range 49 – 51 around 50.00; call until 10:02:00". */
+    static String interruption(Event.VolatilityInterruption e) {
+        String what = e.auction() == limitforge.core.AuctionType.VOLATILITY ? "volatility interruption"
+            : "volatility interruption of the " + e.auction().name().toLowerCase() + " auction";
+        String until = e.endsAt() == null ? "extended until resumed (the price is still outside the range)"
+            : "call until " + Json.time(e.endsAt());
+        return e.symbol() + " " + what + ": " + (e.endsAt() == null ? "price " : "next price ") + price(e.price())
+            + " outside the " + e.range() + " range " + e.lowerBound().toPlainString() + " – "
+            + e.upperBound().toPlainString() + " around " + e.referencePrice().toPlainString() + "; " + until;
     }
 
     static String price(BigDecimal price) {

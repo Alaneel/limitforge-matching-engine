@@ -100,6 +100,20 @@ public sealed interface Event {
     ) implements Event {
     }
 
+    /**
+     * Trading in the instrument is interrupted because the next price would leave a price range
+     * (Xetra's volatility interruption). {@code auction} is the auction the interruption extends,
+     * or VOLATILITY when continuous trading was interrupted. {@code price} is the potential price
+     * that left the range and {@code range} which one (DYNAMIC around the last traded price, STATIC
+     * around the last auction price). {@code endsAt} is null once the interruption is extended,
+     * because its own price is still outside the static range: it then lasts until resumed.
+     */
+    record VolatilityInterruption(
+        long seq, LocalTime time, String symbol, AuctionType auction, BigDecimal price, String range,
+        BigDecimal referencePrice, BigDecimal lowerBound, BigDecimal upperBound, LocalTime endsAt
+    ) implements Event {
+    }
+
     /** Result of an uncrossing, including the evidence for the price. */
     record AuctionCompleted(
         long seq, LocalTime time, String symbol, AuctionType auction, BigDecimal price, long volume,

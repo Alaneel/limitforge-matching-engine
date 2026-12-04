@@ -14,11 +14,12 @@ real one in the ways that break client software; where LimitForge simplifies, th
 | `close` | closing auction | Uncrossing, then `CLOSED`. Unfilled market and at-the-close orders end with `AUCTION_REMAINDER`, DAY orders expire, GTC orders stay. |
 
 A **halt** (`HALTED`) is a call phase: orders are accepted and indications published, but nothing
-trades. **Resume** runs a re-opening auction and returns to continuous trading.
+trades. **Resume** runs a re-opening auction and returns to continuous trading. A **volatility
+interruption** (`VOLATILITY_INTERRUPTION`, below) is another call phase, started by the venue
+itself when a price would move too far.
 
 Simplifications: there is one trading day; call phases end exactly on schedule (Xetra ends them
-at a random point after a minimum duration — LimitForge does not, to stay deterministic); there
-are no volatility interruptions or extended auctions.
+at a random point after a minimum duration — LimitForge does not, to stay deterministic).
 
 ## Orders
 
@@ -94,6 +95,43 @@ the same instant comes first. Each tick:
 Every random number is drawn on every tick, so the sequence never depends on what happened in the
 book; given the same commands at the same virtual times, a flow produces the same events. Flows
 stop after the close. Maker quotes take part in auctions like any DAY order.
+
+## Volatility interruptions
+
+From the same T7 Xetra document, §9.1 and §9.2 (the Single Volatility Interruption Model). Off
+unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
+
+- **Ranges.** The dynamic range is ± `dynamicRangePercent` around the last traded price
+  (continuous or auction). The static range is ± `staticRangePercent` around the last price
+  determined in an auction or interruption today, else the instrument's `reference`. Bounds are
+  inclusive. A range with no reference price yet is not checked.
+- **Continuous trading.** An incoming order (or a repriced amend) trades level by level until its
+  next execution price would leave a range. The dynamic range stays centred on the last price
+  before the order, until the order has matched as far as it can (§9.1). Then:
+  - IOC: the remainder is cancelled (`OUTSIDE_PRICE_RANGE`). FOK: the whole order is cancelled
+    (`OUTSIDE_PRICE_RANGE`) if it cannot fill inside the ranges. Neither interrupts trading (§9.2.1).
+  - Any other order rests in the book, and the instrument enters `VOLATILITY_INTERRUPTION`: a call
+    phase of `interruption` (default 2 minutes) with indications, ending in a price determination
+    by the auction rules below (`AuctionCompleted` with auction `VOLATILITY`), then continuous
+    trading. Unfilled market orders are cancelled at that point, as after a re-opening auction.
+- **Auctions.** If an opening, closing or re-opening auction would price outside a range, it does
+  not uncross: a volatility interruption extends its call phase, and the auction (same type)
+  takes place at the end of it (§9.2.2). After an extended closing auction the instrument closes.
+- **Extended interruption.** At the end of the call, the price determination takes place only if
+  the price lies inside the static range. Otherwise the interruption is extended with no end
+  time, until a `resume` (in Xetra, ended by hand under exchange rules). With no static range
+  configured, the price determination always takes place.
+- **Interaction with the schedule.** If the closing call starts during an interruption, the
+  instrument switches to the closing call (§9.2.1). At one instant, expiries happen first, then
+  phase changes, then the end of an interruption, then background flow.
+- Every interruption, and every extension, is a `VolatilityInterruption` event with the price that
+  left the range, which range (`DYNAMIC` or `STATIC`), its reference price and bounds, and when
+  the call ends (none once extended). Market data shows the phase as TradingSessionSubID 9.
+
+Simplifications: no random end to the call; Xetra's price corridor for the price determination
+at the end of an interruption is a separate parameter, for which LimitForge uses the static range;
+the ACE model (expanding corridors), the implied reference price for closing auctions and
+Xetra's per-instrument durations are not modelled.
 
 ## Auction price
 
@@ -218,7 +256,7 @@ in is new. After a venue reset, subscribers get a full refresh again.
 Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
 snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)
 and, in Text (58), the paired quantity and surplus side. Every entry carries TradingSessionSubID
-(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted. Other entry types, a
+(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted, 9 volatility interruption. Other entry types, a
 negative depth or a duplicate MDReqID are refused with MarketDataRequestReject (Y) and the
 matching MDReqRejReason. Market data goes through the same per-participant queue as execution
 reports, so fault-injected delays apply to it too.

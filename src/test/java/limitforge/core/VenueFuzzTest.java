@@ -30,6 +30,7 @@ class VenueFuzzTest {
                 if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
                 if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
                 if (event instanceof Event.OrderRejected rejected && rejected.code() == RejectCode.THROTTLED) key += ":THROTTLED";
+                if (event instanceof Event.VolatilityInterruption vi) key += ":" + (vi.endsAt() == null ? "EXTENDED" : vi.auction());
                 seen.merge(key, 1, Integer::sum);
             }
         }
@@ -37,7 +38,9 @@ class VenueFuzzTest {
         for (String required : List.of("Trade", "OrderReplaced", "CancelRejected", "AuctionIndication",
             "AuctionCompleted:OPENING", "AuctionCompleted:CLOSING", "AuctionCompleted:REOPENING",
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
-            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed")) {
+            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
+            "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
+            "OrderCancelled:OUTSIDE_PRICE_RANGE")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -54,7 +57,9 @@ class VenueFuzzTest {
     private static VenueConfig config() {
         VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0));
         builder.instrument(new Instrument("AAA", new BigDecimal("0.01"), 10, null, new BigDecimal("10.00"), null));
-        builder.instrument(new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null));
+        // BBB has price ranges: big moves interrupt trading, and some interruptions stay extended until resumed.
+        builder.instrument(new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null)
+            .withPriceRanges("3", "6", java.time.Duration.ofSeconds(30)));
         builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER));
         builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
         builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
@@ -96,7 +101,8 @@ class VenueFuzzTest {
                 venue.replace(who, target, id, qty, price);
             } else if (venue.phase(symbol) == Phase.CONTINUOUS) {
                 venue.halt(symbol);
-            } else if (venue.phase(symbol) == Phase.HALTED) {
+            } else if (venue.phase(symbol) == Phase.HALTED
+                || (venue.phase(symbol) == Phase.VOLATILITY_INTERRUPTION && venue.interruptionEnds(symbol) == null)) {
                 venue.resume(symbol);
             }
             if (check) checkInvariants(venue, seed, step, tally);

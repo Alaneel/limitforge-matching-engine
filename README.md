@@ -60,7 +60,7 @@ LimitForge is built for the test, not the exchange:
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
-| Opening, closing and re-opening auctions with indicative price and imbalance, per Xetra T7 | ✅ | ✗ none found | varies |
+| Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
 | Self-trade prevention, cancel/replace priority rules, iceberg orders, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
@@ -201,6 +201,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [iceberg-orders](examples/iceberg-orders.yaml) | peaks, refills to the back of the queue, hidden quantity in auctions |
 | [good-till-date](examples/good-till-date.yaml) | expiry to the second on the virtual clock, before a same-instant auction, after the close |
 | [halt-and-reopen](examples/halt-and-reopen.yaml) | trading halt, indicative price during the halt, re-opening auction |
+| [volatility-interruption](examples/volatility-interruption.yaml) | price ranges: IOC/FOK cut back, interruption auctions, an extended interruption, an extended closing auction |
 | [self-trade-prevention](examples/self-trade-prevention.yaml) | cancel-taker, cancel-maker, cancel-both within an STP group |
 | [amend-and-priority](examples/amend-and-priority.yaml) | queue position after amends, too-late cancels, replace below filled quantity |
 | [risk-checks-and-faults](examples/risk-checks-and-faults.yaml) | collars, max size, position checks, injected rejects, kill switch |
@@ -218,6 +219,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
   price (Deutsche Börse T7 14.1 Xetra market model §11.1.1), checked against the worked examples in
   that document.
 - Indicative price, paired quantity and imbalance published during every call phase.
+- Optional volatility interruptions (T7 Xetra §9): an execution outside the dynamic or static price
+  range starts a call phase and an auction instead; auctions priced out of range are extended.
 - Self-trade prevention decided by the incoming order's mode (as on Binance and Coinbase).
 - Amend: reducing quantity keeps priority; anything else loses it. Replacing below the filled
   quantity completes the order (FIX 4.4 order state matrices).

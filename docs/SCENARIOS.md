@@ -27,6 +27,9 @@ instruments:
     currency: USD          # checked against participants' currencies, if they list any
     reference: "50.00"     # reference price for collars and auctions until the first trade
     collarPercent: 10      # reject limit prices more than 10% from the reference
+    dynamicRangePercent: 2 # a trade more than 2% from the last price interrupts trading instead
+    staticRangePercent: 5  # the same, 5% from the last auction price (or the reference)
+    interruption: 2m       # call phase of a volatility interruption (default 2m)
 participants:              # optional; needed only for limits, STP groups or positions
   - id: ALGO
     stpGroup: FIRM         # STP group (default: own id); needs an STP mode to have any effect
@@ -86,7 +89,7 @@ steps:
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
 | `amend` | `id`, `by`, `qty`, `price`, `as` | Cancel/replace. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
-| `resume` | symbol | Re-opens through an auction if the market is in continuous trading. |
+| `resume` | symbol | Re-opens through an auction if the market is in continuous trading. Also ends an extended volatility interruption with its price determination. |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
 | `expect` | see below | Checks; does not change anything. |
@@ -114,7 +117,7 @@ steps:
 | --- | --- |
 | `orders` | per order id: a status (`FILLED`) or fields (`{status: …, cum: …, leaves: …, ahead: …}`). Use `participant/id` if two participants used the same id. |
 | `book` | `{bids: [[price, qty], …], asks: […]}`, aggregated by price level, best first |
-| `phase` | `OPENING_CALL`, `CONTINUOUS`, `CLOSING_CALL`, `HALTED`, `CLOSED` |
+| `phase` | `OPENING_CALL`, `CONTINUOUS`, `CLOSING_CALL`, `HALTED`, `VOLATILITY_INTERRUPTION`, `CLOSED` |
 | `positions` | `{participant: {symbol: qty}}` |
 | `auction` | the last completed auction: `auction`, `price`, `volume`, `surplus`, `surplusSide`, `rule` |
 | `indication` | the current indicative auction price during a call phase, or `none` |
