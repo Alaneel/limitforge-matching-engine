@@ -521,13 +521,16 @@ day, TradingSessionID (336) `1`; TradSesReqID (335) is echoed.
 | closing call | 5 pre-close | 4 |
 | closed | 3 closed | 5 |
 
-Each message carries today's TradSesStartTime (341, the venue's start), TradSesOpenTime (342),
+Each message carries today's TradSesStartTime (341, the venue's start, or the open for a venue
+started after it), TradSesOpenTime (342),
 TradSesPreCloseTime (343, the closing call) and TradSesCloseTime (344), so an early close day
 shows; a new trading day sends a new status. Another TradingSessionID gets TradSesStatus 6
 (request rejected) with TradSesStatusRejReason 567 = 1 (unknown or invalid TradingSessionID).
 FIX 4.2 has neither, nor 625, so a FIX 4.2 session gets a BusinessMessageReject for an unknown
-session and the status without 625. Updates are sent when the next venue event after the change
-is processed; on a schedule change there always is one unless every instrument is halted.
+session and the status without 625. An update is sent as the session moves on, even when every
+instrument is halted, and after what the change itself does: "open" follows the opening auction's
+fills and "closed" the closing auction's (and the expiry of day orders). A closing auction held up
+by a volatility interruption finishes after "closed".
 
 ### Market data
 

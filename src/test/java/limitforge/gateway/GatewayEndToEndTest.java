@@ -1449,6 +1449,66 @@ public class GatewayEndToEndTest {
         }
     }
 
+    private static Message subscribeSession(FixClient client, String reqId) throws Exception {
+        Message subscribe = new quickfix.fix44.TradingSessionStatusRequest();
+        subscribe.setString(335, reqId);
+        subscribe.setChar(263, '1');
+        client.send(subscribe);
+        return client.next(MsgType.TRADING_SESSION_STATUS);
+    }
+
+    @Test
+    void theSessionStatusIsSentOnceEachTimeAndAfterTheClosingAuction() throws Exception {
+        FixClient client = connect("SESSION-ONCE");
+        assertEquals(2, subscribeSession(client, "TS1").getInt(340));
+        client.send(newOrder("B1", '1', 10, "99.00"));
+        assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+        post("/steps", """
+            [{"halt": "DEMO"}, {"halt": "VOLA"}]""");
+        post("/clock", "{\"to\": \"16:01:00\"}");
+        assertEquals(5, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340),
+            "pre-close on time, although every instrument is halted");
+        FixClient late = connect("SESSION-LATE");
+        assertEquals(5, subscribeSession(late, "TS2").getInt(340));
+        late.send(newOrder("L1", '1', 10, "98.00"));
+        late.next(MsgType.EXECUTION_REPORT);   // and no second status
+
+        post("/steps", """
+            [{"resume": "DEMO"}, {"resume": "VOLA"},
+             {"sell": {"id": "S", "by": "MM", "symbol": "DEMO", "qty": 10, "price": "99.00"}}]""");
+        post("/clock", "{\"to\": \"16:06:00\"}");
+        Message fill = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('F', fill.getChar(150), "the closing auction's fill comes before closed");
+        assertEquals(3, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340));
+        assertEquals('C', late.next(MsgType.EXECUTION_REPORT).getChar(150), "the day order expires at the close");
+        assertEquals(3, late.next(MsgType.TRADING_SESSION_STATUS).getInt(340));
+    }
+
+    @Test
+    void aVenueStartedAfterTheOpenSendsOneStatusThatStartsByTheOpen() throws Exception {
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(10, 0))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        LiveVenue started = LiveVenue.start(options);
+        try {
+            FixClient client = new FixClient("FRESH", started.fixPort(), "FIX.4.4");
+            clients.add(client);
+            Message open = subscribeSession(client, "TS1");
+            assertEquals(2, open.getInt(340));
+            client.send(newOrder("F1", '1', 10, "99.00"));
+            assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150), "no second status before the ack");
+            assertEquals(open.getString(342), open.getString(341), "the session started by the open, not at 10:00");
+        } finally {
+            started.close();
+        }
+    }
+
     @Test
     void minQtyOnAnImmediateOrCancelOrderOverFix44And42() throws Exception {
         post("/clock", "{\"to\": \"09:31:00\"}");

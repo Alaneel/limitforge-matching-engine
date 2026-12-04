@@ -39,6 +39,7 @@ public final class Venue {
     private final Map<String, ArrayDeque<Long>> messageTimes = new HashMap<>();
     private final List<Event> events = new ArrayList<>();
     private final List<Consumer<Event>> listeners = new ArrayList<>();
+    private final List<Runnable> sessionListeners = new ArrayList<>();
     private final List<FlowState> flows = new ArrayList<>();
     /**
      * Working GTD orders with an expire time, by expire day, time, then order id (entries of finished
@@ -103,6 +104,20 @@ public final class Venue {
         listeners.add(listener);
     }
 
+    /**
+     * Called each time the venue-wide session ({@link #sessionPhase()}) or the trading day changes,
+     * after the change's own events: the opening auction, the closing call, the closing auction or
+     * the new day's phases. Called even if no instrument changes phase (all halted). Not called
+     * when the venue is created.
+     */
+    public void addSessionListener(Runnable listener) {
+        sessionListeners.add(listener);
+    }
+
+    private void sessionChanged() {
+        for (Runnable listener : sessionListeners) listener.run();
+    }
+
     /** Today's schedule: the venue's, or an earlier close on an early close day. */
     public Schedule schedule() {
         return config.calendar().scheduleOf(day, config.schedule());
@@ -162,6 +177,7 @@ public final class Venue {
                     schedulePhase = Phase.CLOSED;
                     closeMarket();
                 }
+                sessionChanged();
             } else if (interruptionDue && (!flowDue || !flow.next.isBefore(ending.interruptionEnds))) {
                 now = ending.interruptionEnds;
                 endInterruption(ending);
@@ -771,6 +787,7 @@ public final class Venue {
             publishMarketData(state);
         }
         for (FlowState flow : flows) flow.next = firstTick(flow.spec);
+        sessionChanged();
     }
 
     /** A flow's first tick of the day, one interval after the start; null if that is past midnight. */

@@ -4,7 +4,6 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import limitforge.core.Event;
 import limitforge.core.Phase;
 import limitforge.core.Venue;
 import quickfix.FieldNotFound;
@@ -25,8 +24,6 @@ final class TradingSessionFeed {
     private final FixGateway gateway;
     /** key participant + '\0' + TradSesReqID */
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
-    private Phase lastPhase;
-    private int lastDay;
 
     private record Subscription(String participant, SessionID sessionId, String reqId) {
     }
@@ -52,12 +49,11 @@ final class TradingSessionFeed {
         gateway.deliver(participant, sessionId, status(reqId, venue));
     }
 
-    /** After each venue event: the session moved on if the venue's session phase or day changed. */
-    void onEvent(Event event, Venue venue) {
-        Phase phase = venue.sessionPhase();
-        if (phase == lastPhase && venue.day() == lastDay) return;
-        lastPhase = phase;
-        lastDay = venue.day();
+    /**
+     * The venue's session or trading day changed ({@link Venue#addSessionListener}): after the
+     * change's own events, so the closing auction's fills come before "closed".
+     */
+    void sessionChanged(Venue venue) {
         for (Subscription sub : subscriptions.values()) {
             gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), venue));
         }
@@ -69,8 +65,6 @@ final class TradingSessionFeed {
 
     /** The venue was reset: subscribers get the current status again. */
     void reset(Venue venue) {
-        lastPhase = venue.sessionPhase();
-        lastDay = venue.day();
         for (Subscription sub : subscriptions.values()) {
             gateway.deliver(sub.participant(), sub.sessionId(), status(sub.reqId(), venue));
         }
@@ -89,7 +83,10 @@ final class TradingSessionFeed {
             default -> 3;
         });
         status.setBoolean(325, false); // UnsolicitedIndicator N: sent because of the request
-        status.setUtcTimeStamp(341, at(venue.config().startTime()), true);
+        // A venue started after the open (or reset in realtime) still had its session start by the open.
+        LocalTime start = venue.config().startTime();
+        if (start.isAfter(venue.schedule().open())) start = venue.schedule().open();
+        status.setUtcTimeStamp(341, at(start), true);
         status.setUtcTimeStamp(342, at(venue.schedule().open()), true);
         status.setUtcTimeStamp(343, at(venue.schedule().closingCall()), true);
         status.setUtcTimeStamp(344, at(venue.schedule().close()), true);
