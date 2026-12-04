@@ -659,7 +659,7 @@ class ScenarioTest {
               - buy: {id: CROSS, by: FUND, qty: 10, price: "50.00", postOnly: true}
               - expect: {events: [{type: OrderRejected, code: WOULD_TAKE_LIQUIDITY}], orders: {ASK: {cum: 0}}}
               - buy: {id: BID, by: FUND, qty: 10, price: "49.99", postOnly: true}
-              - expect: {orders: {BID: {status: NEW, postOnly: true}}}
+              - expect: {orders: {BID: {status: NEW, postOnly: true}, ASK: {postOnly: false}}}
               # Amended to a price that would trade: refused, and the order stays as it was.
               - amend: {id: BID, by: FUND, as: BID2, price: "50.00"}
               - expect:
@@ -712,7 +712,7 @@ class ScenarioTest {
     }
 
     @Test
-    void aPostOnlyOrderIsDeletedWhenAVolatilityInterruptionOrTheNextOpeningCallStarts() {
+    void aPostOnlyOrderIsDeletedWhenAVolatilityInterruptionOrTheClosingCallStarts() {
         String yaml = """
             venue: {start: "09:00:00"}
             instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: "1"}]
@@ -729,11 +729,12 @@ class ScenarioTest {
               - at: "10:30:00"
               - buy: {id: G, by: FUND, qty: 10, price: "48.00", tif: GTC, postOnly: true}
               - expect: {orders: {G: NEW}}
+              # GTC, but every day ends with the closing call: it does not reach the next day.
               - nextDay: true
               - expect:
                   phase: {XYZ: OPENING_CALL}
                   orders: {G: CANCELLED}
-                  events: [{type: OrderCancelled, id: G, reason: POST_ONLY_CALL_PHASE}]
+                  events: [{type: OrderCancelled, id: G, reason: POST_ONLY_CALL_PHASE, time: "16:00:00"}]
             """;
         ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
         assertTrue(result.passed(), result.failures() + " " + result.error());

@@ -1331,7 +1331,29 @@ public class GatewayEndToEndTest {
             assertEquals("ExecInst(18) G is not supported; only 6 (post-only)",
                 client.next(MsgType.EXECUTION_REPORT).getString(58));
         }
-        JsonNode p1 = get("/orders/POST-FIX.4.4/P1");
+        // A replace may restate ExecInst or leave it out, but not change it.
+        FixClient client = clients.get(clients.size() - 2); // the FIX 4.4 session
+        Message plain = newOrder("N1", '1', 10, "99.00");
+        client.send(plain);
+        client.next(MsgType.EXECUTION_REPORT);
+        Message toPostOnly = replace("N1", "N2", "10", "99.01");
+        toPostOnly.setString(18, "6");
+        client.send(toPostOnly);
+        assertEquals("ExecInst(18) cannot be changed by a replace", client.next(MsgType.ORDER_CANCEL_REJECT).getString(58));
+        Message other = replace("P1", "P1-r", "50", "100.08");
+        other.setString(18, "G");
+        client.send(other);
+        assertTrue(client.next(MsgType.ORDER_CANCEL_REJECT).getString(58).contains("ExecInst(18) G is not supported"));
+        Message restated = replace("P1", "P1-s", "50", "100.08");
+        restated.setString(18, "6");
+        client.send(restated);
+        Message replaced = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('5', replaced.getChar(150));
+        assertEquals("6", replaced.getString(18));
+        client.send(replace("P1-s", "P1-t", "50", "100.07"));      // left out: unchanged
+        assertEquals("6", client.next(MsgType.EXECUTION_REPORT).getString(18));
+
+        JsonNode p1 = get("/orders/POST-FIX.4.4/P1-t");
         assertTrue(p1.toString().contains("\"postOnly\":true"), p1.toString());
     }
 
