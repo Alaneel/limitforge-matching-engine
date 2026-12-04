@@ -38,7 +38,7 @@ class VenueFuzzTest {
         // The streams must actually exercise the interesting paths, or the invariants prove nothing.
         for (String required : List.of("Trade", "OrderReplaced", "CancelRejected", "AuctionIndication",
             "AuctionCompleted:OPENING", "AuctionCompleted:CLOSING", "AuctionCompleted:REOPENING",
-            "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
+            "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:MIN_QTY_UNFILLED", "OrderCancelled:IOC_REMAINDER",
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
             "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted")) {
@@ -195,8 +195,12 @@ class VenueFuzzTest {
         // Some orders are stops; a few with an unsupported time in force, to exercise the rejects.
         boolean stop = random.nextInt(10) == 0;
         OrderType type = stop ? (market ? OrderType.STOP : OrderType.STOP_LIMIT) : market ? OrderType.MARKET : OrderType.LIMIT;
+        // Every other IOC needs at least half its quantity on arrival (chosen without a random draw,
+        // so the rest of the stream stays as it was).
+        long minQty = tif == TimeInForce.IOC && !stop && qty % lot == 0 && id.hashCode() % 2 == 0
+            ? lot * ((qty / lot + 1) / 2) : 0;
         return new NewOrder(who, id, symbol, side, type, tif, qty,
-            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay);
+            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null, expireDay, minQty);
     }
 
     private static BigDecimal price(Random random, String symbol) {
@@ -264,6 +268,9 @@ class VenueFuzzTest {
         }
         boolean fullCheck = step % 25 == 0 || step < 0; // order snapshots are costly; sample them
         for (OrderView order : fullCheck ? venue.orders() : List.<OrderView>of()) {
+            if (order.minQty() != null && order.bustedQty() == 0 && order.cumQty() > 0) {
+                assertTrue(order.cumQty() >= order.minQty(), where + ": traded less than its minimum " + order);
+            }
             if (order.status().isDone()) {
                 assertEquals(0, order.leavesQty(), where + ": done order with leaves " + order);
             } else {

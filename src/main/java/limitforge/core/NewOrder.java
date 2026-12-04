@@ -12,6 +12,8 @@ import java.math.BigDecimal;
  *                   expire day, or for orders that are not GTD
  * @param stopPrice  trigger price of a stop or stop limit order; null otherwise
  * @param expireDay  the trading day (1 = the first) on which a {@code GTD} order expires; null for today
+ * @param minQty     the least quantity an immediate-or-cancel order must fill on arrival (FIX MinQty),
+ *                   or 0 for none
  */
 public record NewOrder(
     String participant,
@@ -26,7 +28,8 @@ public record NewOrder(
     long displayQty,
     java.time.LocalTime expireTime,
     BigDecimal stopPrice,
-    Integer expireDay
+    Integer expireDay,
+    long minQty
 ) {
     public NewOrder {
         if (orderType == null) {
@@ -34,6 +37,13 @@ public record NewOrder(
                 : price == null ? OrderType.MARKET : OrderType.LIMIT;
         }
         timeInForce = timeInForce == null ? TimeInForce.DAY : timeInForce;
+    }
+
+    public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
+                    TimeInForce timeInForce, long quantity, BigDecimal price, StpMode stpMode, long displayQty,
+                    java.time.LocalTime expireTime, BigDecimal stopPrice, Integer expireDay) {
+        this(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime,
+            stopPrice, expireDay, 0);
     }
 
     public NewOrder(String participant, String clOrdId, String symbol, Side side, OrderType orderType,
@@ -69,16 +79,21 @@ public record NewOrder(
     }
 
     public NewOrder withTimeInForce(TimeInForce tif) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, tif, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, minQty);
     }
 
     public NewOrder withStpMode(StpMode mode) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime, stopPrice, expireDay);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, mode, displayQty, expireTime, stopPrice, expireDay, minQty);
+    }
+
+    /** Immediate-or-cancel with a minimum fill: cancelled unless at least {@code min} can trade on arrival. */
+    public NewOrder withMinQty(long min) {
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, displayQty, expireTime, stopPrice, expireDay, min);
     }
 
     /** An iceberg: only {@code peak} is displayed at a time. */
     public NewOrder withDisplayQty(long peak) {
-        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime, stopPrice, expireDay);
+        return new NewOrder(participant, clOrdId, symbol, side, orderType, timeInForce, quantity, price, stpMode, peak, expireTime, stopPrice, expireDay, minQty);
     }
 
     /** Good till date: expires at {@code time} today on the virtual clock. */
@@ -92,12 +107,12 @@ public record NewOrder(
      */
     public NewOrder goodTill(Integer day, java.time.LocalTime time) {
         return new NewOrder(participant, clOrdId, symbol, side, orderType, TimeInForce.GTD, quantity, price, stpMode,
-            displayQty, time, stopPrice, day);
+            displayQty, time, stopPrice, day, minQty);
     }
 
     /** A stop (no price) or stop limit order triggered at {@code stop}. */
     public NewOrder withStopPrice(String stop) {
         return new NewOrder(participant, clOrdId, symbol, side, price == null ? OrderType.STOP : OrderType.STOP_LIMIT,
-            timeInForce, quantity, price, stpMode, displayQty, expireTime, new BigDecimal(stop), expireDay);
+            timeInForce, quantity, price, stpMode, displayQty, expireTime, new BigDecimal(stop), expireDay, minQty);
     }
 }

@@ -257,6 +257,13 @@ public final class Venue {
                     ? "Immediate-or-cancel and fill-or-kill orders cannot be icebergs" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
         }
+        if (request.minQty() != 0) {
+            String problem = request.minQty() < 0 || request.minQty() % instrument.lotSize() != 0
+                ? "Minimum quantity must be a positive multiple of the lot size " + instrument.lotSize()
+                : request.minQty() > request.quantity() ? "Minimum quantity must not exceed the order quantity"
+                : request.timeInForce() != TimeInForce.IOC ? "Only immediate-or-cancel orders take a minimum quantity" : null;
+            if (problem != null) return reject(request, RejectCode.INVALID_MIN_QTY, problem);
+        }
         int expireDay = 0;
         if (request.timeInForce() == TimeInForce.GTD) {
             if (request.expireTime() == null && request.expireDay() == null) {
@@ -291,6 +298,7 @@ public final class Venue {
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
             request.orderType(), request.timeInForce(), price, request.quantity(), participant.stpGroup(), stp,
             now, nextPriority++, request.displayQty(), expireDay, request.expireTime(), stopPrice);
+        order.minQty = request.minQty();
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
@@ -319,11 +327,13 @@ public final class Venue {
             publishMarketData(state);
             return;
         }
-        if (order.tif == TimeInForce.FOK && !fillable(state, order, false)) {
-            terminate(order, CancelReason.FOK_UNFILLED, null);
+        // Fill-or-kill must fill completely on arrival, an IOC with a minimum quantity at least that much.
+        long needed = order.tif == TimeInForce.FOK ? order.leavesQty : order.minQty;
+        if (needed > 0 && !fillable(state, order, false, needed)) {
+            terminate(order, order.tif == TimeInForce.FOK ? CancelReason.FOK_UNFILLED : CancelReason.MIN_QTY_UNFILLED, null);
             return;
         }
-        if (order.tif == TimeInForce.FOK && !fillable(state, order, true)) {
+        if (needed > 0 && !fillable(state, order, true, needed)) {
             terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
             return;
         }
@@ -1236,13 +1246,14 @@ public final class Venue {
     }
 
     /**
-     * Whether a fill-or-kill order can be filled completely right now. Icebergs' hidden quantity at
+     * Whether an incoming order can fill at least {@code needed} right now (all of it for a
+     * fill-or-kill, its minimum quantity for an immediate-or-cancel). Icebergs' hidden quantity at
      * a price is only reached after their refreshed peaks go to the back of the level, so it counts
      * only once the whole level is passed: if an order the FOK may not trade with (STP) sits at that
      * price, matching stops there first. With {@code withinRanges}, only prices inside the
      * instrument's price ranges count.
      */
-    private boolean fillable(InstrumentState state, Order order, boolean withinRanges) {
+    private boolean fillable(InstrumentState state, Order order, boolean withinRanges, long needed) {
         long available = 0;
         long hiddenAtLevel = 0;
         BigDecimal level = null;
@@ -1254,17 +1265,17 @@ public final class Venue {
                 available += hiddenAtLevel; // the previous level was passed completely
                 hiddenAtLevel = 0;
                 level = resting.price;
-                if (available >= order.leavesQty) return true;
+                if (available >= needed) return true;
             }
             if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
                 if (order.stpMode == StpMode.CANCEL_MAKER) continue;
-                return false; // the order itself would be cancelled on reaching its own resting order
+                return available >= needed; // the order itself would be cancelled on reaching its own resting order
             }
             available += resting.displayed();
             hiddenAtLevel += resting.leavesQty - resting.displayed();
-            if (available >= order.leavesQty) return true;
+            if (available >= needed) return true;
         }
-        return available + hiddenAtLevel >= order.leavesQty;
+        return available + hiddenAtLevel >= needed;
     }
 
     private static boolean crosses(Side side, BigDecimal limit, BigDecimal contraPrice) {

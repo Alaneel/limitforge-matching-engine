@@ -25,6 +25,8 @@ final class Order {
     long leavesQty;
     /** Quantity of busted trades: no longer filled, and not put back on the book either. */
     long bustedQty;
+    /** Least quantity an immediate-or-cancel order must fill on arrival (0 for none). */
+    long minQty;
     BigDecimal notional = BigDecimal.ZERO;
     long prioritySeq;
     OrderStatus status = OrderStatus.NEW;
@@ -129,6 +131,7 @@ final class Order {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice == null ? null : stopPrice.setScale(Math.max(priceScale, 0)),
-            type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay);
+            type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay,
+            minQty == 0 ? null : minQty);
     }
 }

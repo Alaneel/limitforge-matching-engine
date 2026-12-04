@@ -85,7 +85,22 @@ final class FixGateway implements Application {
 
     static FixGateway start(LiveVenue live, ServerOptions options) {
         FixGateway gateway = new FixGateway(live, options);
-        gateway.port = options.fixPort == 0 ? Ports.free() : options.fixPort;
+        // A free port can be taken by another socket before the acceptor binds it: with port 0, try another.
+        for (int attempt = 1; ; attempt++) {
+            gateway.port = options.fixPort == 0 ? Ports.free() : options.fixPort;
+            try {
+                gateway.startAcceptor();
+                return gateway;
+            } catch (RuntimeException e) {
+                if (options.fixPort != 0 || attempt == 5) throw e;
+                log.info("FIX port {} was taken before binding ({}); trying another", gateway.port, e.getMessage());
+                if (gateway.acceptor != null) gateway.acceptor.stop(true);
+            }
+        }
+    }
+
+    private void startAcceptor() {
+        FixGateway gateway = this;
         try {
             SessionSettings settings = new SessionSettings();
             settings.setString("ConnectionType", "acceptor");
@@ -97,7 +112,7 @@ final class FixGateway implements Application {
             settings.setString("ResetOnLogout", "Y");
             settings.setString("ResetOnDisconnect", "Y");
             settings.setString("HeartBtInt", "30");
-            settings.setString("SocketAcceptAddress", options.bind);
+            settings.setString("SocketAcceptAddress", gateway.options.bind);
             settings.setString("SocketAcceptPort", Integer.toString(gateway.port));
             SessionID template = new SessionID("FIX.4.4", options.senderCompId, "*");
             settings.setString(template, "AcceptorTemplate", "Y");
@@ -121,7 +136,6 @@ final class FixGateway implements Application {
         } catch (ConfigError e) {
             throw new IllegalStateException("cannot start FIX acceptor: " + e.getMessage(), e);
         }
-        return gateway;
     }
 
     int port() {
@@ -560,6 +574,11 @@ final class FixGateway implements Application {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MaxFloor(111) must be a whole number");
             return;
         }
+        Long minQty = message.isSetField(110) ? wholeQuantity(message.getString(110)) : Long.valueOf(0);
+        if (minQty == null) {
+            sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MinQty(110) must be a whole number");
+            return;
+        }
         Object expiry = expiry(message);
         if (expiry instanceof String problem) {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
@@ -567,7 +586,7 @@ final class FixGateway implements Application {
         }
         Expiry expires = (Expiry) expiry;
         NewOrder order = new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
-            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day());
+            maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day(), minQty);
         live.applyFromFix(new Command.Submit(order), venue -> pendingNew = pendingStates.contains(participant) ? order : null, null);
     }
 
@@ -691,6 +710,7 @@ final class FixGateway implements Application {
         describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
             order.timeInForce(), order.expireDay(),
             order.expireTime());
+        if (order.minQty() != 0) er.setString(110, Long.toString(order.minQty()));
         return er;
     }
 
@@ -972,6 +992,7 @@ final class FixGateway implements Application {
             order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), time);
         describe(er, order.quantity(), order.displayQty(), order.orderType(), order.price(), order.stopPrice(),
             order.timeInForce(), order.expireDay(), order.expireTime());
+        if (order.minQty() != null) er.setString(110, Long.toString(order.minQty()));
         return er;
     }
 
