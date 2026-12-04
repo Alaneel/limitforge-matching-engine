@@ -91,6 +91,7 @@ public final class Explainer {
     private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades, int day) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
             String marks = (order.postOnly() ? ", post-only" : "")
+                + (order.hidden() ? ", hidden (not displayed)" : "")
                 + (order.orderType() == OrderType.MIDPOINT_PEG ? ", midpoint peg (not displayed"
                     + (order.pegLimit() == null ? "" : ", limit " + order.pegLimit().toPlainString()) + ")" : "")
                 + (order.shortSale() == limitforge.core.ShortSale.SHORT ? ", marked short"
@@ -242,8 +243,9 @@ public final class Explainer {
             List<BookLevel> contra = venue.depth(order.symbol(), order.side().opposite());
             String opposite = contra.isEmpty() ? "no " + (order.side() == Side.BUY ? "offers" : "bids")
                 : "best " + (order.side() == Side.BUY ? "offer" : "bid") + " " + contra.get(0).price().toPlainString();
-            lines.add("  why: resting at " + order.price().toPlainString() + " with " + order.queueAhead()
-                + " ahead at the same price and " + betterPriced + " at better prices; " + opposite + " (" + phase + ")");
+            lines.add("  why: resting " + (order.hidden() ? "hidden (not displayed, behind displayed orders at its price) " : "")
+                + "at " + order.price().toPlainString() + " with " + order.queueAhead()
+                + " displayed ahead at the same price and " + betterPriced + " at better prices; " + opposite + " (" + phase + ")");
             if (phase == Phase.CONTINUOUS) {
                 String gap = contra.isEmpty() ? "the other side is empty"
                     : "the book is " + contra.get(0).price().subtract(order.price()).abs().toPlainString() + " away";

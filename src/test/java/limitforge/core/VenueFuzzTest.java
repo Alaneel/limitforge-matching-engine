@@ -246,8 +246,10 @@ class VenueFuzzTest {
             type = OrderType.MIDPOINT_PEG; // GTC ones are rejected
             if (Math.floorMod(id.hashCode() / 3, 2) == 0) price = null;
         }
+        // Some other limit orders are hidden (no random draw); IOC, FOK and auction-only ones are rejected.
+        boolean hidden = type == OrderType.LIMIT && display == 0 && Math.floorMod(id.hashCode() / 11, 7) == 0;
         return new NewOrder(who, id, symbol, side, type, tif, qty, price, null, display, expire, stopPrice, expireDay, minQty,
-            postOnly, mark);
+            postOnly, mark, hidden);
     }
 
     private static BigDecimal price(Random random, String symbol) {
@@ -319,6 +321,26 @@ class VenueFuzzTest {
             assertEquals(initial, net, where + ": positions in " + symbol + " must net to the initial holdings");
         }
         boolean fullCheck = step % 25 == 0 || step < 0; // order snapshots are costly; sample them
+        if (fullCheck) {
+            // Hidden orders are never displayed: a price level only shows if a displayed order works there.
+            List<OrderView> all = venue.orders();
+            for (OrderView hidden : all) {
+                if (!hidden.hidden() || hidden.status().isDone()) continue;
+                long shown = 0;
+                for (OrderView other : all) {
+                    if (!other.hidden() && other.orderType() != OrderType.MIDPOINT_PEG && !other.status().isDone()
+                        && other.symbol().equals(hidden.symbol()) && other.side() == hidden.side()
+                        && other.price() != null && other.price().compareTo(hidden.price()) == 0) {
+                        shown += other.leavesQty();
+                    }
+                }
+                long limit = shown;
+                venue.depth(hidden.symbol(), hidden.side()).stream()
+                    .filter(level -> level.price().compareTo(hidden.price()) == 0)
+                    .forEach(level -> assertTrue(level.quantity() <= limit,
+                        where + ": hidden order displayed: " + level + " with " + limit + " displayable " + hidden));
+            }
+        }
         for (OrderView order : fullCheck ? venue.orders() : List.<OrderView>of()) {
             if (order.shortSale() == ShortSale.SHORT && !order.status().isDone() && order.price() != null
                 && venue.shortSalesRestricted(order.symbol()) && venue.phase(order.symbol()) == Phase.CONTINUOUS

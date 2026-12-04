@@ -430,16 +430,18 @@ final class FixGateway implements Application {
         String maxFloor = message.isSetField(111) ? message.getString(111) : null;
         Boolean postOnly = null; // absent: unchanged, as for MaxFloor
         Boolean midpoint = null;
+        boolean nonDisplayed = false;
         if (message.isSetField(18)) {
             postOnly = false;
             midpoint = false;
             for (String value : message.getString(18).trim().split(" +")) {
-                if (!value.equals("6") && !value.equals("M")) {
+                if (!value.equals("6") && !value.equals("M") && !value.equals("N")) {
                     sendReplaceReject(sessionId, participant, orig, clOrdId, unsupportedExecInst(value));
                     return;
                 }
                 postOnly |= value.equals("6");
                 midpoint |= value.equals("M");
+                nonDisplayed |= value.equals("N");
             }
         }
         Object expiry = expiry(message);
@@ -460,7 +462,9 @@ final class FixGateway implements Application {
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
                 : postOnly != null && (postOnly != current.postOnly()
-                    || midpoint != (current.orderType() == OrderType.MIDPOINT_PEG)) ? "ExecInst(18) cannot be changed by a replace"
+                    || midpoint != (current.orderType() == OrderType.MIDPOINT_PEG)
+                    // N with M says again that a peg is not displayed.
+                    || (nonDisplayed && !midpoint) != current.hidden()) ? "ExecInst(18) cannot be changed by a replace"
                 // Resending the same expiry is fine, including ExpireDate alone for an order with an ExpireTime.
                 : expires != null && !(java.util.Objects.equals(expires.day(), current.expireDay())
                     && (expires.time() == null || expires.time().equals(current.expireTime())))
@@ -690,15 +694,18 @@ final class FixGateway implements Application {
         }
         boolean postOnly = false;
         boolean midpoint = false;
+        boolean nonDisplayed = false;
         if (message.isSetField(18)) {
-            // ExecInst is a list of values; 6 (participate don't initiate) and M (mid-price peg) are supported.
+            // ExecInst is a list of values; 6 (participate don't initiate), M (mid-price peg) and N
+            // (non-displayed, as on NYSE Pillar) are supported.
             for (String value : message.getString(18).trim().split(" +")) {
-                if (!value.equals("6") && !value.equals("M")) {
+                if (!value.equals("6") && !value.equals("M") && !value.equals("N")) {
                     sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, unsupportedExecInst(value));
                     return;
                 }
                 postOnly |= value.equals("6");
                 midpoint |= value.equals("M");
+                nonDisplayed |= value.equals("N");
             }
         }
         for (int tag : new int[] {211, 835, 836, 837, 838, 840}) {
@@ -723,7 +730,7 @@ final class FixGateway implements Application {
         Expiry expires = (Expiry) expiry;
         NewOrder order = new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
             maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day(), minQty,
-            postOnly, shortSale);
+            postOnly, shortSale, nonDisplayed && !midpoint); // a midpoint peg is never displayed anyway
         live.applyFromFix(new Command.Submit(order), venue -> {
             submitting = order;
             pendingNew = pendingStates.contains(participant) ? order : null;
@@ -857,8 +864,8 @@ final class FixGateway implements Application {
             order.timeInForce(), order.expireDay(),
             order.expireTime());
         if (order.minQty() != 0) er.setString(110, Long.toString(order.minQty()));
-        if (order.postOnly()) er.setString(18, "6");
-        if (order.orderType() == OrderType.MIDPOINT_PEG) er.setString(18, "M");
+        String execInst = execInst(order.postOnly(), order.orderType() == OrderType.MIDPOINT_PEG, order.hidden());
+        if (execInst != null) er.setString(18, execInst);
         if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
         return er;
     }
@@ -1161,7 +1168,16 @@ final class FixGateway implements Application {
     }
 
     private static String unsupportedExecInst(String value) {
-        return "ExecInst(18) " + value + " is not supported; only 6 (post-only) and M (mid-price peg)";
+        return "ExecInst(18) " + value + " is not supported; only 6 (post-only), M (mid-price peg) and N (non-displayed)";
+    }
+
+    /** ExecInst echoed on reports: 6 post-only, M midpoint peg, N hidden; null for none. */
+    private static String execInst(boolean postOnly, boolean peg, boolean hidden) {
+        java.util.StringJoiner values = new java.util.StringJoiner(" ");
+        if (postOnly) values.add("6");
+        if (peg) values.add("M");
+        if (hidden) values.add("N");
+        return values.length() == 0 ? null : values.toString();
     }
 
     private Message executionReport(OrderView order, char execType, String clOrdId, String origClOrdId, Event event) {
@@ -1178,11 +1194,9 @@ final class FixGateway implements Application {
         describe(er, order.quantity(), order.displayQty(), order.orderType(), peg ? order.pegLimit() : order.price(),
             order.stopPrice(), order.timeInForce(), order.expireDay(), order.expireTime());
         if (order.minQty() != null) er.setString(110, Long.toString(order.minQty()));
-        if (order.postOnly()) er.setString(18, "6");
-        if (peg) {
-            er.setString(18, "M");
-            if (order.price() != null) er.setString(839, order.price().toPlainString());
-        }
+        String execInst = execInst(order.postOnly(), peg, order.hidden());
+        if (execInst != null) er.setString(18, execInst);
+        if (peg && order.price() != null) er.setString(839, order.price().toPlainString());
         if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
         return er;
     }

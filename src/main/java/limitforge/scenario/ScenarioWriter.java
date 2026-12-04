@@ -120,6 +120,7 @@ public final class ScenarioWriter {
             if (order.displayQty() != 0) body.put("display", order.displayQty());
             if (order.minQty() != 0) body.put("minQty", order.minQty());
             if (order.postOnly()) body.put("postOnly", true);
+            if (order.hidden()) body.put("hidden", true);
             if (order.shortSale() != null) {
                 if (order.shortSale() == limitforge.core.ShortSale.SHORT) body.put("short", true);
                 else body.put("short", "exempt");

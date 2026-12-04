@@ -1,0 +1,34 @@
+name: Hidden (non-displayed) orders
+description: >
+  A hidden limit order rests in the book at its price but is never displayed: market data does not
+  show it, and at its price it ranks behind every displayed order, even ones that arrive later
+  (price, then display, then time). Incoming orders that reach its price trade with it. It takes
+  part in auctions with its whole quantity. Only DAY, GTC and GTD limit orders can be hidden.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - buy: {id: BID, by: MM, qty: 100, price: "50.00"}
+  - sell: {id: ASK, by: MM, qty: 100, price: "50.10"}
+
+  # Inside the spread and invisible: the displayed book is unchanged.
+  - buy: {id: DARK, by: FUND, qty: 300, price: "50.05", hidden: true}
+  - expect:
+      orders: {DARK: {status: NEW, hidden: true}}
+      book: {XYZ: {bids: [["50.00", 100]], asks: [["50.10", 100]]}}
+
+  # A displayed bid at the same price, later, still goes first.
+  - buy: {id: LIT, by: MM, qty: 50, price: "50.05"}
+  - expect: {book: {XYZ: {bids: [["50.05", 50], ["50.00", 100]]}}}
+  - sell: {id: HIT, by: SELLER, qty: 80, price: "50.05"}
+  - expect:
+      trades: [{price: "50.05", qty: 50, buyer: MM}, {price: "50.05", qty: 30, buyer: FUND}]
+      orders: {LIT: FILLED, DARK: {cum: 30}}
+
+  # A sell that reaches past the displayed bid meets the hidden one first: it is the better price.
+  - sell: {id: MKT, by: SELLER, qty: 70}
+  - expect: {trades: [{price: "50.05", qty: 70, buyer: FUND}], orders: {DARK: {cum: 100}}}
+
+  # Hidden orders cannot be icebergs, market orders or immediate-or-cancel.
+  - buy: {id: BAD, by: FUND, qty: 100, price: "50.05", hidden: true, tif: IOC}
+  - expect: {events: [{type: OrderRejected, id: BAD, code: INVALID_DISPLAY_QTY}]}

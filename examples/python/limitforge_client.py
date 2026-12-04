@@ -102,8 +102,9 @@ class FixSession:
                 raise ConnectionError("venue closed the connection")
             self.buffer += chunk
 
-    def buy(self, cl_ord_id, symbol, qty, price=None, tif="0", post_only=False):
-        self._order(cl_ord_id, symbol, "1", qty, price, tif, post_only)
+    def buy(self, cl_ord_id, symbol, qty, price=None, tif="0", post_only=False, hidden=False):
+        """hidden: a non-displayed limit order (ExecInst N)."""
+        self._order(cl_ord_id, symbol, "1", qty, price, tif, post_only, hidden=hidden)
 
     def sell(self, cl_ord_id, symbol, qty, price=None, tif="0", post_only=False, short=None):
         """short: None for a long sale, "short" (Side 5) or "exempt" (Side 6)."""
@@ -114,16 +115,16 @@ class FixSession:
         """Hidden order pegged to the midpoint of the best bid and offer; side "1" buy or "2" sell."""
         self._order(cl_ord_id, symbol, side, qty, limit, tif, peg=True)
 
-    def _order(self, cl_ord_id, symbol, side, qty, price, tif, post_only=False, peg=False):
+    def _order(self, cl_ord_id, symbol, side, qty, price, tif, post_only=False, peg=False, hidden=False):
         order_type = "P" if peg else "2" if price else "1"
         fields = [(11, cl_ord_id), (55, symbol), (54, side), (60, _now()), (38, qty), (40, order_type)]
         if price:
             fields.append((44, price))  # for a peg: its limit
         fields.append((59, tif))
-        if post_only:
-            fields.append((18, "6"))  # ExecInst: participate, don't initiate
-        if peg:
-            fields.append((18, "M"))  # ExecInst: mid-price peg
+        # ExecInst: 6 participate don't initiate, M mid-price peg, N non-displayed
+        exec_inst = [value for value, wanted in (("6", post_only), ("M", peg), ("N", hidden)) if wanted]
+        if exec_inst:
+            fields.append((18, " ".join(exec_inst)))
         self.send("D", fields)
 
     def cancel(self, orig_cl_ord_id, cl_ord_id, symbol, side="1"):

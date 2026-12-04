@@ -284,6 +284,15 @@ public final class Venue {
                     ? "Immediate-or-cancel and fill-or-kill orders cannot be icebergs" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
         }
+        if (request.hidden()) {
+            String problem = request.orderType() != OrderType.LIMIT ? "Only limit orders can be hidden"
+                : request.displayQty() != 0 ? "A hidden order displays nothing: it takes no display quantity"
+                : switch (request.timeInForce()) {
+                    case DAY, GTC, GTD -> null;
+                    default -> "Hidden orders may only be DAY, GTC or GTD";
+                };
+            if (problem != null) return reject(request, RejectCode.INVALID_DISPLAY_QTY, problem);
+        }
         if (request.minQty() != 0) {
             String problem = request.minQty() < 0 || request.minQty() % instrument.lotSize() != 0
                 ? "Minimum quantity must be a positive multiple of the lot size " + instrument.lotSize()
@@ -363,6 +372,10 @@ public final class Venue {
         if (order.isPeg()) {
             order.pegLimit = price;
             order.price = pegPrice(state, order.side, price); // the acknowledgement shows where it is pegged
+            order.prioritySeq = hiddenPriority();
+        }
+        if (request.hidden()) {
+            order.hidden = true;
             order.prioritySeq = hiddenPriority();
         }
         order.minQty = request.minQty();
@@ -494,7 +507,7 @@ public final class Venue {
                 if (!order.waiting || !order.isWorking()) continue;
                 state.stops.remove(order.orderId);
                 order.waiting = false;
-                order.prioritySeq = nextPriority++;
+                order.prioritySeq = priority(order);
                 emit(new Event.OrderTriggered(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                     order.side, order.stopPrice, firstReaching(prices, order)));
                 enter(state, order);
@@ -708,7 +721,7 @@ public final class Venue {
         order.quantity = newQuantity;
         order.leavesQty = newLeaves;
         if (!keepsPriority) {
-            order.prioritySeq = nextPriority++;
+            order.prioritySeq = priority(order);
             order.showPeak();
         } else if (order.isIceberg()) {
             order.peak = Math.min(order.peak, order.leavesQty);
@@ -1425,7 +1438,7 @@ public final class Venue {
             state.book.remove(order);
             order.price = limit;
             order.ownLimit = null;
-            order.prioritySeq = nextPriority++;
+            order.prioritySeq = priority(order);
             order.showPeak();
             emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                 order.side, old, limit, limit));
@@ -1494,7 +1507,7 @@ public final class Venue {
                 state.book.remove(order);
                 order.price = target;
                 order.ownLimit = target.compareTo(limit) == 0 ? null : limit;
-                order.prioritySeq = nextPriority++;
+                order.prioritySeq = priority(order);
                 order.showPeak();
                 state.book.add(order);
                 emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
@@ -1585,6 +1598,11 @@ public final class Venue {
      */
     private long hiddenPriority() {
         return HIDDEN_PRIORITY + nextPriority++;
+    }
+
+    /** A new time priority: behind every displayed order at its price if the order is hidden. */
+    private long priority(Order order) {
+        return order.isHidden() ? hiddenPriority() : nextPriority++;
     }
 
     /** "the best offer 100.10", or "hidden liquidity" when the best price is a midpoint peg's (not shown). */
@@ -1740,7 +1758,7 @@ public final class Venue {
     private void refreshPeak(InstrumentState state, Order order) {
         state.book.remove(order);
         order.showPeak();
-        order.prioritySeq = nextPriority++;
+        order.prioritySeq = priority(order);
         state.book.add(order);
         emit(new Event.PeakRefreshed(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol, order.side,
             order.price, order.peak, order.leavesQty - order.peak));
