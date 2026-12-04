@@ -64,6 +64,14 @@ public final class EventText {
             return e.participant() + " " + e.clOrdId() + " fill of " + e.quantity() + " @ " + price(e.price()) + " busted (trade "
                 + e.tradeId() + "; cum " + e.cumQty() + ", leaves " + e.leavesQty() + ", " + e.status() + ")";
         }
+        if (event instanceof Event.TradeCorrected e) {
+            return "TRADE CORRECTED " + e.symbol() + " trade " + e.tradeId() + ": " + e.quantity() + " @ " + price(e.oldPrice())
+                + " → " + price(e.price()) + "  " + e.buyer() + " buys from " + e.seller();
+        }
+        if (event instanceof Event.FillCorrected e) {
+            return e.participant() + " " + e.clOrdId() + " fill of " + e.quantity() + " @ " + price(e.oldPrice()) + " corrected to "
+                + price(e.price()) + " (trade " + e.tradeId() + "; avg " + price(e.avgPrice()) + ")";
+        }
         if (event instanceof Event.BookTop e) {
             return e.symbol() + " top " + (e.bidPrice() == null ? "—" : e.bidQty() + " @ " + price(e.bidPrice())) + " / "
                 + (e.askPrice() == null ? "—" : e.askQty() + " @ " + price(e.askPrice()));

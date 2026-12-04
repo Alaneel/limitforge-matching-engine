@@ -58,6 +58,8 @@ public final class ScenarioRunner {
             venue.nextDay();
         } else if (command instanceof Command.Bust bust) {
             venue.bust(bust.tradeId());
+        } else if (command instanceof Command.Correct correct) {
+            venue.correct(correct.tradeId(), correct.price());
         } else if (command instanceof Command.FailNext fail) {
             venue.injectRejects(fail.participant(), fail.count(), fail.text());
         } else if (command instanceof Command.CancelAll all) {

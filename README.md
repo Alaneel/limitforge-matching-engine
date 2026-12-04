@@ -64,6 +64,7 @@ LimitForge is built for the test, not the exchange:
 | Self-trade prevention, cancel/replace priority rules, iceberg and stop orders, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | Venue-initiated trade busts (ExecType H with ExecRefID; positions and stats corrected) | ✅ | ✗ | varies |
+| Trade price corrections (ExecType G with ExecRefID; average price and stats re-priced) | ✅ | ✗ | varies |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
 | Live session → replayable scenario file | ✅ | ✗ | separate product |
 | Open source, runs offline in one JAR | ✅ (MIT) | ✅ | ✗ |
@@ -112,7 +113,7 @@ java -jar target/limitforge.jar serve --venue examples/closing-auction-imbalance
 or with Docker: `docker compose up`.
 
 [docs/CLIENT_CHECKLIST.md](docs/CLIENT_CHECKLIST.md) lists the situations a trading system has to
-handle (lost and repeated reports, throttles, halts, trade busts, overnight orders …) and how to
+handle (lost and repeated reports, pending states, throttles, halts, trade busts and corrections, overnight orders …) and how to
 make each one happen.
 
 - **FIX 4.4 or 4.2** on port 9876 (the BeginString you log on with decides). TargetCompID

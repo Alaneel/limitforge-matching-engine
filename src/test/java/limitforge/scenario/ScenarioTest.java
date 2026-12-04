@@ -586,6 +586,61 @@ class ScenarioTest {
     }
 
     @Test
+    void aCorrectedTradeCountsAtItsNewPrice() {
+        String yaml = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              - sell: {id: S1, by: MM, qty: 10, price: "50.00"}
+              - sell: {id: S2, by: MM, qty: 10, price: "51.00"}
+              - buy: {id: B, by: FUND, qty: 20, price: "51.00"}
+              - expect: {orders: {B: {avgPrice: "50.5"}}, stats: {XYZ: {high: "51.00", low: "50.00", last: "51.00", vwap: "50.5"}}}
+              - correct: {trade: 2, price: "52.00"}
+              - expect:
+                  events: [{type: TradeCorrected, trade: 2}]
+                  orders: {B: {status: FILLED, cum: 20, avgPrice: "51", busted: 0}, S2: {status: FILLED, avgPrice: "52"}}
+                  stats: {XYZ: {volume: 20, trades: 2, high: "52.00", low: "50.00", last: "52.00", vwap: "51"}}
+                  positions: {FUND: {XYZ: 20}, MM: {XYZ: -20}}
+              # Corrected twice, then busted at the corrected price.
+              - correct: {trade: 2, price: "49.00"}
+              - expect: {stats: {XYZ: {high: "50.00", low: "49.00", last: "49.00", vwap: "49.5"}}}
+              - bust: 2
+              - expect: {orders: {B: {cum: 10, avgPrice: "50"}}, stats: {XYZ: {volume: 10, vwap: "50", last: "50.00"}}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        String explained = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "B")));
+        assertTrue(explained.contains("fill of 10 @ 51.00 corrected by the venue to 52.00 (trade 2): average price now 51"), explained);
+        // The journal form replays to the same events.
+        Scenario original = ScenarioParser.parse(yaml, null);
+        Scenario replay = ScenarioParser.parse(ScenarioWriter.write(original.name(), null, original.config(), original.steps()), null);
+        assertEquals(result.venue().events().size(), ScenarioRunner.run(replay).venue().events().size());
+
+        String base = """
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ}]
+            steps:
+              - sell: {id: S, by: MM, qty: 10, price: "50.00"}
+              - buy: {id: B, by: FUND, qty: 10, price: "50.00"}
+            """;
+        for (String[] bad : new String[][] {
+            {"correct: {trade: 7, price: \"50.10\"}", "Unknown trade 7"},
+            {"correct: {trade: 1, price: \"50.005\"}", "multiple of the tick"},
+            {"correct: {trade: 1, price: \"-1\"}", "must be positive"},
+            {"correct: {trade: 1, price: \"50.00\"}", "already at 50.00"},
+            {"bust: 1\n  - correct: {trade: 1, price: \"50.10\"}", "is busted"},
+            {"nextDay: true\n  - correct: {trade: 1, price: \"50.10\"}", "earlier day"}}) {
+            String error = ScenarioRunner.run(ScenarioParser.parse(base + "  - " + bad[0] + "\n", null)).error();
+            assertTrue(error != null && error.contains(bad[1]), bad[0] + ": " + error);
+        }
+        for (String bad : List.of("correct: 1", "correct: {trade: 1}", "correct: {price: \"50\"}", "correct: {trade: 0, price: \"50\"}",
+                "correct: {trade: 1, price: \"50\", by: MM}")) {
+            ScenarioException e = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(base + "  - " + bad + "\n", null));
+            assertTrue(e.getMessage().contains("step 3.correct"), bad + ": " + e.getMessage());
+        }
+    }
+
+    @Test
     void anAmendIntoBustedQuantityEndsTheOrderWithoutCallingItFilled() {
         String yaml = """
             venue: {start: "10:00:00"}

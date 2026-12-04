@@ -62,6 +62,7 @@ curl -X POST localhost:8080/steps -H 'Content-Type: application/json' \
 | Situation | What the venue sends | What your system must do | How to make it happen |
 | --- | --- | --- | --- |
 | Trade bust | 150=H, ExecRefID (19) = the busted fill's ExecID, CumQty lower, LeavesQty unchanged | Reverse the fill in positions and P&L; don't put the quantity back on the order | `POST /steps {"bust": <trade id>}`; the trade id is SecondaryExecID (527) or the fill's ExecID ([example](../examples/trade-bust.yaml)) |
+| Trade correction | 150=G (FIX 4.2: 20=2), ExecRefID (19) = the corrected fill's ExecID, LastPx the new price, AvgPx recomputed, CumQty unchanged | Re-price the fill in P&L and average price; don't book it as a new fill | `POST /steps {"correct": {"trade": 1, "price": "100.05"}}` |
 | Reconciliation | Copies of every participant's reports on a drop copy session (797=Y, owner in 115) | Your risk or post-trade system should agree with the order session | `serve --drop-copy RISK` |
 | Kill switch | 150=4 for each working order, Text `ADMIN` or `MASS_CANCEL` | Show everything as cancelled | `POST /steps {"cancelAll": "MY-ALGO"}`, or send OrderMassCancelRequest (q) |
 

@@ -41,7 +41,7 @@ class VenueFuzzTest {
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
-            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "DayStarted")) {
+            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered", "TradeBusted", "FillBusted", "TradeCorrected", "FillCorrected", "DayStarted")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -73,16 +73,32 @@ class VenueFuzzTest {
 
     private static List<Event> run(long seed, boolean check) {
         Random random = new Random(seed);
+        Random corrections = new Random(~seed); // apart, so corrections leave the order stream as it was
         Venue venue = new Venue(config());
         Map<String, List<String>> ids = new HashMap<>();
         // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB, today's trade quantity
         long[] tally = new long[6];
         Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
         List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
+        Map<Long, TradeAt> standing = new HashMap<>(); // every trade not busted, at its current price
+        int[] today = {1};
         venue.addListener(event -> {
-            if (event instanceof Event.Trade trade) trades.add(trade.tradeId());
-            if (event instanceof Event.TradeBusted busted) trades.remove(busted.tradeId());
-            if (event instanceof Event.DayStarted) trades.clear(); // only today's trades can be busted
+            if (event instanceof Event.Trade trade) {
+                trades.add(trade.tradeId());
+                standing.put(trade.tradeId(), new TradeAt(trade.symbol(), trade.price(), trade.quantity(), trade.buyOrderId(),
+                    trade.sellOrderId(), today[0]));
+            }
+            if (event instanceof Event.TradeBusted busted) {
+                trades.remove(busted.tradeId());
+                standing.remove(busted.tradeId());
+            }
+            if (event instanceof Event.TradeCorrected corrected) {
+                standing.computeIfPresent(corrected.tradeId(), (id, t) -> t.at(corrected.price()));
+            }
+            if (event instanceof Event.DayStarted started) {
+                trades.clear(); // only today's trades can be busted or corrected
+                today[0] = started.day();
+            }
         });
         int nextId = 0;
         LocalTime time = LocalTime.of(8, 0);
@@ -109,6 +125,16 @@ class VenueFuzzTest {
             int action = random.nextInt(100);
             // Now and then the venue busts an earlier trade, in any phase.
             if (random.nextInt(40) == 0 && !trades.isEmpty()) venue.bust(trades.get(random.nextInt(trades.size())));
+            // And corrects one's price by a few ticks.
+            if (corrections.nextInt(60) == 0 && !trades.isEmpty()) {
+                long id = trades.get(corrections.nextInt(trades.size()));
+                TradeAt trade = standing.get(id);
+                BigDecimal tick = trade.symbol().equals("AAA") ? new BigDecimal("0.01") : new BigDecimal("0.5");
+                int ticks = corrections.nextInt(3) + 1;
+                BigDecimal price = trade.price().add(tick.multiply(BigDecimal.valueOf(corrections.nextBoolean() ? ticks : -ticks)));
+                if (price.signum() <= 0) price = trade.price().add(tick);
+                venue.correct(id, price);
+            }
             List<String> mine = ids.computeIfAbsent(who, k -> new ArrayList<>());
             if (action < 70 || mine.isEmpty()) {
                 String id = "o" + nextId++;
@@ -130,10 +156,16 @@ class VenueFuzzTest {
                 || (venue.phase(symbol) == Phase.VOLATILITY_INTERRUPTION && venue.interruptionEnds(symbol) == null)) {
                 venue.resume(symbol);
             }
-            if (check) checkInvariants(venue, seed, step, tally, stops);
+            if (check) {
+                checkInvariants(venue, seed, step, tally, stops);
+                if (step % 100 == 0) checkPrices(venue, standing, today[0], "seed " + seed + " step " + step);
+            }
         }
         venue.advanceTo(LocalTime.of(17, 0));
-        if (check) checkInvariants(venue, seed, -1, tally, stops);
+        if (check) {
+            checkInvariants(venue, seed, -1, tally, stops);
+            checkPrices(venue, standing, today[0], "seed " + seed + " at the end");
+        }
         return venue.events();
     }
 
@@ -170,6 +202,46 @@ class VenueFuzzTest {
     private static BigDecimal price(Random random, String symbol) {
         if (symbol.equals("AAA")) return new BigDecimal("9.90").add(new BigDecimal("0.01").multiply(BigDecimal.valueOf(random.nextInt(21))));
         return new BigDecimal("50").add(new BigDecimal("0.5").multiply(BigDecimal.valueOf(random.nextInt(9))));
+    }
+
+    /** A trade not busted, at its current (possibly corrected) price. */
+    private record TradeAt(String symbol, BigDecimal price, long quantity, long buyOrderId, long sellOrderId, int day) {
+        TradeAt at(BigDecimal newPrice) {
+            return new TradeAt(symbol, newPrice, quantity, buyOrderId, sellOrderId, day);
+        }
+    }
+
+    /** VWAP and every order's average price agree with the standing trades at their current prices. */
+    private static void checkPrices(Venue venue, Map<Long, TradeAt> standing, int today, String where) {
+        Map<String, BigDecimal> notional = new HashMap<>();
+        Map<String, Long> volume = new HashMap<>();
+        Map<Long, BigDecimal> orderNotional = new HashMap<>();
+        Map<Long, Long> orderQty = new HashMap<>();
+        for (TradeAt trade : standing.values()) {
+            BigDecimal value = trade.price().multiply(BigDecimal.valueOf(trade.quantity()));
+            if (trade.day() == today) {
+                notional.merge(trade.symbol(), value, BigDecimal::add);
+                volume.merge(trade.symbol(), trade.quantity(), Long::sum);
+            }
+            for (long order : new long[] {trade.buyOrderId(), trade.sellOrderId()}) {
+                orderNotional.merge(order, value, BigDecimal::add);
+                orderQty.merge(order, trade.quantity(), Long::sum);
+            }
+        }
+        for (String symbol : SYMBOLS) {
+            InstrumentStats stats = venue.stats(symbol);
+            if (stats.volume() == 0) continue;
+            BigDecimal expected = notional.get(symbol).divide(BigDecimal.valueOf(volume.get(symbol)), 20, java.math.RoundingMode.HALF_EVEN);
+            assertTrue(expected.subtract(stats.vwap()).abs().compareTo(new BigDecimal("0.0001")) <= 0,
+                where + ": VWAP of " + symbol + " " + stats.vwap() + " but trades give " + expected);
+        }
+        orderQty.forEach((orderId, qty) -> {
+            OrderView order = venue.order(orderId);
+            assertEquals(qty.longValue(), order.cumQty(), where + ": cumQty of " + order);
+            BigDecimal expected = orderNotional.get(orderId).divide(BigDecimal.valueOf(qty), 20, java.math.RoundingMode.HALF_EVEN);
+            assertTrue(expected.subtract(order.avgPrice()).abs().compareTo(new BigDecimal("0.0001")) <= 0,
+                where + ": average price of " + order + " but its trades give " + expected);
+        });
     }
 
     private static void checkInvariants(Venue venue, long seed, int step, long[] tally, Map<Long, BigDecimal[]> stops) {

@@ -841,6 +841,7 @@ final class FixGateway implements Application {
         if (event instanceof Event.OrderReplaced e) return e.participant();
         if (event instanceof Event.OrderTriggered e) return e.participant();
         if (event instanceof Event.FillBusted e) return e.participant();
+        if (event instanceof Event.FillCorrected e) return e.participant();
         if (event instanceof Event.CancelRejected e) return e.participant();
         return null;
     }
@@ -883,6 +884,21 @@ final class FixGateway implements Application {
             er.setChar(39, status(e.status()));
             er.setString(527, "T" + e.tradeId());
             er.setString(58, "TRADE BUSTED: " + e.quantity() + " @ " + e.price().toPlainString() + " (trade " + e.tradeId() + ")");
+            return er;
+        }
+        if (event instanceof Event.FillCorrected e) {
+            // Trade correct (FIX 4.4 Vol 4 App D J.2): ExecRefID names the corrected fill; LastQty and LastPx are its new values.
+            Message er = executionReport(venue.order(e.orderId()), 'G', e.clOrdId(), null, event);
+            er.setString(19, fillExecId(e.tradeId(), e.side()));
+            er.setString(31, e.price().toPlainString());
+            er.setString(32, Long.toString(e.quantity()));
+            er.setString(151, Long.toString(e.leavesQty()));
+            er.setString(14, Long.toString(e.cumQty()));
+            er.setString(6, e.avgPrice().toPlainString());
+            er.setChar(39, status(e.status()));
+            er.setString(527, "T" + e.tradeId());
+            er.setString(58, "TRADE CORRECTED: " + e.quantity() + " @ " + e.oldPrice().toPlainString() + " -> "
+                + e.price().toPlainString() + " (trade " + e.tradeId() + ")");
             return er;
         }
         if (event instanceof Event.OrderCancelled e) {

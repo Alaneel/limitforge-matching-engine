@@ -752,15 +752,7 @@ public final class Venue {
         state.volume -= trade.quantity;
         state.trades--;
         state.notional = state.notional.subtract(trade.price.multiply(BigDecimal.valueOf(trade.quantity)));
-        state.high = null;
-        state.low = null;
-        state.last = null;
-        for (TradeRecord other : trades.values()) {
-            if (other.busted || !other.symbol.equals(trade.symbol)) continue;
-            state.high = state.high == null || other.price.compareTo(state.high) > 0 ? other.price : state.high;
-            state.low = state.low == null || other.price.compareTo(state.low) < 0 ? other.price : state.low;
-            state.last = other.price;
-        }
+        recomputeHighLowLast(state);
         emit(new Event.TradeBusted(seq(), now, tradeId, trade.symbol, trade.price, trade.quantity, trade.buy.orderId,
             trade.sell.orderId, trade.buy.participant, trade.sell.participant));
         int scale = state.instrument.priceScale();
@@ -768,6 +760,54 @@ public final class Venue {
             order.bust(trade.quantity, trade.price);
             emit(new Event.FillBusted(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol, order.side,
                 tradeId, trade.price, trade.quantity, order.cumQty, order.leavesQty, order.avgPrice(scale), order.status));
+        }
+    }
+
+    /**
+     * Corrects a trade's price after the fact, as venues do instead of a bust when the trade should
+     * stand at another price (a trade price adjustment). Quantity, positions and the orders' status
+     * and leaves stay as they are; each order's average price, the instrument's VWAP, high, low and
+     * last price change. Allowed in any phase for today's trades that are not busted, and more than
+     * once. As with a bust, auction prices, price range references and triggered stops are not rewound.
+     */
+    public void correct(long tradeId, BigDecimal price) {
+        TradeRecord trade = trades.get(tradeId);
+        if (trade == null && tradeId > 0 && tradeId < firstTradeToday) {
+            throw new IllegalStateException("Trade " + tradeId + " was on an earlier day; only today's trades can be corrected");
+        }
+        if (trade == null) throw new IllegalArgumentException("Unknown trade " + tradeId);
+        if (trade.busted) throw new IllegalStateException("Trade " + tradeId + " is busted");
+        InstrumentState state = states.get(trade.symbol);
+        if (price == null || price.signum() <= 0 || !state.instrument.isOnTick(price)) {
+            throw new IllegalArgumentException("Corrected price " + (price == null ? null : price.toPlainString())
+                + " must be positive and a multiple of the tick " + state.instrument.tickSize().toPlainString());
+        }
+        price = state.instrument.normalise(price);
+        if (price.compareTo(trade.price) == 0) throw new IllegalArgumentException("Trade " + tradeId + " is already at " + price.toPlainString());
+        BigDecimal old = trade.price;
+        trade.price = price;
+        state.notional = state.notional.add(price.subtract(old).multiply(BigDecimal.valueOf(trade.quantity)));
+        recomputeHighLowLast(state);
+        emit(new Event.TradeCorrected(seq(), now, tradeId, trade.symbol, old, price, trade.quantity, trade.buy.orderId,
+            trade.sell.orderId, trade.buy.participant, trade.sell.participant));
+        int scale = state.instrument.priceScale();
+        for (Order order : List.of(trade.buy, trade.sell)) {
+            order.correct(trade.quantity, old, price);
+            emit(new Event.FillCorrected(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol, order.side,
+                tradeId, old, price, trade.quantity, order.cumQty, order.leavesQty, order.avgPrice(scale), order.status));
+        }
+    }
+
+    /** High, low and last price from the day's trades that stand, at their current prices. */
+    private void recomputeHighLowLast(InstrumentState state) {
+        state.high = null;
+        state.low = null;
+        state.last = null;
+        for (TradeRecord other : trades.values()) {
+            if (other.busted || !other.symbol.equals(state.instrument.symbol())) continue;
+            state.high = state.high == null || other.price.compareTo(state.high) > 0 ? other.price : state.high;
+            state.low = state.low == null || other.price.compareTo(state.low) < 0 ? other.price : state.low;
+            state.last = other.price;
         }
     }
 
@@ -1570,7 +1610,7 @@ public final class Venue {
     private static final class TradeRecord {
         final long tradeId;
         final String symbol;
-        final BigDecimal price;
+        BigDecimal price;
         final long quantity;
         final Order buy;
         final Order sell;

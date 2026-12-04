@@ -125,6 +125,28 @@ public sealed interface Event {
     ) implements Event {
     }
 
+    /**
+     * The venue corrected a trade's price after the fact (a trade price adjustment). The quantity
+     * and positions are unchanged; statistics count the trade at its new price. See
+     * {@link FillCorrected} for each side's order.
+     */
+    record TradeCorrected(
+        long seq, LocalTime time, long tradeId, String symbol, BigDecimal oldPrice, BigDecimal price, long quantity,
+        long buyOrderId, long sellOrderId, String buyer, String seller
+    ) implements Event {
+    }
+
+    /**
+     * One side of a corrected trade, as reported to the order's owner: {@code avgPrice} counts the
+     * fill at its new price; quantities and status are unchanged.
+     */
+    record FillCorrected(
+        long seq, LocalTime time, long orderId, String participant, String clOrdId, String symbol,
+        Side side, long tradeId, BigDecimal oldPrice, BigDecimal price, long quantity, long cumQty, long leavesQty,
+        BigDecimal avgPrice, OrderStatus status
+    ) implements Event {
+    }
+
     /** Best bid and offer after a change. Prices are null when a side is empty. */
     record BookTop(
         long seq, LocalTime time, String symbol, BigDecimal bidPrice, long bidQty,
