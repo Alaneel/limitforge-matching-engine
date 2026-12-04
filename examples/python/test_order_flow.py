@@ -57,6 +57,28 @@ class OrderFlowTest(unittest.TestCase):
         self.fix.cancel("NOPE", "X1", "DEMO")
         self.assertEqual(self.fix.receive()[35], "9")
 
+    def test_a_busted_trade_corrects_the_position(self):
+        """A trading system's own position keeping must undo a fill the venue busts later."""
+        self.venue.steps({"sell": {"id": "S1", "by": "MM", "symbol": "DEMO", "qty": 100, "price": "100.10"}})
+        position = 0
+        fills = {}                                   # ExecID → signed quantity, so a bust can be undone
+        self.fix.buy("B1", "DEMO", 30, "100.10")
+        self.fix.buy("B2", "DEMO", 20, "100.10")
+        for _ in range(4):                           # two acks, two fills
+            report = self.fix.receive()
+            if report[150] == "F":
+                fills[report[17]] = int(report[32])
+                position += int(report[32])
+        self.assertEqual(position, 50)
+
+        trade = next(iter(fills))                   # the first fill's ExecID, "T<trade>-B"
+        self.venue.steps({"bust": int(trade[1:trade.index("-")])})
+        cancel = self.fix.receive()
+        self.assertEqual((cancel[150], cancel[19], cancel[14], cancel[151]), ("H", trade, "0", "0"))
+        position -= fills.pop(cancel[19])            # ExecRefID names the fill to undo
+        self.assertEqual(position, 20)
+        self.venue.expect(positions={"PY-ALGO": {"DEMO": 20}})
+
     def test_a_lost_ack_is_recovered_with_a_status_request(self):
         self.venue.faults("PY-ALGO", dropNext=1)
         self.fix.buy("B1", "DEMO", 10, "99.00")
