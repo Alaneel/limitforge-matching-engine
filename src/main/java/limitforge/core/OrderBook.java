@@ -12,7 +12,8 @@ import java.util.TreeMap;
 /**
  * Price levels for one instrument. Within a level, orders are kept in time priority by their
  * priority sequence (which a priority-losing amendment renews). Market orders only rest here
- * during call phases, ahead of all limit orders.
+ * during call phases, ahead of all limit orders. Quantities reported from here are what is
+ * displayed: iceberg orders count with their current peak.
  */
 final class OrderBook {
     private final NavigableMap<BigDecimal, TreeMap<Long, Order>> bids = new TreeMap<>(Comparator.reverseOrder());
@@ -109,9 +110,10 @@ final class OrderBook {
         return side == Side.BUY ? marketBuys : marketSells;
     }
 
+    /** Displayed quantity: iceberg orders count with their current peak only. */
     private static long sum(Iterable<Order> orders) {
         long total = 0;
-        for (Order order : orders) total += order.leavesQty;
+        for (Order order : orders) total += order.displayed();
         return total;
     }
 }

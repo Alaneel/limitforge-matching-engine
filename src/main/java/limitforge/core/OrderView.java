@@ -9,7 +9,8 @@ import java.util.List;
  *
  * @param clOrdIds   every client order id the order has had (original first)
  * @param queueAhead quantity resting ahead of this order at its own price (time priority);
- *                   0 for orders that are not resting in the book
+ *                   0 for orders that are not resting in the book; counts only displayed quantity
+ * @param displayQty iceberg peak size, or null for a fully visible order
  */
 public record OrderView(
     long orderId,
@@ -27,6 +28,7 @@ public record OrderView(
     BigDecimal avgPrice,
     OrderStatus status,
     LocalTime acceptedAt,
-    long queueAhead
+    long queueAhead,
+    Long displayQty
 ) {
 }

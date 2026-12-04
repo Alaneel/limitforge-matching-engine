@@ -28,10 +28,14 @@ final class Order {
     OrderStatus status = OrderStatus.NEW;
     /** At-the-close order waiting for the closing call; not in the book. */
     boolean held;
+    /** Iceberg peak size (FIX MaxFloor), or 0 for a fully visible order. */
+    final long displayQty;
+    /** What is left of the current iceberg peak. */
+    long peak;
 
     Order(long orderId, String participant, String clOrdId, String symbol, Side side, OrderType type,
           TimeInForce tif, BigDecimal price, long quantity, String stpGroup, StpMode stpMode,
-          LocalTime acceptedAt, long prioritySeq) {
+          LocalTime acceptedAt, long prioritySeq, long displayQty) {
         this.orderId = orderId;
         this.participant = participant;
         this.clOrdId = clOrdId;
@@ -47,6 +51,22 @@ final class Order {
         this.stpMode = stpMode;
         this.acceptedAt = acceptedAt;
         this.prioritySeq = prioritySeq;
+        this.displayQty = displayQty;
+        showPeak();
+    }
+
+    boolean isIceberg() {
+        return displayQty > 0;
+    }
+
+    /** Quantity other participants can see and continuous trading can reach right now. */
+    long displayed() {
+        return isIceberg() ? Math.min(peak, leavesQty) : leavesQty;
+    }
+
+    /** Shows a fresh iceberg peak. */
+    void showPeak() {
+        peak = isIceberg() ? Math.min(displayQty, leavesQty) : 0;
     }
 
     boolean isMarket() {
@@ -61,6 +81,7 @@ final class Order {
         cumQty += qty;
         leavesQty -= qty;
         notional = notional.add(tradePrice.multiply(BigDecimal.valueOf(qty)));
+        if (isIceberg()) peak = Math.max(0, peak - qty);
         status = leavesQty == 0 ? OrderStatus.FILLED : OrderStatus.PARTIALLY_FILLED;
     }
 
@@ -71,6 +92,7 @@ final class Order {
 
     OrderView view(int priceScale, long queueAhead) {
         return new OrderView(orderId, participant, clOrdId, List.copyOf(clOrdIds), symbol, side, type, tif,
-            price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead);
+            price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
+            isIceberg() ? displayQty : null);
     }
 }

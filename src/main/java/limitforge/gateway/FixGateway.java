@@ -258,11 +258,18 @@ final class FixGateway implements Application {
         // Only quantity and price can change; refuse rather than silently ignore other changes.
         Character ordType = message.isSetField(40) ? message.getChar(40) : null;
         Character tif = message.isSetField(59) ? message.getChar(59) : null;
+        String maxFloor = message.isSetField(111) ? message.getString(111) : null;
         OrderView current = live.query(venue -> venue.order(participant, orig));
         if (current != null) {
+            boolean currentOnClose = current.timeInForce() == TimeInForce.AT_THE_CLOSE;
             char currentType = current.orderType() == OrderType.MARKET ? '1' : '2';
-            String problem = ordType != null && ordType != currentType ? "OrdType(40) cannot be changed by a replace"
+            // On-close orders may be written either way: OrdType 5/B, or 1/2 with TimeInForce 7.
+            boolean sameType = ordType == null || ordType == currentType
+                || (currentOnClose && ordType == (currentType == '1' ? '5' : 'B'));
+            String problem = !sameType ? "OrdType(40) cannot be changed by a replace"
                 : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
+                : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
+                    current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
                 : null;
             if (problem != null) {
                 sendReplaceReject(sessionId, participant, orig, clOrdId, problem);
@@ -398,7 +405,13 @@ final class FixGateway implements Application {
             return;
         }
         BigDecimal price = type == OrderType.LIMIT && message.isSetField(44) ? new BigDecimal(message.getString(44)) : null;
-        live.applyFromFix(new Command.Submit(new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null)));
+        Long maxFloor = message.isSetField(111) ? wholeQuantity(message.getString(111)) : Long.valueOf(0);
+        if (maxFloor == null) {
+            sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MaxFloor(111) must be a whole number");
+            return;
+        }
+        live.applyFromFix(new Command.Submit(new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
+            maxFloor)));
     }
 
     private static Long wholeQuantity(String text) {
@@ -565,6 +578,7 @@ final class FixGateway implements Application {
             order.symbol(), order.side(), order.cumQty(), order.leavesQty(),
             order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), time);
         er.setString(38, Long.toString(order.quantity()));
+        if (order.displayQty() != null) er.setString(111, Long.toString(order.displayQty()));
         er.setChar(40, order.orderType() == OrderType.MARKET ? '1' : '2');
         if (order.price() != null) er.setString(44, order.price().toPlainString());
         er.setChar(59, switch (order.timeInForce()) {

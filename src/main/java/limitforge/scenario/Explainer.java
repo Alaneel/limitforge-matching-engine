@@ -68,7 +68,11 @@ public final class Explainer {
 
     private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
-            return "accepted";
+            return order.displayQty() == null ? "accepted" : "accepted as an iceberg showing " + order.displayQty() + " at a time";
+        }
+        if (event instanceof Event.PeakRefreshed e && e.orderId() == order.orderId()) {
+            return "peak used up; showed a new peak of " + e.displayed() + " (" + e.hidden()
+                + " still hidden) and went to the back of the queue";
         }
         if (event instanceof Event.Fill e && e.orderId() == order.orderId()) {
             Event.Trade trade = trades.get(e.tradeId());

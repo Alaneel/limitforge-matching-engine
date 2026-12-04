@@ -81,7 +81,7 @@ steps:
 
 | Action | Fields | Notes |
 | --- | --- | --- |
-| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp` | No `price` → market order. `tif`: `DAY` (default), `GTC`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display` | No `price` → market order. `display` makes it an iceberg showing that much at a time. `tif`: `DAY` (default), `GTC`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
 | `amend` | `id`, `by`, `qty`, `price`, `as` | Cancel/replace. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
@@ -124,8 +124,8 @@ With several instruments, key `book`, `phase`, `auction`, `indication` and `stat
 
 Objects match when every field you wrote matches; fields you leave out are not checked. Write
 `none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
-`cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (quantity ahead in the queue at the
-same price), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
+`cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (displayed quantity ahead in the
+queue at the same price), `display` (iceberg peak size), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
 reasons, …) ignore case and accept spaces or hyphens for underscores (`partially filled`); ids
 and participant names must match exactly. Run `limitforge run FILE --json` to see every field of every
 event.

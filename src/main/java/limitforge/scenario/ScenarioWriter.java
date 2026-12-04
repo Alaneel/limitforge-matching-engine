@@ -97,6 +97,7 @@ public final class ScenarioWriter {
             if (order.orderType() == OrderType.MARKET && order.price() != null) body.put("type", "MARKET");
             body.put("tif", order.timeInForce().name());
             if (order.stpMode() != null) body.put("stp", order.stpMode().name());
+            if (order.displayQty() != 0) body.put("display", order.displayQty());
         } else if (command instanceof Command.Cancel cancel) {
             ObjectNode body = node.putObject("cancel");
             body.put("id", cancel.clOrdId());

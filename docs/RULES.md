@@ -30,10 +30,32 @@ are no volatility interruptions or extended auctions.
 - Admission checks, in order: known participant, ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price), currency permitted, maximum order quantity,
-  phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
+  iceberg display quantity (`INVALID_DISPLAY_QTY`), phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
+
+## Iceberg orders
+
+A limit order with a display quantity (`display:` in scenarios, MaxFloor 111 over FIX) shows only
+its peak:
+
+- The peak must be a whole number of lots and smaller than the order; market, IOC and FOK orders
+  cannot be icebergs.
+- Book depth, market data and `ahead` count only displayed quantity.
+- In continuous trading an incoming order trades with the peak in time priority. When the peak
+  is used up, a new peak is shown at the back of the queue at that price (event `PeakRefreshed`)
+  and the incoming order carries on, so a large order alternates between the iceberg and the
+  orders behind it. A FOK counts the hidden quantity, since it can reach it this way.
+- An incoming iceberg trades its full quantity; whatever rests shows a fresh peak.
+- An amend that keeps priority keeps the current peak (capped at the new remaining quantity);
+  one that loses priority shows a fresh peak.
+- Auctions, including indicative prices, use the full quantity. After an auction a partly filled
+  iceberg shows a fresh peak and keeps its priority.
+
+This is the refresh model of LSE, CME and Binance. Xetra T7 differs in one respect not modelled
+here: an incoming order that exhausts a price level's visible quantity is matched against the
+hidden quantity of all icebergs at that level pro rata.
 
 ## Background flow
 
@@ -124,6 +146,7 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 | expired | ExecutionReport | ExecType=C |
 | rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
+| iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
 | mass cancel request (q) | ExecutionReport per order, then OrderMassCancelReport (r) | MassCancelResponse, TotalAffectedOrders; MassCancelRejectReason if refused |
 
