@@ -190,7 +190,7 @@ final class HttpApi {
                 + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
-            "GET  /state     trading day, time, phases, reference prices",
+            "GET  /state     trading day, time, today's closing call and close, phases, reference prices",
             "GET  /book/{symbol}",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
@@ -204,6 +204,9 @@ final class HttpApi {
         ObjectNode node = Json.object();
         node.put("day", venue.day());
         node.put("time", Json.time(venue.now()));
+        // Today's closing call and close: earlier on an early close day.
+        node.put("closingCall", Json.time(venue.schedule().closingCall()));
+        node.put("close", Json.time(venue.schedule().close()));
         node.put("lastSeq", venue.lastSeq());
         ObjectNode symbols = node.putObject("symbols");
         for (String symbol : venue.symbols()) {

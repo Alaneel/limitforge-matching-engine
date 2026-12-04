@@ -36,6 +36,10 @@ moves through it, running the closing call and auction.
   for Monday); later days skip Saturdays, Sundays and the venue's `holidays`. A Friday's next day is Monday, or
   Tuesday if Monday is a holiday. The venue itself only counts days; the calendar decides the
   dates FIX messages carry and which day a FIX expiry date names.
+- **Early closes**: the venue's `earlyCloses` (`{"2027-12-24": "13:00"}`, needs `date`) move a
+  trading date's closing auction to an earlier time; the closing call starts the usual interval
+  before it (with the default 16:00 / 16:05, at 12:55). DAY orders and GTD orders due that day
+  expire at the early close. `GET /state` shows today's closing call and close.
 - A closing auction in a volatility interruption closes when the interruption ends, so `nextDay`
   first moves the clock through it. One whose interruption is extended (its price still outside
   the static range at the end) has not closed: `nextDay` refuses until it is resumed, after the

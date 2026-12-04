@@ -73,7 +73,7 @@ public final class LiveVenue implements AutoCloseable {
         // FIX dates start on a fixed date: the one asked for, or the first trading date from today.
         // The journal keeps it. A first date that is not a trading date is refused.
         limitforge.core.TradingCalendar calendar = options.venue.calendar();
-        if (options.date != null) calendar = new limitforge.core.TradingCalendar(options.date, calendar.holidays());
+        if (options.date != null) calendar = new limitforge.core.TradingCalendar(options.date, calendar.holidays(), calendar.earlyCloses());
         options.venue = options.venue.withCalendar(calendar.startingOn(java.time.LocalDate.now(java.time.ZoneOffset.UTC)));
         LiveVenue live = new LiveVenue(options);
         live.call(() -> {

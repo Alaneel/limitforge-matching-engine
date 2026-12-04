@@ -126,7 +126,7 @@ make each one happen.
   during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,
   interruptions and phase changes.
 - **Dates**: `--date 2027-01-08` fixes the date of trading day 1 (default: today, or the next trading date on a weekend; UTC), so FIX
-  dates are the same on every run; later days skip weekends and the venue's `holidays`.
+  dates are the same on every run; later days skip weekends and the venue's `holidays`, and the venue's `earlyCloses` close some days early.
 - **Drop copy**: `--drop-copy RISK` lets session `RISK` receive a copy of every participant's
   execution reports (`--drop-copy DESK=ALGO1,ALGO2` for some of them), with CopyMsgIndicator
   (797)=Y and the owner in OnBehalfOfCompID (115), for testing risk and post-trade systems.

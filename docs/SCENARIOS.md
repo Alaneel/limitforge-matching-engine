@@ -22,6 +22,7 @@ venue:
   autoRegister: true       # unknown participants are created on first use (default true)
   date: "2027-01-08"       # date of day 1 for FIX messages, a trading date (default: today or the next trading date, UTC)
   holidays: ["2027-01-11"] # dates without trading; later days also skip weekends
+  earlyCloses: {"2027-12-24": "13:00"} # closing auction earlier that day (needs date)
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)
