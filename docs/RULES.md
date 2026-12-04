@@ -337,6 +337,7 @@ Fault injection over `POST /faults {by, …}`:
 | `ackDelayMs` | delays every message to the participant; changing the delay never reorders messages already queued |
 | `rejectNext` | the next orders are rejected with code `INJECTED` (journaled as `failNext`) |
 | `dropNext` | the next order-entry responses (ExecutionReport, OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
+| `duplicateNext` | the next order-entry responses are each sent twice: the copy follows the original with the same body (same ExecID) and PossResend (97)=Y, as after a gateway failover. A client must recognise it by ExecID and not count a fill twice |
 | `disconnect: true` | closes the participant's FIX connection without a Logout, as a network failure would; cancel-on-disconnect applies, and the client may log on again |
 
 ## Determinism

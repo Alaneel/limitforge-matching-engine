@@ -391,6 +391,31 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aDuplicatedReportArrivesTwiceWithTheSameExecIdAndPossResend() throws Exception {
+        post("/steps", "{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}}");
+        FixClient client = connect("DUPED");
+        assertTrue(post("/faults", "{\"by\": \"DUPED\", \"duplicateNext\": 2}").get("ok").asBoolean());
+        client.send(newOrder("D1", '1', 10, "100.10"));
+        Message ack = client.next(MsgType.EXECUTION_REPORT);
+        Message ackAgain = client.next(MsgType.EXECUTION_REPORT);
+        Message fill = client.next(MsgType.EXECUTION_REPORT);
+        Message fillAgain = client.next(MsgType.EXECUTION_REPORT);
+        assertFalse(ack.getHeader().isSetField(97));
+        assertTrue(ackAgain.getHeader().getBoolean(97), "the copy is marked PossResend");
+        assertEquals(ack.getString(17), ackAgain.getString(17), "and has the same ExecID");
+        assertEquals('F', fill.getChar(150));
+        assertEquals(fill.getString(17), fillAgain.getString(17));
+        assertTrue(fillAgain.getHeader().getBoolean(97));
+        assertTrue(ackAgain.getHeader().getInt(34) > ack.getHeader().getInt(34), "with its own sequence number");
+
+        client.send(newOrder("D2", '1', 10, "99.00"));
+        assertEquals("D2", client.next(MsgType.EXECUTION_REPORT).getString(11));
+        assertNull(client.inbox.poll(300, TimeUnit.MILLISECONDS), "only the next two reports were duplicated");
+        assertTrue(post("/steps", "{\"expect\": {\"positions\": {\"DUPED\": {\"DEMO\": 10}}}}").get("ok").asBoolean(),
+            "the venue filled once");
+    }
+
+    @Test
     void aDroppedConnectionCancelsOrdersAndTheClientCanReconnect() throws Exception {
         assertEquals(409, status("POST", "/faults", "{\"by\": \"NOBODY\", \"disconnect\": true}"));
         FixClient client = connect("FLAKY");
@@ -499,7 +524,8 @@ public class GatewayEndToEndTest {
         assertEquals(0, cancel.getInt(32));
         assertFalse(fill.getString(17).equals(cancel.getString(17)), "the trade cancel has its own ExecID");
         assertTrue(cancel.getString(58).startsWith("TRADE BUSTED: 10 @ 100.10"), cancel.getString(58));
-        assertFalse(get("/state").path("positions").has("BUSTEE"), "the position is gone");
+        JsonNode positions = post("/steps", "{\"expect\": {\"positions\": {\"BUSTEE\": {\"DEMO\": 0}, \"MM\": {\"DEMO\": 0}}}}");
+        assertTrue(positions.get("ok").asBoolean(), "the position is gone: " + positions);
 
         // FIX 4.2 has no ExecType H: the fill is cancelled with ExecTransType 1 and the same ExecRefID.
         FixClient old = new FixClient("OLD-BUST", live.fixPort(), "FIX.4.2");
