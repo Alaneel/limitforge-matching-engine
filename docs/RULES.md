@@ -35,6 +35,25 @@ are no volatility interruptions or extended auctions.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
 
+## Background flow
+
+A flow is a deliberately simple market, not a model of any real instrument. Ticks fall on a
+fixed grid (start time + n × `every`), interleaved with the trading schedule; a phase change at
+the same instant comes first. Each tick:
+
+1. The mid moves by a uniform random number of ticks in [−volatility, +volatility] (never below
+   spread + levels ticks).
+2. The maker re-quotes `levels` bids from `mid − ⌊spread/2⌋` ticks downward and `levels` asks
+   from `spread` ticks above the best bid upward, by cancel/replace (so quotes that only shrink
+   keep priority, as for any participant). The side the mid moves towards is re-quoted last, so
+   the maker never crosses itself. Quotes the price collar would reject are cancelled instead.
+3. In continuous trading only, with probability `takers`, the taker sends an IOC limit order on a
+   random side priced to reach the far level of the maker's quotes.
+
+Every random number is drawn on every tick, so the sequence never depends on what happened in the
+book; given the same commands at the same virtual times, a flow produces the same events. Flows
+stop after the close. Maker quotes take part in auctions like any DAY order.
+
 ## Auction price
 
 From Deutsche Börse, *T7 Release 14.1 Market Model for the Trading Venue Xetra*, §8.1.1 (the

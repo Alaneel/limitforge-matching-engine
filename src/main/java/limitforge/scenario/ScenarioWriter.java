@@ -55,6 +55,23 @@ public final class ScenarioWriter {
                 }
             }
         }
+        if (!config.flows().isEmpty()) {
+            ArrayNode flows = root.putArray("flows");
+            for (limitforge.core.Flow flow : config.flows()) {
+                ObjectNode node = flows.addObject();
+                node.put("symbol", flow.symbol());
+                node.put("every", flow.every().toMillis() + "ms");
+                node.put("seed", flow.seed());
+                if (flow.mid() != null) node.put("mid", flow.mid());
+                node.put("levels", flow.levels());
+                node.put("spread", flow.spreadTicks());
+                node.put("volatility", flow.volatilityTicks());
+                node.putArray("lots").add(flow.minLots()).add(flow.maxLots());
+                node.put("takers", flow.takerProbability());
+                node.put("maker", flow.maker());
+                node.put("taker", flow.taker());
+            }
+        }
         ArrayNode out = root.putArray("steps");
         for (Step step : steps) out.add(step(step));
         try {

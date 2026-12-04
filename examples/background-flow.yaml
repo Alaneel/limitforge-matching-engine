@@ -1,0 +1,25 @@
+name: A passive order in a moving market
+description: >
+  Seeded background flow keeps the book moving: a market maker re-quotes three levels around a
+  random-walking mid every 5 seconds, and takers cross the spread 30% of the time. The same seed
+  gives the same market on every run, so a test can assert when a passive order gets filled and
+  at what price — and a failure is reproducible.
+venue: {start: "09:30:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", lot: 10, currency: USD, reference: "50.00", collarPercent: 5}
+flows:
+  - {symbol: XYZ, seed: 42, every: 5s, levels: 3, spread: 2, volatility: 1, lots: [1, 10], takers: 0.3}
+steps:
+  - at: "09:31:00"
+  - buy: {id: BID1, by: ALGO, qty: 200, price: "49.98"}
+  - expect:
+      orders: {BID1: NEW}          # the market is above the bid when it arrives
+
+  - at: "09:35:00"
+  - expect:
+      orders: {BID1: {status: PARTIALLY_FILLED, cum: 40}}
+
+  - at: "09:40:00"
+  - expect:
+      orders: {BID1: {status: FILLED, avgPx: "49.98"}}
+      positions: {ALGO: {XYZ: 200}}

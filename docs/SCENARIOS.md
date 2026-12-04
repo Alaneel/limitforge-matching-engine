@@ -39,6 +39,32 @@ participants:              # optional; needed only for limits, STP groups or pos
 
 A scenario with one instrument may leave `symbol` out of its orders.
 
+## Background flow
+
+Without flow, the book only changes when a step changes it. `flows` adds a seeded market for an
+instrument, so an algo under test sees prices move and gets filled (or not) by other traders,
+identically on every run:
+
+```yaml
+flows:
+  - symbol: XYZ
+    seed: 42           # same seed, same market (default 1)
+    every: 5s          # one tick per 5 s of virtual time: "500ms", "2m", "00:00:05" (default 5s, minimum 100ms)
+    mid: "50.00"       # starting mid (default: the instrument's reference price)
+    levels: 3          # quotes per side (default 3)
+    spread: 2          # ticks between best bid and best ask (default 2)
+    volatility: 1      # the mid moves by up to this many ticks per tick (default 1)
+    lots: [1, 10]      # size of each quote and taker order, in lots (default 1–10)
+    takers: 0.3        # chance per tick of an order that crosses the spread (default 0.3)
+    maker: FLOW-MM-XYZ # participant ids (these are the defaults)
+    taker: FLOW-TK-XYZ
+```
+
+Flow participants trade with each other and with everyone else, so `trades` expectations see
+their trades too; expect your own orders by id instead. How the clock is moved — one jump or many
+small steps — does not change the flow. See [docs/RULES.md](RULES.md#background-flow) for the
+model.
+
 ## Steps
 
 Each step is a mapping with one action, and optionally `at` to move the clock first. A step with

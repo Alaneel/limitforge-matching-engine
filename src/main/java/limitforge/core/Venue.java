@@ -31,6 +31,7 @@ public final class Venue {
     private final Map<String, InjectedRejects> injectedRejects = new HashMap<>();
     private final List<Event> events = new ArrayList<>();
     private final List<Consumer<Event>> listeners = new ArrayList<>();
+    private final List<FlowState> flows = new ArrayList<>();
     /**
      * Largest accepted order quantity. Book and auction totals are sums of quantities in a long;
      * this cap keeps millions of maximum-size orders far from overflow.
@@ -54,6 +55,17 @@ public final class Venue {
         }
         for (InstrumentState state : states.values()) {
             emit(new Event.PhaseChanged(seq(), now, state.instrument.symbol(), state.phase));
+        }
+        for (Flow flow : config.flows()) {
+            Instrument instrument = states.get(flow.symbol()).instrument;
+            BigDecimal mid = flow.mid() != null ? flow.mid() : instrument.referencePrice();
+            if (mid == null) {
+                throw new IllegalArgumentException("flow " + flow.symbol() + " needs a mid price or an instrument reference price");
+            }
+            if (!instrument.isOnTick(mid)) throw new IllegalArgumentException("flow " + flow.symbol() + ": mid is not on tick");
+            register(Participant.of(flow.maker()));
+            register(Participant.of(flow.taker()));
+            flows.add(new FlowState(flow, instrument.normalise(mid), now.plus(flow.every())));
         }
     }
 
@@ -79,18 +91,37 @@ public final class Venue {
         }
         Schedule schedule = config.schedule();
         while (true) {
-            if (schedulePhase == Phase.OPENING_CALL && !schedule.open().isAfter(time)) {
-                now = schedule.open();
-                schedulePhase = Phase.CONTINUOUS;
-                openMarket();
-            } else if (schedulePhase == Phase.CONTINUOUS && !schedule.closingCall().isAfter(time)) {
-                now = schedule.closingCall();
-                schedulePhase = Phase.CLOSING_CALL;
-                startClosingCall();
-            } else if (schedulePhase == Phase.CLOSING_CALL && !schedule.close().isAfter(time)) {
-                now = schedule.close();
-                schedulePhase = Phase.CLOSED;
-                closeMarket();
+            LocalTime scheduled = switch (schedulePhase) {
+                case OPENING_CALL -> schedule.open();
+                case CONTINUOUS -> schedule.closingCall();
+                case CLOSING_CALL -> schedule.close();
+                default -> null;
+            };
+            boolean scheduleDue = scheduled != null && !scheduled.isAfter(time);
+            FlowState flow = null;
+            for (FlowState candidate : flows) {
+                if (candidate.next != null && (flow == null || candidate.next.isBefore(flow.next))) flow = candidate;
+            }
+            boolean flowDue = flow != null && !flow.next.isAfter(time);
+            if (scheduleDue && (!flowDue || !flow.next.isBefore(scheduled))) {
+                // A phase change at the same instant as a flow tick happens first.
+                now = scheduled;
+                if (schedulePhase == Phase.OPENING_CALL) {
+                    schedulePhase = Phase.CONTINUOUS;
+                    openMarket();
+                } else if (schedulePhase == Phase.CONTINUOUS) {
+                    schedulePhase = Phase.CLOSING_CALL;
+                    startClosingCall();
+                } else {
+                    schedulePhase = Phase.CLOSED;
+                    closeMarket();
+                }
+            } else if (flowDue) {
+                now = flow.next;
+                tick(flow);
+                LocalTime next = flow.next.plus(flow.spec.every());
+                // Stop after the close, and at midnight rather than wrapping around.
+                flow.next = schedulePhase == Phase.CLOSED || !next.isAfter(flow.next) ? null : next;
             } else {
                 break;
             }
@@ -717,6 +748,102 @@ public final class Venue {
             price, result.volume(), result.surplus(), result.surplusSide(), state.referencePrice);
         state.lastIndication = indication;
         emit(indication);
+    }
+
+    // ------------------------------------------------------------------ background flow
+
+    private static final class FlowState {
+        final Flow spec;
+        final java.util.Random random;
+        BigDecimal mid;
+        LocalTime next;
+        long ids;
+        /** The maker's current ClOrdID for each quote: bid level i at 2i, ask level i at 2i + 1. */
+        final String[] quotes;
+
+        FlowState(Flow spec, BigDecimal mid, LocalTime first) {
+            this.spec = spec;
+            this.random = new java.util.Random(spec.seed());
+            this.mid = mid;
+            this.next = first;
+            this.quotes = new String[2 * spec.levels()];
+        }
+
+        String nextId() {
+            return "F" + (++ids);
+        }
+    }
+
+    private void tick(FlowState flow) {
+        Flow spec = flow.spec;
+        InstrumentState state = states.get(spec.symbol());
+        Instrument instrument = state.instrument;
+        BigDecimal tick = instrument.tickSize();
+        java.util.Random random = flow.random;
+        // Draw every random number on every tick, whatever the phase, so one tick's outcome never
+        // shifts the sequence for the next.
+        int step = spec.volatilityTicks() == 0 ? 0 : random.nextInt(2 * spec.volatilityTicks() + 1) - spec.volatilityTicks();
+        long[] lots = new long[2 * spec.levels()];
+        for (int i = 0; i < lots.length; i++) lots[i] = lots(spec, random);
+        boolean takes = random.nextDouble() < spec.takerProbability();
+        Side takerSide = random.nextBoolean() ? Side.BUY : Side.SELL;
+        long takerLots = lots(spec, random);
+        if (state.phase == Phase.CLOSED) return;
+
+        BigDecimal moved = flow.mid.add(tick.multiply(BigDecimal.valueOf(step)));
+        BigDecimal floor = tick.multiply(BigDecimal.valueOf(spec.spreadTicks() + spec.levels()));
+        boolean up = moved.compareTo(flow.mid) > 0;
+        flow.mid = moved.compareTo(floor) < 0 ? floor : moved;
+
+        BigDecimal bidTop = flow.mid.subtract(tick.multiply(BigDecimal.valueOf(spec.spreadTicks() / 2)));
+        BigDecimal askTop = bidTop.add(tick.multiply(BigDecimal.valueOf(spec.spreadTicks())));
+        // Re-quote the side the mid moves towards last: asks first when it rises, bids first when it
+        // falls. The new quotes on the other side are then out of the way, so the maker never trades
+        // with itself however far the mid jumps.
+        for (Side side : up ? List.of(Side.SELL, Side.BUY) : List.of(Side.BUY, Side.SELL)) {
+            for (int i = 0; i < spec.levels(); i++) {
+                BigDecimal offset = tick.multiply(BigDecimal.valueOf(i));
+                if (side == Side.BUY) quote(flow, state, 2 * i, Side.BUY, lots[2 * i], bidTop.subtract(offset));
+                else quote(flow, state, 2 * i + 1, Side.SELL, lots[2 * i + 1], askTop.add(offset));
+            }
+        }
+        if (takes && state.phase == Phase.CONTINUOUS) {
+            BigDecimal reach = tick.multiply(BigDecimal.valueOf(spec.levels() - 1));
+            BigDecimal price = takerSide == Side.BUY ? askTop.add(reach) : bidTop.subtract(reach);
+            flowOrder(flow, state, spec.taker(), takerSide, TimeInForce.IOC, takerLots, price);
+        }
+    }
+
+    /** Amends the maker's quote in this slot to the new price and size, or enters it if there is none. */
+    private void quote(FlowState flow, InstrumentState state, int slot, Side side, long lots, BigDecimal price) {
+        String maker = flow.spec.maker();
+        Order current = flow.quotes[slot] == null ? null : find(maker, flow.quotes[slot]);
+        boolean working = current != null && current.isWorking();
+        if (checkPrice(state, price) != null) { // outside the collar: a real market maker would not quote it
+            if (working) cancel(maker, current.clOrdId, flow.nextId());
+            flow.quotes[slot] = null;
+            return;
+        }
+        long quantity = lots * state.instrument.lotSize();
+        String id = flow.nextId();
+        if (working) {
+            // Order quantity includes what already traded, so the quote shows the intended size.
+            replace(maker, current.clOrdId, id, current.cumQty + quantity, price);
+        } else {
+            submit(new NewOrder(maker, id, flow.spec.symbol(), side, OrderType.LIMIT, TimeInForce.DAY, quantity, price, null));
+        }
+        flow.quotes[slot] = id;
+    }
+
+    private static long lots(Flow spec, java.util.Random random) {
+        return spec.minLots() + random.nextInt(spec.maxLots() - spec.minLots() + 1);
+    }
+
+    private void flowOrder(FlowState flow, InstrumentState state, String participant, Side side, TimeInForce tif, long lots,
+                           BigDecimal price) {
+        if (checkPrice(state, price) != null) return; // outside the collar: a real market maker would not send it
+        long quantity = lots * state.instrument.lotSize();
+        submit(new NewOrder(participant, flow.nextId(), flow.spec.symbol(), side, OrderType.LIMIT, tif, quantity, price, null));
     }
 
     // ------------------------------------------------------------------ helpers

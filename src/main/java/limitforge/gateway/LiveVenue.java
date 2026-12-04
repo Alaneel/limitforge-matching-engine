@@ -235,8 +235,7 @@ public final class LiveVenue implements AutoCloseable {
     private void newSession() {
         VenueConfig config = options.venue;
         if (options.realtime) {
-            config = new VenueConfig(config.schedule(), currentVirtualTime(), config.defaultStpMode(), config.autoRegister(),
-                config.instruments(), config.participants());
+            config = config.withStartTime(currentVirtualTime());
         }
         session = new ScenarioSession(config);
         journal.clear();
