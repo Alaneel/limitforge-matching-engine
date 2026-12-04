@@ -578,6 +578,82 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void dropCopySessionsSurviveResetsAndKeepTheirFaultsToThemselves() throws Exception {
+        FixClient risk = connect("RISK");
+        FixClient trader = connect("TRADER1");
+        // A reject by the gateway itself (fractional quantity) is copied like a venue reject.
+        Message fractional = newOrder("T0", '1', 10, "99.00");
+        fractional.setString(38, "10.5");
+        trader.send(fractional);
+        assertEquals('8', trader.next(MsgType.EXECUTION_REPORT).getChar(150));
+        Message copiedReject = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', copiedReject.getChar(150));
+        assertEquals("TRADER1", copiedReject.getHeader().getString(115));
+
+        // RISK's own faults are about RISK's own orders: TRADER1's copy still arrives, once.
+        post("/faults", "{\"by\": \"RISK\", \"dropNext\": 1, \"duplicateNext\": 1}");
+        trader.send(newOrder("T1", '1', 10, "99.00"));
+        trader.next(MsgType.EXECUTION_REPORT);
+        Message copy = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals("T1", copy.getString(11));
+        assertFalse(copy.getHeader().isSetField(97));
+        risk.send(newOrder("R1", '1', 10, "98.00"));                  // RISK's own ack is the one dropped...
+        risk.send(newOrder("R2", '1', 10, "98.00"));                  // ...and its next one duplicated
+        Message own = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals("R2", own.getString(11));
+        assertEquals(own.getString(17), risk.next(MsgType.EXECUTION_REPORT).getString(17));
+
+    }
+
+    @Test
+    void aDropCopySessionIsAConfiguredParticipantThatSurvivesResets() throws Exception {
+        // On a venue that only admits configured participants.
+        live.close();
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder().instrument(ServerOptions.demoVenue().instruments().get(0))
+            .participant(limitforge.core.Participant.of("TRADER1")).autoRegister(false).startTime(java.time.LocalTime.of(8, 0)).build();
+        options.fixPort = 0;
+        options.httpPort = 0;
+        options.addDropCopy("RISK");
+        live = LiveVenue.start(options);
+        FixClient risk = connect("RISK");
+        post("/reset", "{}");
+        risk.send(newOrder("R3", '1', 10, "98.00"));
+        Message afterReset = risk.next(MsgType.EXECUTION_REPORT);
+        assertEquals('0', afterReset.getChar(150), afterReset.toString());
+        ScenarioRunner.Result replayed = ScenarioRunner.run(ScenarioParser.parse(text("/journal"), null));
+        List<String> liveEvents = live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList());
+        assertEquals(liveEvents, replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList(),
+            "the journal's configuration includes the drop copy session");
+    }
+
+    @Test
+    void anExtendedInterruptionIsReportedAndOnlyContinuousTradingResumes() throws Exception {
+        FixClient client = connect("STATUS2");
+        client.send(securityStatusRequest("V", "VOLA", '1'));
+        assertEquals(17, client.next(MsgType.SECURITY_STATUS).getInt(326));
+        post("/steps", "[{\"sell\": {\"id\": \"V1\", \"by\": \"MM\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"106.00\"}},"
+            + "{\"buy\": {\"id\": \"V2\", \"by\": \"FUND\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"106.00\"}}]");
+        assertTrue(client.next(MsgType.SECURITY_STATUS).getString(58).contains("at 09:31:30"));
+        post("/clock", "{\"to\": \"09:31:30\"}");          // 106 is outside the 5% static range: extended
+        Message extended = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(2, extended.getInt(326));
+        assertTrue(extended.getString(58).contains("extended until resumed"), extended.getString(58));
+        post("/steps", "{\"resume\": \"VOLA\"}");
+        assertEquals(3, client.next(MsgType.SECURITY_STATUS).getInt(326), "continuous trading resumes");
+
+        // An interrupted opening auction that ends in continuous trading starts it: ready to trade, not resume.
+        post("/reset", "{}");
+        assertEquals(21, client.next(MsgType.SECURITY_STATUS).getInt(326), "after a reset: the opening call");
+        post("/steps", "[{\"sell\": {\"id\": \"O1\", \"by\": \"MM\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"106.00\"}},"
+            + "{\"buy\": {\"id\": \"O2\", \"by\": \"FUND\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"106.00\"}},"
+            + "{\"at\": \"09:31:00\"}, {\"resume\": \"VOLA\"}]");
+        assertEquals(2, client.next(MsgType.SECURITY_STATUS).getInt(326));
+        assertTrue(client.next(MsgType.SECURITY_STATUS).getString(58).contains("extended until resumed"));
+        assertEquals(17, client.next(MsgType.SECURITY_STATUS).getInt(326));
+    }
+
+    @Test
     void aStopOrderIsRestatedWhenTriggeredAndThenFills() throws Exception {
         post("/steps", "[{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}},"
             + "{\"sell\": {\"id\": \"A2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.20\"}}]");

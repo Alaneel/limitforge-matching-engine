@@ -67,6 +67,9 @@ public final class LiveVenue implements AutoCloseable {
     }
 
     public static LiveVenue start(ServerOptions options) {
+        // Drop copy sessions are participants of the venue's configuration, so they survive a reset
+        // and are in the journal's configuration.
+        for (String session : options.dropCopies.keySet()) options.venue = options.venue.withParticipant(Participant.of(session));
         LiveVenue live = new LiveVenue(options);
         live.call(() -> {
             live.newSession();
@@ -156,10 +159,6 @@ public final class LiveVenue implements AutoCloseable {
         return call(() -> {
             Venue venue = session.venue();
             if (venue.participantIds().contains(participant)) return true;
-            if (options.dropCopies.containsKey(participant)) {
-                venue.register(Participant.of(participant));
-                return true;
-            }
             if (!venue.config().autoRegister()) return false;
             venue.register(Participant.of(participant));
             return true;

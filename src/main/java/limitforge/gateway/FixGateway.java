@@ -517,7 +517,8 @@ final class FixGateway implements Application {
             Message copy = (Message) message.clone();
             copy.getHeader().setString(115, participant);
             copy.setBoolean(797, true);
-            deliver(session, sessionId, copy);
+            // Injected faults (dropNext, duplicateNext) are about the session's own orders; only the delay applies to copies.
+            enqueue(session, sessionId, copy, null);
         });
     }
 
@@ -554,6 +555,11 @@ final class FixGateway implements Application {
             copy.getHeader().setBoolean(97, true); // PossResend
             log.info("fault injection: duplicated {} to {}", message, participant);
         }
+        enqueue(participant, sessionId, message, copy);
+    }
+
+    /** Queues a message (and its injected duplicate, if any) behind the participant's earlier messages. */
+    private void enqueue(String participant, SessionID sessionId, Message message, Message copy) {
         long delay = TimeUnit.MILLISECONDS.toNanos(ackDelays.getOrDefault(participant, 0L));
         synchronized (pending) {
             java.util.ArrayDeque<Pending> queue = pending.computeIfAbsent(participant, p -> new java.util.ArrayDeque<>());
@@ -780,6 +786,7 @@ final class FixGateway implements Application {
         er.setString(6, "0");
         er.setInt(103, 11); // unsupported order characteristic
         er.setString(58, text);
+        if (!options.dropCopies.isEmpty()) dropCopies(participant, er);
         deliver(participant, sessionId, er);
     }
 }

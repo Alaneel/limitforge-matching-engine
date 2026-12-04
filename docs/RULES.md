@@ -341,7 +341,9 @@ participants it covers, whether or not they are connected, in the order the venu
 The copy has the same body and ExecID, OnBehalfOfCompID (115) = the owner, and CopyMsgIndicator
 (797)=Y (FIX 4.4 only; 4.2 has no such field). Order status answers, cancel rejects and market data
 are not copied. The session is also an ordinary participant: its own orders' reports come to it
-once, without 115.
+once, without 115. Reports the gateway rejects before they reach the venue (a malformed OrderQty,
+say) are copied too. Injected faults (`dropNext`, `duplicateNext`) on a drop copy session apply
+only to its own orders' reports, never to copies; `ackDelayMs` delays everything it receives.
 
 ### Security status
 
@@ -353,14 +355,15 @@ SecurityStatusReqID (324) is echoed, and TransactTime is the venue's virtual tim
 | Phase | SecurityTradingStatus (326) | TradingSessionSubID (625) |
 | --- | --- | --- |
 | opening call, closing call | 21 pre-open (orders collect for an auction) | 2, 4 |
-| continuous | 17 ready to trade; 3 resume when it follows a halt or interruption | 3 |
+| continuous | 17 ready to trade; 3 resume when it follows a halt or interruption of the day's continuous trading | 3 |
 | halted | 2 trading halt | 7 |
-| volatility interruption | 2 trading halt; Text gives the end of its call phase, or says it is extended | 9 |
+| volatility interruption | 2 trading halt; Text gives the end of its call phase. When the call ends but is extended until resumed, a new message says so | 9 |
 | closed | 18 not available (end of session) | 5 |
 | unknown symbol | 20 unknown or invalid | — |
 
-FIX 4.4 has no pre-close value, so the closing call is 21 as well; 625 tells the two apart. FIX
-4.2 has neither 21 nor 625, so a 4.2 subscriber gets the call phases without a status.
+FIX 4.4 has no pre-close value, so the closing call is 21 as well; 625 tells the two apart. The
+FIX 4.2 SecurityStatus has no 21, 625 or Text, so a 4.2 subscriber gets the call phases without a
+status, and no interruption end time or explanation.
 
 ### Market data
 

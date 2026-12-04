@@ -62,6 +62,14 @@ public record VenueConfig(
         }
     }
 
+    /** This configuration with the participant added, unless one with its id is already configured. */
+    public VenueConfig withParticipant(Participant participant) {
+        for (Participant existing : participants) if (existing.id().equals(participant.id())) return this;
+        List<Participant> more = new ArrayList<>(participants);
+        more.add(participant);
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows);
+    }
+
     public VenueConfig withStartTime(LocalTime time) {
         return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows);
     }
