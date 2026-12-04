@@ -32,13 +32,23 @@ are no volatility interruptions or extended auctions.
 - A market order that finds no liquidity in continuous trading is cancelled (`NO_LIQUIDITY`); an
   IOC remainder is cancelled (`IOC_REMAINDER`); a FOK that cannot fill completely is cancelled
   without trading (`FOK_UNFILLED`).
-- Admission checks, in order: known participant, ClOrdID present and unused, known symbol, side,
+- Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
   injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
   within the collar around the reference price), currency permitted, maximum order quantity,
   iceberg display quantity (`INVALID_DISPLAY_QTY`), phase/TIF compatibility (`MARKET_CLOSED` after the close), position check for sells. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
+- Message throttle: a participant with `maxMessagesPerSecond` may send at most that many new
+  orders, cancels and replaces in any one second of virtual time (a sliding window, so no burst
+  larger than the limit fits anywhere). One more is rejected `THROTTLED` and is not counted, so a
+  client that backs off gets through one second after the messages that filled the window.
+  Messages rejected for other reasons do count: the venue still had to process them. Mass
+  cancels and cancel-on-disconnect are never throttled, so a throttled client can always pull its
+  orders. Real venues cap message rates too (Binance rejects excess orders with error -1015, for
+  example); their windows, limits and which messages count differ, so set the limit to the one
+  your venue publishes. Under `serve` with a realtime clock, a virtual second is one wall-clock
+  second divided by `--speed`.
 
 ## Iceberg orders
 
@@ -139,7 +149,7 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
   (as in Binance's keep-priority amend; other venues' rules were not checked).
 - Replacing to a quantity at or below the filled quantity completes the order: `ExecType=Replaced`,
   `OrdStatus=Filled`, `OrderQty=CumQty` (FIX 4.4 order state change matrices, scenario C.3.b).
-- Cancelling or replacing a finished order is rejected `TOO_LATE`; an unknown order `UNKNOWN_ORDER`.
+- Cancel and replace requests are throttled first (`THROTTLED`). Cancelling or replacing a finished order is rejected `TOO_LATE`; an unknown order `UNKNOWN_ORDER`.
   Market orders cannot be replaced.
 
 ## FIX 4.4 mapping

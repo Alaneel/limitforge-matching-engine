@@ -1,0 +1,42 @@
+name: Message throttle
+description: >
+  A participant with maxMessagesPerSecond may send that many new orders, cancels and amends in any
+  one second of virtual time. One more is rejected with THROTTLED and is not counted, so the client
+  gets through again one second after the messages that filled the window. Mass cancels are never
+  throttled, so a throttled client can always pull its orders.
+venue: {start: "10:00:00", open: "09:30:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01"}
+participants:
+  - {id: HFT, maxMessagesPerSecond: 3}
+steps:
+  - buy: {id: B1, by: HFT, qty: 100, price: "49.90"}
+  - buy: {id: B2, by: HFT, qty: 100, price: "49.80"}
+  - {at: "10:00:00.400", buy: {id: B3, by: HFT, qty: 100, price: "49.70"}}
+  - buy: {id: B4, by: HFT, qty: 100, price: "49.60"}       # the 4th message within one second
+  - cancel: {id: B1, by: HFT}                               # cancels count too
+  - expect:
+      rejects:
+        - {id: B4, code: THROTTLED, text: "Message rate exceeds 3 per second"}
+      events:
+        - {type: CancelRejected, origClOrdId: B1, code: THROTTLED}
+      orders: {B1: NEW, B2: NEW, B3: NEW}
+
+  # B1 and B2 leave the window one second after they were sent; B3 is still in it.
+  - at: "10:00:00.999"
+  - amend: {id: B1, by: HFT, price: "49.95", as: A1}
+  - at: "10:00:01"
+  - amend: {id: B1, by: HFT, price: "49.95", as: A2}
+  - cancel: {id: B2, by: HFT}
+  - buy: {id: B5, by: HFT, qty: 100, price: "49.60"}
+  - expect:
+      events:
+        - {type: CancelRejected, origClOrdId: B1, code: THROTTLED}
+      orders: {A2: {price: "49.95"}, B2: CANCELLED}
+      rejects:
+        - {id: B5, code: THROTTLED}
+
+  # The kill switch still works while throttled.
+  - cancelAll: {by: HFT, reason: MASS_CANCEL}
+  - expect:
+      orders: {A2: CANCELLED, B3: CANCELLED}

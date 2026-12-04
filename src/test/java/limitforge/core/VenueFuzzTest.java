@@ -29,6 +29,7 @@ class VenueFuzzTest {
                 String key = event.getClass().getSimpleName();
                 if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
                 if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
+                if (event instanceof Event.OrderRejected rejected && rejected.code() == RejectCode.THROTTLED) key += ":THROTTLED";
                 seen.merge(key, 1, Integer::sum);
             }
         }
@@ -36,7 +37,7 @@ class VenueFuzzTest {
         for (String required : List.of("Trade", "OrderReplaced", "CancelRejected", "AuctionIndication",
             "AuctionCompleted:OPENING", "AuctionCompleted:CLOSING", "AuctionCompleted:REOPENING",
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
-            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "PeakRefreshed")) {
+            "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -58,7 +59,7 @@ class VenueFuzzTest {
         builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
         builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
         builder.participant(Participant.of("p4").withPositionCheck(true).withPosition("AAA", 500).withPosition("BBB", 50));
-        builder.participant(Participant.of("p5"));
+        builder.participant(Participant.of("p5").withMaxMessagesPerSecond(1));
         // Background flow trades with the random orders, so its ticks are covered by the same invariants.
         builder.flow(new Flow("AAA", java.time.Duration.ofSeconds(30), 42, null, 3, 2, 2, 1, 5, 0.5, null, null));
         return builder.build();
@@ -72,7 +73,8 @@ class VenueFuzzTest {
         int nextId = 0;
         LocalTime time = LocalTime.of(8, 0);
         for (int step = 0; step < 1500; step++) {
-            time = time.plusSeconds(random.nextInt(40));
+            // Bursts of messages at the same instant exercise p5's message throttle.
+            if (random.nextInt(4) > 0) time = time.plusNanos(random.nextInt(40_000) * 1_000_000L);
             if (time.isAfter(LocalTime.of(16, 30))) break;
             venue.advanceTo(time);
             String who = PEOPLE.get(random.nextInt(PEOPLE.size()));

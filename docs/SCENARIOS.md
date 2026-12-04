@@ -35,6 +35,7 @@ participants:              # optional; needed only for limits, STP groups or pos
     positions: {XYZ: 300}  # starting positions
     currencies: [USD]      # instruments in other currencies are rejected
     maxOrderQty: 1000      # larger orders are rejected
+    maxMessagesPerSecond: 50  # new orders, cancels and amends per second of virtual time; more are THROTTLED
 ```
 
 A scenario with one instrument may leave `symbol` out of its orders.

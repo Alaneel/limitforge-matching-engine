@@ -3,6 +3,7 @@ package limitforge.core;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -29,6 +30,8 @@ public final class Venue {
     private final Map<String, TreeMap<String, Long>> positions = new TreeMap<>();
     private final Map<String, Map<String, Long>> reservedSells = new HashMap<>();
     private final Map<String, InjectedRejects> injectedRejects = new HashMap<>();
+    /** Per participant, the virtual times (nanos of day) of the messages counted in the last second. */
+    private final Map<String, ArrayDeque<Long>> messageTimes = new HashMap<>();
     private final List<Event> events = new ArrayList<>();
     private final List<Consumer<Event>> listeners = new ArrayList<>();
     private final List<FlowState> flows = new ArrayList<>();
@@ -154,6 +157,9 @@ public final class Venue {
         if (participant == null) {
             return reject(request, RejectCode.UNKNOWN_PARTICIPANT, "Unknown participant " + who);
         }
+        if (throttled(participant)) {
+            return reject(request, RejectCode.THROTTLED, throttleText(participant));
+        }
         if (request.clOrdId() == null || request.clOrdId().isBlank()) {
             return reject(request, RejectCode.MISSING_CLORDID, "A client order id is required");
         }
@@ -276,6 +282,13 @@ public final class Venue {
      */
     public void cancel(String participant, String origClOrdId, String requestClOrdId) {
         Order order = find(participant, origClOrdId);
+        Participant owner = participants.get(participant);
+        if (owner != null && throttled(owner)) {
+            emit(new Event.CancelRejected(seq(), now, participant, requestClOrdId, origClOrdId,
+                order == null ? null : order.symbol, Event.RequestType.CANCEL, RejectCode.THROTTLED,
+                order == null ? null : order.status, throttleText(owner)));
+            return;
+        }
         if (order == null) {
             emit(new Event.CancelRejected(seq(), now, participant, requestClOrdId, origClOrdId, null,
                 Event.RequestType.CANCEL, RejectCode.UNKNOWN_ORDER, null, "Unknown order " + origClOrdId));
@@ -308,6 +321,11 @@ public final class Venue {
      */
     public void replace(String participant, String origClOrdId, String newClOrdId, Long quantity, BigDecimal price) {
         Order order = find(participant, origClOrdId);
+        Participant sender = participants.get(participant);
+        if (sender != null && throttled(sender)) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.THROTTLED, throttleText(sender));
+            return;
+        }
         if (order == null) {
             replaceRejected(participant, newClOrdId, origClOrdId, null, RejectCode.UNKNOWN_ORDER, "Unknown order " + origClOrdId);
             return;
@@ -996,6 +1014,26 @@ public final class Venue {
                 : "At-the-open orders are only accepted during the opening call (now " + phase + ")";
             default -> null;
         };
+    }
+
+    /**
+     * Counts one order entry message against the participant's limit, over a sliding second of
+     * virtual time. A message over the limit is not counted, so a client that keeps sending gets
+     * through again one second after the messages that filled the window.
+     */
+    private boolean throttled(Participant participant) {
+        int limit = participant.maxMessagesPerSecond();
+        if (limit == 0) return false;
+        ArrayDeque<Long> times = messageTimes.computeIfAbsent(participant.id(), id -> new ArrayDeque<>());
+        long at = now.toNanoOfDay();
+        while (!times.isEmpty() && times.peekFirst() <= at - 1_000_000_000L) times.pollFirst();
+        if (times.size() >= limit) return true;
+        times.addLast(at);
+        return false;
+    }
+
+    private static String throttleText(Participant participant) {
+        return "Message rate exceeds " + participant.maxMessagesPerSecond() + " per second";
     }
 
     private OrderView reject(NewOrder request, RejectCode code, String text) {

@@ -97,13 +97,15 @@ class ScenarioTest {
 
     @Test
     void writtenScenariosReadBackToTheSameEvents() {
-        Scenario original = ScenarioParser.parse(Path.of("examples/amend-and-priority.yaml"));
-        String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
-        Scenario reread = ScenarioParser.parse(written, null);
-        List<String> before = ScenarioRunner.run(original).venue().events().stream().map(ScenarioTest::text).toList();
-        List<String> after = ScenarioRunner.run(reread).venue().events().stream().map(ScenarioTest::text).toList();
-        assertEquals(before, after);
-        assertTrue(ScenarioRunner.run(reread).passed(), "expectations survive the round trip");
+        for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml")) {
+            Scenario original = ScenarioParser.parse(Path.of(file));
+            String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
+            Scenario reread = ScenarioParser.parse(written, null);
+            List<String> before = ScenarioRunner.run(original).venue().events().stream().map(ScenarioTest::text).toList();
+            List<String> after = ScenarioRunner.run(reread).venue().events().stream().map(ScenarioTest::text).toList();
+            assertEquals(before, after, file);
+            assertTrue(ScenarioRunner.run(reread).passed(), file + ": expectations survive the round trip");
+        }
     }
 
     @Test

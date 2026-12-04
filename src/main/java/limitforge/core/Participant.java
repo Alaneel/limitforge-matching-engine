@@ -18,6 +18,8 @@ import java.util.TreeSet;
  * @param currencies    currencies the participant may trade; empty means any.
  * @param maxOrderQty   largest accepted order quantity; 0 means unlimited.
  * @param positions     opening positions per symbol.
+ * @param maxMessagesPerSecond most order entry messages (new orders, cancels, replaces) accepted in
+ *                      any one second of virtual time; 0 means unlimited.
  */
 public record Participant(
     String id,
@@ -26,7 +28,8 @@ public record Participant(
     boolean positionCheck,
     Set<String> currencies,
     long maxOrderQty,
-    Map<String, Long> positions
+    Map<String, Long> positions,
+    int maxMessagesPerSecond
 ) {
     public Participant {
         Objects.requireNonNull(id, "id");
@@ -35,6 +38,14 @@ public record Participant(
         currencies = currencies == null ? Set.of() : Set.copyOf(new TreeSet<>(currencies));
         positions = positions == null ? Map.of() : Map.copyOf(new TreeMap<>(positions));
         if (maxOrderQty < 0) throw new IllegalArgumentException(id + ": maxOrderQty must not be negative");
+        if (maxMessagesPerSecond < 0) {
+            throw new IllegalArgumentException(id + ": maxMessagesPerSecond must not be negative");
+        }
+    }
+
+    public Participant(String id, String stpGroup, StpMode stpMode, boolean positionCheck, Set<String> currencies,
+                       long maxOrderQty, Map<String, Long> positions) {
+        this(id, stpGroup, stpMode, positionCheck, currencies, maxOrderQty, positions, 0);
     }
 
     public static Participant of(String id) {
@@ -44,26 +55,30 @@ public record Participant(
     public Participant withPosition(String symbol, long quantity) {
         Map<String, Long> copy = new TreeMap<>(positions);
         copy.put(symbol, quantity);
-        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, maxOrderQty, copy);
+        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, maxOrderQty, copy, maxMessagesPerSecond);
     }
 
     public Participant withPositionCheck(boolean enabled) {
-        return new Participant(id, stpGroup, stpMode, enabled, currencies, maxOrderQty, positions);
+        return new Participant(id, stpGroup, stpMode, enabled, currencies, maxOrderQty, positions, maxMessagesPerSecond);
     }
 
     public Participant withStpGroup(String group) {
-        return new Participant(id, group, stpMode, positionCheck, currencies, maxOrderQty, positions);
+        return new Participant(id, group, stpMode, positionCheck, currencies, maxOrderQty, positions, maxMessagesPerSecond);
     }
 
     public Participant withStpMode(StpMode mode) {
-        return new Participant(id, stpGroup, mode, positionCheck, currencies, maxOrderQty, positions);
+        return new Participant(id, stpGroup, mode, positionCheck, currencies, maxOrderQty, positions, maxMessagesPerSecond);
     }
 
     public Participant withCurrencies(Set<String> allowed) {
-        return new Participant(id, stpGroup, stpMode, positionCheck, allowed, maxOrderQty, positions);
+        return new Participant(id, stpGroup, stpMode, positionCheck, allowed, maxOrderQty, positions, maxMessagesPerSecond);
     }
 
     public Participant withMaxOrderQty(long max) {
-        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, max, positions);
+        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, max, positions, maxMessagesPerSecond);
+    }
+
+    public Participant withMaxMessagesPerSecond(int max) {
+        return new Participant(id, stpGroup, stpMode, positionCheck, currencies, maxOrderQty, positions, max);
     }
 }
