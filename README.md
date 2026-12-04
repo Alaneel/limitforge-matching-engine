@@ -2,7 +2,7 @@
 
 **A deterministic exchange you can run in CI to test trading software.**
 
-Your OMS, algo or trading bot connects to LimitForge over FIX 4.4, exactly as it would to a venue.
+Your OMS, algo or trading bot connects to LimitForge over FIX 4.4 or 4.2, exactly as it would to a venue.
 Your test drives the rest of the market from a scenario file or an HTTP API: counterparties, the
 clock, auctions, halts, rejects and disconnects. Every run is reproducible down to the event
 sequence number, and when something does not fill, LimitForge tells you why.
@@ -55,7 +55,7 @@ LimitForge is built for the test, not the exchange:
 
 | | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
 | --- | --- | --- | --- |
-| Your system connects over FIX 4.4 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
+| Your system connects over FIX 4.4 or 4.2 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
 | Market data over FIX (full or incremental refresh): depth, trades, auction imbalance | ✅ | rarely | ✅ |
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
@@ -108,7 +108,8 @@ java -jar target/limitforge.jar serve --venue examples/closing-auction-imbalance
 
 or with Docker: `docker compose up`.
 
-- **FIX 4.4** on port 9876. TargetCompID `LIMITFORGE`; your SenderCompID is your participant id.
+- **FIX 4.4 or 4.2** on port 9876 (the BeginString you log on with decides). TargetCompID
+  `LIMITFORGE`; your SenderCompID is your participant id.
   NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H)
   and OrderMassCancelRequest (q) in; ExecutionReport (8), OrderCancelReject (9) and
   OrderMassCancelReport (r) out. Both sides of a trade carry the same SecondaryExecID (527).
