@@ -37,7 +37,8 @@ public final class Explainer {
             }
         }
         lines.add(label + ": " + order.side().name().toLowerCase() + " " + enteredQty + " " + order.symbol() + " @ "
-            + EventText.price(enteredPrice) + " " + order.timeInForce() + " by " + order.participant()
+            + EventText.price(enteredPrice) + (order.stopPrice() == null ? "" : " stop " + order.stopPrice().toPlainString())
+            + " " + order.timeInForce() + " by " + order.participant()
             + " (venue order " + order.orderId() + ")");
         Map<Long, Event.Trade> trades = new HashMap<>();
         boolean done = false;
@@ -46,7 +47,7 @@ public final class Explainer {
             if (done) break;
             if (event instanceof Event.Trade trade) trades.put(trade.tradeId(), trade);
             if (event instanceof Event.AuctionCompleted auction && auction.symbol().equals(order.symbol())
-                && auction.seq() > acceptedSeq) {
+                && auction.seq() > acceptedSeq && !waiting) { // a waiting stop takes no part in auctions
                 String note = auctionNote(order, auction, venue);
                 if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             }
@@ -57,7 +58,8 @@ public final class Explainer {
             if (event instanceof Event.OrderTriggered t && t.orderId() == order.orderId()) waiting = false;
             String note = waiting && event instanceof Event.OrderReplaced r && r.orderId() == order.orderId()
                 ? "amended (" + r.origClOrdId() + " → " + r.clOrdId() + ") to " + r.quantity()
-                    + (r.price() == null ? "" : " @ " + r.price().toPlainString()) + " while waiting off the book"
+                    + (r.price() == null ? "" : " @ " + r.price().toPlainString()) + ", stop " + r.stopPrice().toPlainString()
+                    + ", while waiting off the book"
                 : describeFor(order, event, trades);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             done = endsOrder(order, event);
@@ -132,7 +134,7 @@ public final class Explainer {
         if (auction.price() == null) {
             return auction.auction().name().toLowerCase() + " auction did not uncross: " + auction.explanation();
         }
-        boolean eligible = order.orderType() == OrderType.MARKET || (order.side() == Side.BUY
+        boolean eligible = order.price() == null || (order.side() == Side.BUY
             ? order.price().compareTo(auction.price()) >= 0 : order.price().compareTo(auction.price()) <= 0);
         String head = auction.auction().name().toLowerCase() + " auction at " + auction.price().toPlainString() + " ("
             + auction.rule() + ")";

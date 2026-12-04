@@ -341,12 +341,12 @@ public final class Venue {
      * and their own trades can trigger further stops. After the close nothing triggers.
      */
     private void triggerStops(InstrumentState state) {
-        while (state.tradeHigh != null) {
-            BigDecimal high = state.tradeHigh;
-            BigDecimal low = state.tradeLow;
-            state.tradeHigh = null;
-            state.tradeLow = null;
+        while (!state.tradePrices.isEmpty()) {
+            List<BigDecimal> prices = new ArrayList<>(state.tradePrices);
+            state.tradePrices.clear();
             if (state.phase == Phase.CLOSED || state.stops.isEmpty()) return;
+            BigDecimal high = Collections.max(prices);
+            BigDecimal low = Collections.min(prices);
             List<Order> triggered = new ArrayList<>();
             for (Order stop : state.stops.values()) {
                 if (stop.side == Side.BUY ? high.compareTo(stop.stopPrice) >= 0 : low.compareTo(stop.stopPrice) <= 0) {
@@ -359,10 +359,20 @@ public final class Venue {
                 order.waiting = false;
                 order.prioritySeq = nextPriority++;
                 emit(new Event.OrderTriggered(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
-                    order.side, order.stopPrice, order.side == Side.BUY ? high : low));
+                    order.side, order.stopPrice, firstReaching(prices, order)));
                 enter(state, order);
             }
         }
+    }
+
+    /** The first of the trades that reached the stop's price. */
+    private static BigDecimal firstReaching(List<BigDecimal> prices, Order stop) {
+        for (BigDecimal price : prices) {
+            if (stop.side == Side.BUY ? price.compareTo(stop.stopPrice) >= 0 : price.compareTo(stop.stopPrice) <= 0) {
+                return price;
+            }
+        }
+        throw new IllegalStateException("no trade reached stop " + stop.orderId);
     }
 
     /**
@@ -465,7 +475,8 @@ public final class Venue {
             return;
         }
         BigDecimal newStop = order.stopPrice;
-        if (stopPrice != null && (!order.waiting || stopPrice.compareTo(order.stopPrice) != 0)) {
+        // An unchanged stop price is fine (FIX clients resend every field); only a change is checked.
+        if (stopPrice != null && (order.stopPrice == null || stopPrice.compareTo(order.stopPrice) != 0)) {
             String problem = !order.type.isStop() ? "Only stop and stop limit orders take a stop price"
                 : !order.waiting ? "The stop order has already been triggered" : stopProblem(state, stopPrice);
             if (problem != null) {
@@ -514,7 +525,7 @@ public final class Venue {
                 order.leavesQty = newLeaves;
             }
             emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
-                order.side, order.price, order.quantity, order.cumQty, order.leavesQty, true, order.status));
+                order.side, order.price, order.quantity, order.cumQty, order.leavesQty, true, order.status, order.stopPrice));
             return;
         }
         boolean priceChanged = newPrice.compareTo(order.price) != 0;
@@ -531,7 +542,7 @@ public final class Venue {
             order.leavesQty = 0;
             order.status = OrderStatus.FILLED;
             emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
-                order.side, order.price, order.quantity, order.cumQty, 0, keepsPriority, order.status));
+                order.side, order.price, order.quantity, order.cumQty, 0, keepsPriority, order.status, order.stopPrice));
             publishMarketData(state);
             return;
         }
@@ -544,7 +555,7 @@ public final class Venue {
             order.peak = Math.min(order.peak, order.leavesQty);
         }
         emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
-            order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status));
+            order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status, order.stopPrice));
         if (order.held) {
             state.heldForClose.put(order.prioritySeq, order);
         } else if (inBook) {
@@ -792,6 +803,7 @@ public final class Venue {
             }
         }
         changePhase(state, Phase.CLOSED);
+        state.tradePrices.clear(); // nothing triggers after the close, not even the closing auction's trades
         publishMarketData(state);
     }
 
@@ -1410,9 +1422,8 @@ public final class Venue {
         LocalTime interruptionEnds;
         /** Stop orders waiting for their stop price, by order id (= order of entry). */
         final TreeMap<Long, Order> stops = new TreeMap<>();
-        /** Highest and lowest trade price since stops were last checked; null when there was no trade. */
-        BigDecimal tradeHigh;
-        BigDecimal tradeLow;
+        /** Trade prices, in order, since stops were last checked. */
+        final List<BigDecimal> tradePrices = new ArrayList<>();
         Event.BookTop lastTop;
         Event.AuctionIndication lastIndication;
         Event.AuctionCompleted lastAuction;
@@ -1433,8 +1444,7 @@ public final class Venue {
         }
 
         void recordTrade(BigDecimal price, long qty) {
-            tradeHigh = tradeHigh == null || price.compareTo(tradeHigh) > 0 ? price : tradeHigh;
-            tradeLow = tradeLow == null || price.compareTo(tradeLow) < 0 ? price : tradeLow;
+            tradePrices.add(price);
             referencePrice = price;
             last = price;
             high = high == null || price.compareTo(high) > 0 ? price : high;

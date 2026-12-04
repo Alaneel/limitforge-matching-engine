@@ -24,7 +24,8 @@ import quickfix.field.MsgType;
  *   <li>ExecType F (trade) becomes 1 partial fill or 2 fill.</li>
  *   <li>At-the-close orders: TimeInForce 7 does not exist; OrdType becomes 5 market on close or
  *       B limit on close.</li>
- *   <li>OrdRejReason and CxlRejReason codes 4.2 lacks become 0 / 2 (broker option).</li>
+ *   <li>OrdRejReason and CxlRejReason codes 4.2 lacks become 0 / 2 (broker option); an
+ *       ExecRestatementReason 4.2 lacks is dropped.</li>
  * </ul>
  */
 final class Fix42 {
@@ -54,6 +55,8 @@ final class Fix42 {
             }
             if (message.isSetField(103) && !DICTIONARY.isFieldValue(103, message.getString(103))) message.setInt(103, 0);
             if (message.isSetField(102) && !DICTIONARY.isFieldValue(102, message.getString(102))) message.setInt(102, 2);
+            // ExecRestatementReason: 4.2 has 0-5 only (no 8, market option, used for triggered stops); the Text says why.
+            if (message.isSetField(378) && !DICTIONARY.isFieldValue(378, message.getString(378))) message.removeField(378);
             prune(message, type);
             return message;
         } catch (FieldNotFound e) {

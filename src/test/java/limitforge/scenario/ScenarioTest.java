@@ -479,6 +479,51 @@ class ScenarioTest {
     }
 
     @Test
+    void stopOrderEdgeCases() {
+        String yaml = """
+            venue: {start: "09:00:00", open: "09:30:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - buy: {id: STOP1, by: ALGO, qty: 10, stop: "60.00"}
+              - sell: {id: SL1, by: ALGO, qty: 10, stop: "40.00", price: "45.00"}
+              - buy: {id: B, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: S, by: MM2, qty: 150, price: "50.00"}
+              - at: "09:30:00"
+              - expect: {auction: {auction: OPENING, price: "50.00", volume: 100}, orders: {STOP1: {triggered: false}}}
+              # A stop-only amend is visible in the events.
+              - amend: {id: SL1, by: ALGO, stop: "41.00", as: SL2}
+              - expect:
+                  events: [{type: OrderReplaced, clOrdId: SL2, stopPrice: "41.00"}]
+              # The trigger price is the trade that reached the stop, not the end of the sweep.
+              - sell: {id: A1, by: MM, qty: 10, price: "50.10"}
+              - sell: {id: A2, by: MM, qty: 10, price: "50.30"}
+              - buy: {id: ST, by: ALGO, qty: 10, stop: "50.05", price: "51.00"}
+              - buy: {id: SWEEP, by: FUND, qty: 70, price: "50.30"}
+              - expect:
+                  events: [{type: OrderTriggered, clOrdId: ST, tradePrice: "50.10"}]   # the sweep went on to 50.30
+              # Once triggered, an amend that resends the unchanged stop price is accepted.
+              - sell: {id: A3, by: MM, qty: 100, price: "52.00"}
+              - buy: {id: ST2, by: ALGO, qty: 30, stop: "50.30", price: "50.50"}
+              - buy: {id: LIFT, by: FUND, qty: 10, price: "52.00"}
+              - expect: {orders: {ST2: {triggered: true, status: NEW}}}
+              - amend: {id: ST2, by: ALGO, qty: 20, stop: "50.30", as: ST2b}
+              - amend: {id: ST2b, by: ALGO, qty: 10, stop: "50.40", as: ST2c}
+              - expect:
+                  orders: {ST2b: {qty: 20}}
+                  events: [{type: CancelRejected, clOrdId: ST2c, code: INVALID_STOP_PRICE}]
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures().toString());
+        // explain: no crash for a stop market order after an auction, and no auction lines while it waits.
+        String stop = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "STOP1")));
+        assertFalse(stop.contains("auction"), stop);
+        assertTrue(stop.contains("waiting off the book"), stop);
+        String limit = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "SL2")));
+        assertFalse(limit.contains("auction"), limit);
+        assertTrue(limit.contains("stop 41.00, while waiting off the book"), limit);
+    }
+
+    @Test
     void anInterruptionMustBeShorterThanADay() {
         ScenarioException tooLong = assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
             instruments: [{symbol: XYZ, reference: "50.00", dynamicRangePercent: 2, interruption: 1440m}]

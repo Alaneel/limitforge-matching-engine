@@ -37,7 +37,8 @@ public final class EventText {
         }
         if (event instanceof Event.OrderReplaced e) {
             return e.participant() + " " + e.origClOrdId() + " → " + e.clOrdId() + " amended to " + e.quantity() + " @ "
-                + price(e.price()) + (e.priorityKept() ? " (keeps priority)" : " (loses priority)");
+                + price(e.price()) + (e.stopPrice() == null ? "" : " stop " + e.stopPrice().toPlainString())
+                + (e.priorityKept() ? " (keeps priority)" : " (loses priority)");
         }
         if (event instanceof Event.PeakRefreshed e) {
             return e.participant() + " " + e.clOrdId() + " iceberg shows a new peak of " + e.displayed() + " @ " + price(e.price())
