@@ -435,6 +435,11 @@ public final class Venue {
         injectedRejects.put(participant, new InjectedRejects(count, text == null ? "Rejected by fault injection" : text));
     }
 
+    /** For tests: checks internal book bookkeeping; throws IllegalStateException if it is inconsistent. */
+    void verifyBooks() {
+        for (InstrumentState state : states.values()) state.book.verifyTotals();
+    }
+
     // ------------------------------------------------------------------ queries
 
     public LocalTime now() {
@@ -607,8 +612,14 @@ public final class Venue {
                 throw new IllegalStateException("auction allocated " + executed + " but determined " + result.volume());
             }
             // Auctions execute icebergs' full quantity; whatever is left shows a fresh peak and keeps its priority.
-            for (Order order : buys) if (order.isIceberg() && order.isWorking()) order.showPeak();
-            for (Order order : sells) if (order.isIceberg() && order.isWorking()) order.showPeak();
+            List<Order> both = new ArrayList<>(buys);
+            both.addAll(sells);
+            for (Order order : both) {
+                if (!order.isIceberg() || !order.isWorking() || !state.book.contains(order)) continue;
+                state.book.remove(order);
+                order.showPeak();
+                state.book.add(order);
+            }
             if (type == AuctionType.OPENING) state.openPrice = price;
             if (type == AuctionType.CLOSING) state.closePrice = price;
         }
@@ -674,7 +685,7 @@ public final class Venue {
     /** Whether a fill-or-kill order can be filled completely right now. */
     private boolean fillable(InstrumentState state, Order order) {
         long available = 0;
-        for (Order resting : state.book.limitOrders(order.side.opposite())) {
+        for (Order resting : state.book.limitOrdersInPriority(order.side.opposite())) {
             if (!order.isMarket() && !crosses(order.side, order.price, resting.price)) break;
             if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
                 if (order.stpMode == StpMode.CANCEL_MAKER) continue;
@@ -693,10 +704,15 @@ public final class Venue {
     private void trade(InstrumentState state, Order buy, Order sell, BigDecimal price, long qty, Side aggressor,
                        AuctionType auction) {
         long tradeId = nextTradeId++;
+        // Take resting orders out while their quantity changes, so the book's level totals stay exact.
+        boolean buyInBook = state.book.contains(buy);
+        boolean sellInBook = state.book.contains(sell);
+        if (buyInBook) state.book.remove(buy);
+        if (sellInBook) state.book.remove(sell);
         buy.fill(qty, price);
         sell.fill(qty, price);
-        if (buy.leavesQty == 0) state.book.remove(buy);
-        if (sell.leavesQty == 0) state.book.remove(sell);
+        if (buyInBook && buy.leavesQty > 0) state.book.add(buy);
+        if (sellInBook && sell.leavesQty > 0) state.book.add(sell);
         String symbol = state.instrument.symbol();
         positions.computeIfAbsent(buy.participant, id -> new TreeMap<>()).merge(symbol, qty, Long::sum);
         positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
@@ -772,8 +788,8 @@ public final class Venue {
     }
 
     private void publishIndication(InstrumentState state) {
-        AuctionClearing.Result result = AuctionClearing.determine(interests(state.book.allOrders(Side.BUY)),
-            interests(state.book.allOrders(Side.SELL)), state.referencePrice, state.instrument.tickSize());
+        AuctionClearing.Result result = AuctionClearing.determine(state.book.aggregatedInterest(Side.BUY),
+            state.book.aggregatedInterest(Side.SELL), state.referencePrice, state.instrument.tickSize());
         AuctionType type = switch (state.phase) {
             case OPENING_CALL -> AuctionType.OPENING;
             case CLOSING_CALL -> AuctionType.CLOSING;
