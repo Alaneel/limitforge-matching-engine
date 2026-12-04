@@ -231,7 +231,8 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 ## Trade busts
 
 The venue can cancel a trade after the fact, as exchanges do for erroneous trades (`bust` step,
-or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line and in SecondaryExecID.
+or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line, in SecondaryExecID (FIX
+4.4) and in each fill's ExecID (both FIX versions).
 
 - Both participants' positions are restored, and the instrument's volume, trade count, VWAP,
   high, low and last price are recomputed without the trade.
@@ -239,7 +240,9 @@ or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line and in Seco
   LeavesQty stays, and an order that was done (filled, cancelled, expired) stays done with its
   status. A working order goes back to New if nothing else is filled. The order view shows the
   busted quantity as `bustedQty`. A later amend counts it as used:
-  `leaves = new quantity − cum − busted`.
+  `leaves = new quantity − cum − busted`. An amend that leaves nothing open ends the order: Filled
+  if the new quantity is at or below the filled quantity (the usual rule below), otherwise
+  Cancelled with the quantity asked for, because busted quantity, not fills, used it up.
 - So the FIX invariant `OrderQty = CumQty + LeavesQty` does not hold after a bust. Clients that
   derive LeavesQty from CumQty, or assume CumQty only grows, get it wrong. Those are the bugs this
   feature tests for.
@@ -247,6 +250,8 @@ or `Venue.bust(tradeId)`). Trade ids are shown on every `TRADE` line and in Seco
   rewind anything else: auction and opening prices, price range references and stops that the
   trade triggered all stay.
 - Events: `TradeBusted` (public) and `FillBusted` (one per side, for the order's owner).
+- Market data: the statistics entries (high, low, VWAP, volume) change; the trade entry that was
+  already published is not withdrawn.
 
 FIX 4.4 Vol. 4 App. D J.1 (trade cancels) restores LeavesQty in its examples, which puts the
 quantity back on the book. Real venues do not do that. Xetra mistrades, CME trade busts and
@@ -258,7 +263,7 @@ follows those venues; J.1 is followed for the message itself.
 | Event | Message | Key fields |
 | --- | --- | --- |
 | accepted | ExecutionReport | ExecType=0 New |
-| fill | ExecutionReport | ExecType=F Trade, LastPx, LastQty, LastLiquidityInd (1 added, 2 removed; omitted for auction fills), SecondaryExecID `T<trade>` shared by both sides of the trade, ExecID `T<trade>-B` or `T<trade>-S` |
+| fill | ExecutionReport | ExecType=F Trade, LastPx, LastQty, LastLiquidityInd (1 added, 2 removed; omitted for auction fills), SecondaryExecID `T<trade>` shared by both sides of the trade, ExecID `T<trade>-B` or `T<trade>-S` (with `.<n>` appended after the n-th venue reset, since trade ids restart but ExecIDs must not repeat in a session) |
 | trade busted | ExecutionReport | ExecType=H Trade Cancel, ExecRefID = the busted fill's ExecID, LastQty and LastPx 0, CumQty / AvgPx without the trade, LeavesQty unchanged, Text `TRADE BUSTED: <qty> @ <price> (trade <id>)` |
 | replaced | ExecutionReport | ExecType=5, OrigClOrdID |
 | cancelled | ExecutionReport | ExecType=4, Text = reason |
@@ -366,7 +371,7 @@ Fault injection over `POST /faults {by, …}`:
 | --- | --- |
 | `ackDelayMs` | delays every message to the participant; changing the delay never reorders messages already queued |
 | `rejectNext` | the next orders are rejected with code `INJECTED` (journaled as `failNext`) |
-| `dropNext` | the next order-entry responses (ExecutionReport, OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
+| `dropNext` | the next order-entry responses (any ExecutionReport except a status answer, including unsolicited ones such as fills and trade cancels; OrderCancelReject, OrderMassCancelReport) are lost: the venue acts on the request, the client never hears. Status request answers and market data are never dropped, so an OrderStatusRequest is the way back |
 | `duplicateNext` | the next order-entry responses are each sent twice: the copy follows the original with the same body (same ExecID) and PossResend (97)=Y, as after a gateway failover. A client must recognise it by ExecID and not count a fill twice |
 | `disconnect: true` | closes the participant's FIX connection without a Logout, as a network failure would; cancel-on-disconnect applies, and the client may log on again |
 

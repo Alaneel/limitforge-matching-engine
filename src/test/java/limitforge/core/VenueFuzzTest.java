@@ -176,8 +176,7 @@ class VenueFuzzTest {
             if (order.status().isDone()) {
                 assertEquals(0, order.leavesQty(), where + ": done order with leaves " + order);
             } else {
-                long busted = order.bustedQty() == null ? 0 : order.bustedQty();
-                assertEquals(order.quantity(), order.cumQty() + order.leavesQty() + busted, where + ": " + order);
+                assertEquals(order.quantity(), order.cumQty() + order.leavesQty() + order.bustedQty(), where + ": " + order);
             }
             assertTrue(order.cumQty() >= 0 && order.cumQty() <= order.quantity(), where + ": overfilled " + order);
         }

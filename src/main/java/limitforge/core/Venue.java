@@ -518,9 +518,7 @@ public final class Venue {
             order.price = newPrice;
             order.stopPrice = newStop;
             if (newQuantity <= order.usedQty()) { // cannot happen before triggering, but keep the matrix rule
-                order.quantity = order.usedQty();
-                order.leavesQty = 0;
-                order.status = OrderStatus.FILLED;
+                endByAmend(order, newQuantity);
                 state.stops.remove(order.orderId);
             } else {
                 order.quantity = newQuantity;
@@ -540,9 +538,7 @@ public final class Venue {
         adoptClOrdId(order, newClOrdId);
         order.price = newPrice;
         if (newQuantity <= order.usedQty()) {
-            order.quantity = order.usedQty();
-            order.leavesQty = 0;
-            order.status = OrderStatus.FILLED;
+            endByAmend(order, newQuantity);
             emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
                 order.side, order.price, order.quantity, order.cumQty, 0, keepsPriority, order.status, order.stopPrice));
             publishMarketData(state);
@@ -571,6 +567,18 @@ public final class Venue {
         }
         publishMarketData(state);
         triggerStops(state);
+    }
+
+    /**
+     * An amend to at most the quantity already used up ends the order. At or below the filled
+     * quantity it is Filled with OrderQty = CumQty (FIX 4.4 matrices, C.3.b). Above that, only
+     * busted quantity made it end: nothing is left to fill, but it was not filled either, so it is
+     * Cancelled, with the quantity asked for.
+     */
+    private static void endByAmend(Order order, long newQuantity) {
+        order.quantity = Math.max(newQuantity, order.cumQty);
+        order.leavesQty = 0;
+        order.status = order.cumQty >= order.quantity ? OrderStatus.FILLED : OrderStatus.CANCELLED;
     }
 
     /** Stops continuous trading in one instrument; orders collect for a re-opening auction. */

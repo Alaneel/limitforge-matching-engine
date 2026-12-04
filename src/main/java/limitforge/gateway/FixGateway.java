@@ -64,6 +64,8 @@ final class FixGateway implements Application {
         return thread;
     });
     private final AtomicLong execIds = new AtomicLong();
+    /** Venue resets so far (event-loop thread only). */
+    private long resets;
     private final LocalDate sessionDate = LocalDate.now(ZoneOffset.UTC);
     private final MarketDataFeed marketData = new MarketDataFeed(this, sessionDate);
     private final SecurityStatusFeed securityStatus = new SecurityStatusFeed(this, sessionDate);
@@ -523,6 +525,7 @@ final class FixGateway implements Application {
 
     /** Event-loop thread: the venue was reset; subscribers get a fresh snapshot. */
     void marketDataReset(Venue venue) {
+        resets++;
         marketData.reset();
         marketData.flush(venue);
         securityStatus.reset(venue);
@@ -665,8 +668,10 @@ final class FixGateway implements Application {
     }
 
     /** ExecID of one side's fill in a trade: derived from the trade, so it is the same on every replay. */
-    private static String fillExecId(long tradeId, Side side) {
-        return "T" + tradeId + (side == Side.BUY ? "-B" : "-S");
+    private String fillExecId(long tradeId, Side side) {
+        String id = "T" + tradeId + (side == Side.BUY ? "-B" : "-S");
+        // Trade ids restart when the venue is reset while FIX sessions stay up; ExecIDs must not repeat.
+        return resets == 0 ? id : id + "." + resets;
     }
 
     private static char ordType(OrderType type) {
