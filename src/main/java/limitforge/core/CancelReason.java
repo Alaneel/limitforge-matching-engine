@@ -27,6 +27,11 @@ public enum CancelReason {
      * or a halt): whatever trades there is not passive (T7 Xetra 5.3).
      */
     POST_ONLY_CALL_PHASE,
+    /**
+     * Immediate-or-cancel or fill-or-kill sell marked short, while the short sale price test
+     * applies, that could only have traded at or below the best bid.
+     */
+    SHORT_SALE_PRICE_TEST,
     /** Day order (or other non-GTC order) still open when the market closed. */
     EXPIRED,
     /** Cancelled by the venue operator. */

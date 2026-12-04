@@ -105,8 +105,10 @@ class FixSession:
     def buy(self, cl_ord_id, symbol, qty, price=None, tif="0", post_only=False):
         self._order(cl_ord_id, symbol, "1", qty, price, tif, post_only)
 
-    def sell(self, cl_ord_id, symbol, qty, price=None, tif="0", post_only=False):
-        self._order(cl_ord_id, symbol, "2", qty, price, tif, post_only)
+    def sell(self, cl_ord_id, symbol, qty, price=None, tif="0", post_only=False, short=None):
+        """short: None for a long sale, "short" (Side 5) or "exempt" (Side 6)."""
+        side = {None: "2", "short": "5", "exempt": "6"}[short]
+        self._order(cl_ord_id, symbol, side, qty, price, tif, post_only)
 
     def _order(self, cl_ord_id, symbol, side, qty, price, tif, post_only=False):
         fields = [(11, cl_ord_id), (55, symbol), (54, side), (60, _now()), (38, qty), (40, "2" if price else "1")]

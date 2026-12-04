@@ -1358,6 +1358,48 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void shortSalesAreMarkedAndRepricedOverFix44And42() throws Exception {
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        post("/steps", "{\"restrictShortSales\": \"DEMO\"}");
+        assertTrue(get("/state").path("symbols").path("DEMO").path("shortSaleRestricted").asBoolean(), get("/state").toString());
+        post("/steps", "{\"buy\": {\"id\": \"B\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 100, \"price\": \"100.00\"}}");
+        for (String version : List.of("FIX.4.4", "FIX.4.2")) {
+            FixClient client = new FixClient("SHORT-" + version, live.fixPort(), version);
+            clients.add(client);
+            Message order = handled(newOrder("S1", '5', 10, "99.90"));
+            client.send(order);
+            Message ack = client.next(MsgType.EXECUTION_REPORT);       // arrives only if valid for the version
+            assertEquals('0', ack.getChar(150));
+            assertEquals('5', ack.getChar(54), version + ": Side 5 echoed");
+            Message repriced = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals("100.01", repriced.getString(44), version + ": one tick above the bid");
+            assertTrue(repriced.getString(58).startsWith("REPRICED 99.90 -> 100.01"), repriced.getString(58));
+            if (version.equals("FIX.4.4")) {
+                assertEquals('D', repriced.getChar(150));
+                assertEquals(3, repriced.getInt(378), "repricing of order");
+            }
+
+            Message exempt = handled(newOrder("S2", '6', 10, "100.00"));
+            client.send(exempt);
+            assertEquals('6', client.next(MsgType.EXECUTION_REPORT).getChar(54));
+            Message fill = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals("100.00", fill.getString(31), version + ": exempt short sales trade at the bid");
+
+            Message market = handled(newOrder("S3", '5', 10, "100.00"));
+            market.setChar(40, '1');
+            market.removeField(44);
+            client.send(market);
+            Message rejected = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('8', rejected.getChar(150));
+            assertEquals('5', rejected.getChar(54), version + ": the reject echoes Side 5");
+            assertTrue(rejected.getString(58).startsWith("SHORT_SALE_PRICE_TEST"), rejected.getString(58));
+
+            client.send(handled(newOrder("S4", '7', 10, "100.00")));
+            assertTrue(client.next(MsgType.EXECUTION_REPORT).getString(58).startsWith("Side(54) must be 1 (buy), 2 (sell), 5"));
+        }
+    }
+
+    @Test
     void minQtyOnAnImmediateOrCancelOrderOverFix44And42() throws Exception {
         post("/clock", "{\"to\": \"09:31:00\"}");
         post("/steps", "{\"sell\": {\"id\": \"S\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.10\"}}");

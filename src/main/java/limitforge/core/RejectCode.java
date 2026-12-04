@@ -24,6 +24,8 @@ public enum RejectCode {
     INVALID_POST_ONLY,
     /** A post-only order (new, or amended to a new price) that would trade on arrival. */
     WOULD_TAKE_LIQUIDITY,
+    /** A market sell marked short while the short sale price test applies. */
+    SHORT_SALE_PRICE_TEST,
     INVALID_EXPIRE_TIME,
     THROTTLED,
     INVALID_STOP_PRICE,

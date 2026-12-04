@@ -741,6 +741,100 @@ class ScenarioTest {
     }
 
     @Test
+    void theShortSalePriceTestKeepsShortSalesAboveTheBestBid() {
+        String yaml = """
+            venue: {start: "09:30:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            participants: [{id: HOLDER, positionCheck: true}]
+            steps:
+              # Under position checks a long sale needs the shares; a short sale does not.
+              - sell: {id: LONG, by: HOLDER, qty: 10, price: "52.00"}
+              - expect: {events: [{type: OrderRejected, code: INSUFFICIENT_POSITION}]}
+              - sell: {id: SHORT, by: HOLDER, qty: 10, price: "52.00", short: true}
+              - expect: {orders: {SHORT: {status: NEW, shortSale: SHORT}}}
+              # A trade 10% below the previous close (the reference price on day 1) starts the test.
+              - buy: {id: B1, by: MM, qty: 100, price: "45.00"}
+              - sell: {id: S1, by: FUND, qty: 100, price: "45.00"}
+              - expect: {events: [{type: ShortSaleRestricted, symbol: XYZ, price: "45.00", previousClose: "50.00", throughDay: 2}]}
+              - buy: {id: B2, by: MM, qty: 100, price: "44.90"}
+              # A short sale at or below the bid rests one tick above it instead of trading.
+              - sell: {id: SS, by: FUND, qty: 50, price: "44.80", short: true}
+              - expect:
+                  events: [{type: OrderRepriced, id: SS, oldPrice: "44.80", price: "44.91", limit: "44.80"}]
+                  orders: {SS: {status: NEW, price: "44.91", cum: 0}, B2: {cum: 0}}
+              # Exempt and long sales trade as usual.
+              - sell: {id: EXEMPT, by: FUND, qty: 10, price: "44.90", short: exempt}
+              - sell: {id: PLAIN, by: FUND, qty: 10, price: "44.90"}
+              - expect: {orders: {EXEMPT: FILLED, PLAIN: FILLED, B2: {cum: 20}}}
+              # Market short sales are refused; an IOC short sale at the bid is cancelled, not re-priced.
+              - sell: {id: MKT, by: FUND, qty: 10, short: true}
+              - expect: {events: [{type: OrderRejected, code: SHORT_SALE_PRICE_TEST}]}
+              - sell: {id: IOC, by: FUND, qty: 10, price: "44.90", tif: IOC, short: true}
+              - expect: {orders: {IOC: {status: CANCELLED, cum: 0}}, events: [{type: OrderCancelled, reason: SHORT_SALE_PRICE_TEST}]}
+              # When the bid falls, the short sale follows it down to its own limit.
+              - cancel: {id: B2, by: MM}
+              - buy: {id: B3, by: MM, qty: 100, price: "44.70"}
+              - expect:
+                  events: [{type: OrderRepriced, id: SS, price: "44.80"}]
+                  orders: {SS: {price: "44.80"}}
+              # An amend below the bid is accepted one tick above it.
+              - amend: {id: SS, by: FUND, as: SS2, price: "44.60"}
+              - expect: {orders: {SS2: {price: "44.71", status: NEW}}}
+              - buy: {id: TAKE, by: MM2, qty: 50, price: "44.75"}
+              - expect: {orders: {SS2: {status: FILLED, avgPx: "44.71"}, TAKE: FILLED}}
+              # The test holds through the next trading day, then ends.
+              - nextDay: true
+              - sell: {id: MKT2, by: FUND, qty: 10, short: true}
+              - expect: {events: [{type: OrderRejected, code: SHORT_SALE_PRICE_TEST}]}
+              - nextDay: true
+              - sell: {id: MKT3, by: FUND, qty: 10, short: true}
+              - expect: {events: [{type: OrderAccepted, id: MKT3}]}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        String explained = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "SS2")));
+        assertTrue(explained.contains("marked short") && explained.contains("one tick above"), explained);
+        Scenario original = ScenarioParser.parse(yaml, null);
+        String written = ScenarioWriter.write(original.name(), null, original.config(), original.steps());
+        assertTrue(written.contains("short: true") && written.contains("short: \"exempt\""), written);
+        assertTrue(ScenarioRunner.run(ScenarioParser.parse(written, null)).passed(), "the written scenario runs the same");
+
+        ScenarioException buyShort = assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
+            "instruments: [{symbol: XYZ}]\nsteps:\n  - sell: {id: S, by: F, qty: 1, price: \"1.00\", short: maybe}\n", null));
+        assertTrue(buyShort.getMessage().contains("short"), buyShort.getMessage());
+        ScenarioRunner.Result marked = ScenarioRunner.run(ScenarioParser.parse(
+            "instruments: [{symbol: XYZ}]\nsteps:\n  - buy: {id: B, by: F, qty: 1, price: \"1.00\", short: true}\n"
+                + "  - expect: {events: [{type: OrderRejected, code: INVALID_SIDE}]}\n", null));
+        assertTrue(marked.passed(), marked.failures() + " " + marked.error());
+    }
+
+    @Test
+    void inACallPhaseShortSalesRestAboveTheLastContinuousBid() {
+        String yaml = """
+            venue: {start: "09:30:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              - restrictShortSales: XYZ
+              - expect: {events: [{type: ShortSaleRestricted, symbol: XYZ, price: none, throughDay: 2}]}
+              - buy: {id: B, by: MM, qty: 100, price: "49.00"}
+              - sell: {id: A, by: MM, qty: 100, price: "49.50"}
+              - halt: XYZ
+              # The bid when continuous trading stopped was 49.00: in the auction a short sale stays above it.
+              - sell: {id: SS, by: FUND, qty: 100, price: "48.00", short: true}
+              - expect: {orders: {SS: {price: "49.01"}}}
+              - sell: {id: LONGSELL, by: MM, qty: 100, price: "48.50"}
+              - buy: {id: BIG, by: FUND2, qty: 200, price: "49.00"}
+              # The auction uncrosses at 49.00 or below, so the short sale (at its own 48.00 it would) does not trade.
+              - resume: XYZ
+              - expect: {orders: {SS: {status: NEW, cum: 0}, LONGSELL: FILLED}}
+              # Back in continuous trading the floor is the live bid again: 49.00 (BIG's rest), so it stays at 49.01.
+              - expect: {orders: {SS: {price: "49.01"}}}
+            """;
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse(yaml, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+    }
+
+    @Test
     void anEarlyCloseDayRunsTheClosingCallAndAuctionEarlier() {
         String yaml = """
             venue: {start: "09:00:00", closingCall: "16:00:00", close: "16:05:00", date: "2027-12-23", earlyCloses: {"2027-12-24": "13:00"}}

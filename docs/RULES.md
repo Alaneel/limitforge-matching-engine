@@ -99,7 +99,8 @@ special days.
   within the collar around the reference price), currency permitted, maximum order quantity,
   iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), post-only order type
   (`INVALID_POST_ONLY`), GTD expiry (`INVALID_EXPIRE_TIME`), phase/TIF compatibility (`MARKET_CLOSED` after the close;
-  post-only in continuous trading only), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), position check for sells. The first
+  post-only in continuous trading only), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), market short sale under the price test
+  (`SHORT_SALE_PRICE_TEST`), position check for long sales. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
   last trade price (auction or continuous).
@@ -291,6 +292,44 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 - Cancel and replace requests are throttled first (`THROTTLED`). Cancelling or replacing a finished order is rejected `TOO_LATE`; an unknown order `UNKNOWN_ORDER`.
   Market orders cannot be replaced.
 
+## Short sales
+
+Sells may be marked short (`short: true`, FIX Side 5) or short exempt (`short: exempt`, Side 6),
+as US Regulation SHO requires; an unmarked sell is a long sale. Only sells can be marked
+(`INVALID_SIDE`). A participant's position check applies to long sales only: a short sale is the
+broker's to locate, so it is neither checked nor held against the position.
+
+**The short sale price test** (Rule 201) starts when a trade, in continuous trading or an
+auction, is at least 10% below the previous close: the previous day's closing price (the
+closing auction price, else the last trade), and on the first day the instrument's reference
+price. It can also be started by the operator (`restrictShortSales: XYZ`), as the listing
+market would. It applies for the rest of that day and the whole next trading day
+(`ShortSaleRestricted`, with the day it holds through; `/state` shows `shortSaleRestricted`).
+A further trigger on the next day extends it by a day. Busts and corrections neither start nor
+lift it. A trade that triggers it does not affect the rest of the incoming order that made it.
+
+While it applies, a short sale (not exempt) may not trade at or below the best bid. Following
+Nasdaq's handling:
+
+- A limit short sale priced at or below the best bid rests one tick above it instead
+  (`OrderRepriced`; FIX ExecType D, ExecRestatementReason 3). As the bid falls, the order follows
+  it down, always one tick above, until it is back at its own limit. With no bid at all it stays
+  where it is. Each move is a new price, so a new place in the queue. An amend to a price at or
+  below the bid is accepted one tick above it.
+- In a call phase (auction, halt, volatility interruption) the bid is the one when continuous
+  trading last stopped: short sales are kept one tick above it, so they cannot trade in an
+  auction that uncrosses at or below it.
+- An IOC or FOK short sale priced at or below the best bid is cancelled without trading
+  (`SHORT_SALE_PRICE_TEST`); it is not re-priced. (Every bid is at or below the best bid, so
+  nothing in the book could trade with it.)
+- A market short sale is refused (`SHORT_SALE_PRICE_TEST`): there is no limit to re-price. One
+  already waiting for an auction when the test starts is cancelled, as is a stop market short
+  sale when it triggers. (Nasdaq re-prices market short sales instead.)
+- When the test no longer applies, re-priced orders go back to their own limit at the start of
+  the day.
+
+The best bid is this venue's own; a real venue uses the national best bid across markets.
+
 ## Trade busts
 
 The venue can cancel a trade after the fact, as exchanges do for erroneous trades (`bust` step,
@@ -361,6 +400,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
+| short sale (Side 5 sell short, 6 sell short exempt) | ExecutionReport | Side 5 or 6 echoed on every report, including a reject; ExecType D with ExecRestatementReason 3 and the new Price when the price test re-prices it, Text `REPRICED <old> -> <new> (…)` |
 | post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any other ExecInst value is rejected (OrdRejReason 11) |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |

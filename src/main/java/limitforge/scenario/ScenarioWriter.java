@@ -115,6 +115,10 @@ public final class ScenarioWriter {
             if (order.displayQty() != 0) body.put("display", order.displayQty());
             if (order.minQty() != 0) body.put("minQty", order.minQty());
             if (order.postOnly()) body.put("postOnly", true);
+            if (order.shortSale() != null) {
+                if (order.shortSale() == limitforge.core.ShortSale.SHORT) body.put("short", true);
+                else body.put("short", "exempt");
+            }
             if (order.expireTime() != null) body.put("expire", Json.time(order.expireTime()));
             if (order.expireDay() != null) body.put("expireDay", order.expireDay());
             if (order.stopPrice() != null) body.put("stop", order.stopPrice());
@@ -140,6 +144,8 @@ public final class ScenarioWriter {
             node.put("halt", halt.symbol());
         } else if (command instanceof Command.Resume resume) {
             node.put("resume", resume.symbol());
+        } else if (command instanceof Command.RestrictShortSales restrict) {
+            node.put("restrictShortSales", restrict.symbol());
         } else if (command instanceof Command.NextDay) {
             node.put("nextDay", true);
         } else if (command instanceof Command.Bust bust) {

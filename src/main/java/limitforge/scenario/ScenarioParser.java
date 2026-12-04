@@ -28,7 +28,7 @@ import limitforge.core.VenueConfig;
 /** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
 public final class ScenarioParser {
     private static final Set<String> ACTIONS = Set.of(
-        "buy", "sell", "cancel", "amend", "halt", "resume", "bust", "correct", "nextDay", "failNext", "cancelAll", "expect");
+        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "bust", "correct", "nextDay", "failNext", "cancelAll", "expect");
 
     private ScenarioParser() {
     }
@@ -254,7 +254,7 @@ public final class ScenarioParser {
                 if (!ACTIONS.contains(key)) {
                     throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
                         Map.ofEntries(Map.entry("buy", 1), Map.entry("sell", 1), Map.entry("cancel", 1), Map.entry("amend", 1),
-                            Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("bust", 1), Map.entry("correct", 1), Map.entry("nextDay", 1),
+                            Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("restrictShortSales", 1), Map.entry("bust", 1), Map.entry("correct", 1), Map.entry("nextDay", 1),
                             Map.entry("failNext", 1), Map.entry("cancelAll", 1), Map.entry("expect", 1))).keySet()));
                 }
                 if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
@@ -272,7 +272,7 @@ public final class ScenarioParser {
         switch (action) {
             case "buy", "sell" -> {
                 checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire",
-                    "expireDay", "stop", "minQty", "postOnly"));
+                    "expireDay", "stop", "minQty", "postOnly", "short"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
                 BigDecimal stop = decimal(node.path("stop"), path + ".stop");
                 String typeText = node.path("type").asText(null);
@@ -297,7 +297,8 @@ public final class ScenarioParser {
                     stop,
                     node.hasNonNull("expireDay") ? day(node.get("expireDay"), path + ".expireDay") : null,
                     node.has("minQty") ? quantity(node.get("minQty"), path + ".minQty") : 0,
-                    flag(node.path("postOnly"), path + ".postOnly")));
+                    flag(node.path("postOnly"), path + ".postOnly"),
+                    shortSale(node.path("short"), path + ".short")));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));
@@ -324,6 +325,9 @@ public final class ScenarioParser {
             }
             case "resume" -> {
                 return new Command.Resume(symbolOf(node, path, onlySymbol));
+            }
+            case "restrictShortSales" -> {
+                return new Command.RestrictShortSales(symbolOf(node, path, onlySymbol));
             }
             case "nextDay" -> {
                 // nextDay: true (or {} / null); 'at' on the same step moves the clock first, on the current day.
@@ -449,6 +453,14 @@ public final class ScenarioParser {
         } catch (NumberFormatException e) {
             throw new ScenarioException(path + ": '" + node.asText() + "' is not a number", e);
         }
+    }
+
+    /** short: true (sell short), exempt (sell short exempt) or false; absent means a long sale. */
+    private static limitforge.core.ShortSale shortSale(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull() || (node.isBoolean() && !node.asBoolean())) return null;
+        if (node.isBoolean()) return limitforge.core.ShortSale.SHORT;
+        if (node.isTextual() && node.asText().equalsIgnoreCase("exempt")) return limitforge.core.ShortSale.SHORT_EXEMPT;
+        throw new ScenarioException(path + ": expected true, false or exempt, got " + node);
     }
 
     /** An optional true/false; absent means false. */
