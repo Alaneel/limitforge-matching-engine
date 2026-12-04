@@ -40,7 +40,7 @@ class VenueFuzzTest {
             "OrderCancelled:SELF_TRADE", "OrderCancelled:FOK_UNFILLED", "OrderCancelled:IOC_REMAINDER",
             "OrderCancelled:EXPIRED", "OrderCancelled:AUCTION_REMAINDER", "OrderRejected", "OrderRejected:THROTTLED", "PeakRefreshed",
             "VolatilityInterruption:VOLATILITY", "VolatilityInterruption:EXTENDED", "AuctionCompleted:VOLATILITY",
-            "OrderCancelled:OUTSIDE_PRICE_RANGE")) {
+            "OrderCancelled:OUTSIDE_PRICE_RANGE", "OrderTriggered")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -75,6 +75,7 @@ class VenueFuzzTest {
         Venue venue = new Venue(config());
         Map<String, List<String>> ids = new HashMap<>();
         long[] tally = new long[3]; // last checked seq, fill quantity, trade quantity
+        Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
         int nextId = 0;
         LocalTime time = LocalTime.of(8, 0);
         for (int step = 0; step < 1500; step++) {
@@ -98,17 +99,18 @@ class VenueFuzzTest {
                 mine.add(id);
                 Long qty = random.nextBoolean() ? null : (long) (1 + random.nextInt(30)) * 10;
                 BigDecimal price = random.nextBoolean() ? null : price(random, symbol);
-                venue.replace(who, target, id, qty, price);
+                BigDecimal stop = random.nextInt(4) == 0 ? price(random, symbol) : null;
+                venue.replace(who, target, id, qty, price, stop);
             } else if (venue.phase(symbol) == Phase.CONTINUOUS) {
                 venue.halt(symbol);
             } else if (venue.phase(symbol) == Phase.HALTED
                 || (venue.phase(symbol) == Phase.VOLATILITY_INTERRUPTION && venue.interruptionEnds(symbol) == null)) {
                 venue.resume(symbol);
             }
-            if (check) checkInvariants(venue, seed, step, tally);
+            if (check) checkInvariants(venue, seed, step, tally, stops);
         }
         venue.advanceTo(LocalTime.of(17, 0));
-        if (check) checkInvariants(venue, seed, -1, tally);
+        if (check) checkInvariants(venue, seed, -1, tally, stops);
         return venue.events();
     }
 
@@ -132,8 +134,11 @@ class VenueFuzzTest {
         // Some resting limit orders are icebergs with a random peak smaller than the order.
         long display = !market && (tif == TimeInForce.DAY || tif == TimeInForce.GTC) && qty > lot && qty % lot == 0
             && random.nextInt(5) == 0 ? lot * (1 + random.nextInt((int) (qty / lot) - 1)) : 0;
-        return new NewOrder(who, id, symbol, side, market ? OrderType.MARKET : OrderType.LIMIT, tif, qty,
-            market ? null : price(random, symbol), null, display, expire);
+        // Some orders are stops; a few with an unsupported time in force, to exercise the rejects.
+        boolean stop = random.nextInt(10) == 0;
+        OrderType type = stop ? (market ? OrderType.STOP : OrderType.STOP_LIMIT) : market ? OrderType.MARKET : OrderType.LIMIT;
+        return new NewOrder(who, id, symbol, side, type, tif, qty,
+            market ? null : price(random, symbol), null, display, expire, stop ? price(random, symbol) : null);
     }
 
     private static BigDecimal price(Random random, String symbol) {
@@ -141,7 +146,7 @@ class VenueFuzzTest {
         return new BigDecimal("50").add(new BigDecimal("0.5").multiply(BigDecimal.valueOf(random.nextInt(9))));
     }
 
-    private static void checkInvariants(Venue venue, long seed, int step, long[] tally) {
+    private static void checkInvariants(Venue venue, long seed, int step, long[] tally, Map<Long, BigDecimal[]> stops) {
         String where = "seed " + seed + " step " + step;
         venue.verifyBooks();
         for (String symbol : SYMBOLS) {
@@ -178,9 +183,37 @@ class VenueFuzzTest {
                 tally[2] += trade.quantity();
                 assertTrue(trade.quantity() > 0, where + ": zero-quantity trade " + trade);
             }
+            // Track every waiting stop's trade range since entry; none may still wait once a trade reached it.
+            if (event instanceof Event.OrderAccepted accepted && accepted.stopPrice() != null) {
+                stops.put(accepted.orderId(), new BigDecimal[] {accepted.stopPrice(), null, null});
+            }
+            if (event instanceof Event.OrderReplaced replaced && stops.containsKey(replaced.orderId())) {
+                // A new stop price counts trades from the amend on.
+                stops.put(replaced.orderId(), new BigDecimal[] {venue.order(replaced.orderId()).stopPrice(), null, null});
+            }
+            if (event instanceof Event.Trade trade) {
+                for (Map.Entry<Long, BigDecimal[]> entry : stops.entrySet()) {
+                    if (!venue.order(entry.getKey()).symbol().equals(trade.symbol())) continue;
+                    BigDecimal[] range = entry.getValue();
+                    range[1] = range[1] == null || trade.price().compareTo(range[1]) > 0 ? trade.price() : range[1];
+                    range[2] = range[2] == null || trade.price().compareTo(range[2]) < 0 ? trade.price() : range[2];
+                }
+            }
+            if (event instanceof Event.OrderTriggered triggered) stops.remove(triggered.orderId());
+            if (event instanceof Event.OrderCancelled cancelled) stops.remove(cancelled.orderId());
             if (event instanceof Event.OrderCancelled cancelled && cancelled.cumQty() > 0
                 && venue.order(cancelled.orderId()).timeInForce() == TimeInForce.FOK) {
                 fail(where + ": fill-or-kill order partly filled " + cancelled);
+            }
+        }
+        for (Map.Entry<Long, BigDecimal[]> entry : stops.entrySet()) {
+            OrderView stop = venue.order(entry.getKey());
+            BigDecimal[] range = entry.getValue();
+            if (venue.phase(stop.symbol()) == Phase.CLOSED || range[1] == null || stop.status().isDone()) continue;
+            boolean reached = stop.side() == Side.BUY ? range[1].compareTo(stop.stopPrice()) >= 0
+                : range[2].compareTo(stop.stopPrice()) <= 0;
+            if (reached && Boolean.FALSE.equals(stop.triggered())) {
+                fail(where + ": stop still waiting although trades reached it " + stop);
             }
         }
         long filled = tally[1];

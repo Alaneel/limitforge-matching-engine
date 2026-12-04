@@ -105,6 +105,12 @@ public final class ScenarioWriter {
             if (order.stpMode() != null) body.put("stp", order.stpMode().name());
             if (order.displayQty() != 0) body.put("display", order.displayQty());
             if (order.expireTime() != null) body.put("expire", Json.time(order.expireTime()));
+            if (order.stopPrice() != null) body.put("stop", order.stopPrice());
+            if (order.orderType().isStop() != (order.stopPrice() != null)
+                || (order.orderType() == OrderType.STOP_LIMIT && order.price() == null)
+                || (order.orderType() == OrderType.STOP && order.price() != null)) {
+                body.put("type", order.orderType().name()); // only when it differs from what the fields imply
+            }
         } else if (command instanceof Command.Cancel cancel) {
             ObjectNode body = node.putObject("cancel");
             body.put("id", cancel.clOrdId());
@@ -117,6 +123,7 @@ public final class ScenarioWriter {
             body.put("as", amend.as());
             if (amend.quantity() != null) body.put("qty", amend.quantity());
             if (amend.price() != null) body.put("price", amend.price());
+            if (amend.stopPrice() != null) body.put("stop", amend.stopPrice());
         } else if (command instanceof Command.Halt halt) {
             node.put("halt", halt.symbol());
         } else if (command instanceof Command.Resume resume) {

@@ -23,8 +23,8 @@ at a random point after a minimum duration — LimitForge does not, to stay dete
 
 ## Orders
 
-- Types: limit, market. Time in force: DAY, GTC, GTD, IOC, FOK (continuous trading only),
-  at-the-open (opening call only), at-the-close.
+- Types: limit, market, stop, stop limit. Time in force: DAY, GTC, GTD, IOC, FOK (continuous
+  trading only), at-the-open (opening call only), at-the-close.
 - A GTD order expires at its expire time on the virtual clock (`EXPIRED`). At that instant it is
   no longer valid, so it expires before a phase change, auction or flow tick due at the same
   time; orders expiring together go in order of entry. One that expires after the close survives
@@ -50,6 +50,35 @@ at a random point after a minimum duration — LimitForge does not, to stay dete
   example); their windows, limits and which messages count differ, so set the limit to the one
   your venue publishes. Under `serve` with a realtime clock, a virtual second is one wall-clock
   second divided by `--speed`.
+
+## Stop orders
+
+From T7 Xetra §5.2.1. A stop (market) or stop limit order carries a stop price.
+
+- Until triggered it waits off the book: not displayed, not in auctions, not counted by FOK or
+  queue positions. It is acknowledged as `NEW`.
+- It triggers when a trade, in continuous trading or an auction, is at or above the stop price
+  for a buy, at or below for a sell. Only trades after it was entered (or its stop price last
+  amended) count; a stop price already passed waits for the next trade beyond it. After the close
+  nothing triggers.
+- Triggered, it enters as an incoming market (stop) or limit (stop limit) order with a new time
+  priority, under every rule an incoming order meets: self-trade prevention, price ranges and
+  volatility interruptions, market orders with no liquidity cancelled (`NO_LIQUIDITY`). In a call
+  phase it joins the book for the auction.
+- Stops triggered by the same trades enter in the order they were entered. Trades they make can
+  trigger further stops, which enter next (a cascade), all within the command that started it.
+  Each trigger is an `OrderTriggered` event with the trade price that reached it.
+- Only DAY, GTC and GTD: "execution conditions and trading restrictions are not supported for
+  stop orders" (§5.2.1), so IOC, FOK, at-the-open and at-the-close are rejected
+  `INVALID_TIME_IN_FORCE`. A missing or off-tick stop price, or a stop price on another order
+  type, is rejected `INVALID_STOP_PRICE`. Stop limit orders cannot be icebergs.
+- An amend may change a waiting stop's quantity, stop price and (stop limit) limit price. Once
+  triggered it amends like the market or limit order it became, and its stop price is fixed.
+- A DAY stop that never triggered expires at the close (`EXPIRED`); GTC and GTD stops stay.
+
+Xetra does not say in what order stops triggered together enter, or whether a stop price already
+passed triggers at once; the choices above are LimitForge's. Trailing stops and one-cancels-other
+orders are not implemented.
 
 ## Iceberg orders
 
@@ -212,6 +241,8 @@ Decrement modes (Binance `DECREMENT`, Coinbase's default `dc`) are not implement
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
 | good till date (TimeInForce 6, ExpireTime 126) | ExecutionReport | ExpireTime echoed (its time of day counts: one session day); expiry is ExecType C; it cannot be changed by a replace |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
+| stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
+| stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
 | mass cancel request (q) | ExecutionReport per order, then OrderMassCancelReport (r) | MassCancelResponse, TotalAffectedOrders; MassCancelRejectReason if refused |
 
@@ -221,7 +252,8 @@ just the field). So the trade id goes in SecondaryExecID (527), since `TrdMatchI
 part of the FIX 4.4 ExecutionReport; and auction fills carry no LastLiquidityInd, since FIX 4.4
 defines no auction value for it.
 
-An OrderCancelReplaceRequest may change quantity and price only. A changed OrdType or
+An OrderCancelReplaceRequest may change quantity and price only (and StopPx, for a stop order not
+yet triggered). A changed OrdType or
 TimeInForce, or a fractional OrderQty, is refused with an OrderCancelReject rather than ignored.
 
 OrderStatusRequest finds the order by OrderID (37) if given, otherwise by any ClOrdID the order

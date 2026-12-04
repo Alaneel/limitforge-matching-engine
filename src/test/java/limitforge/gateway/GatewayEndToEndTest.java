@@ -427,6 +427,40 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aStopOrderIsRestatedWhenTriggeredAndThenFills() throws Exception {
+        post("/steps", "[{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}},"
+            + "{\"sell\": {\"id\": \"A2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.20\"}}]");
+        FixClient client = connect("STOPPER");
+        Message stop = newOrder("ST1", '1', 10, "100.00");
+        stop.setChar(40, '3');
+        stop.removeField(44);
+        stop.setString(99, "100.10");
+        client.send(stop);
+        Message ack = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('0', ack.getChar(150));
+        assertEquals('3', ack.getChar(40));
+        assertEquals("100.10", ack.getString(99));
+        assertFalse(ack.isSetField(44));
+
+        Message noStopPrice = newOrder("ST2", '1', 10, "100.00");
+        noStopPrice.setChar(40, '4');
+        client.send(noStopPrice);
+        Message rejected = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('8', rejected.getChar(150));
+        assertTrue(rejected.getString(58).startsWith("INVALID_STOP_PRICE"), rejected.getString(58));
+
+        post("/steps", "{\"buy\": {\"id\": \"B1\", \"by\": \"FUND\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}}");
+        Message restated = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('D', restated.getChar(150), "FIX 4.4 has no ExecType for a triggered stop");
+        assertEquals(8, restated.getInt(378));
+        assertEquals("TRIGGERED at 100.10", restated.getString(58));
+        Message fill = client.next(MsgType.EXECUTION_REPORT);
+        assertEquals('F', fill.getChar(150));
+        assertEquals("100.20", fill.getString(31));
+        assertEquals('3', fill.getChar(40));
+    }
+
+    @Test
     void aVolatilityInterruptionReachesOrderEntryAndMarketData() throws Exception {
         post("/steps", "{\"sell\": {\"id\": \"V1\", \"by\": \"MM\", \"symbol\": \"VOLA\", \"qty\": 10, \"price\": \"102.00\"}}");
         FixClient client = connect("JUMPY");

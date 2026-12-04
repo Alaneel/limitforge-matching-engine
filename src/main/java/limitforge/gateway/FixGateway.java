@@ -263,7 +263,7 @@ final class FixGateway implements Application {
         OrderView current = live.query(venue -> venue.order(participant, orig));
         if (current != null) {
             boolean currentOnClose = current.timeInForce() == TimeInForce.AT_THE_CLOSE;
-            char currentType = current.orderType() == OrderType.MARKET ? '1' : '2';
+            char currentType = ordType(current.orderType());
             // On-close orders may be written either way: OrdType 5/B, or 1/2 with TimeInForce 7.
             boolean sameType = ordType == null || ordType == currentType
                 || (currentOnClose && ordType == (currentType == '1' ? '5' : 'B'));
@@ -278,7 +278,8 @@ final class FixGateway implements Application {
                 return;
             }
         }
-        live.applyFromFix(new Command.Amend(participant, orig, clOrdId, quantity, price));
+        BigDecimal stopPrice = message.isSetField(99) ? new BigDecimal(message.getString(99)) : null;
+        live.applyFromFix(new Command.Amend(participant, orig, clOrdId, quantity, price, stopPrice));
     }
 
     /**
@@ -394,19 +395,22 @@ final class FixGateway implements Application {
         // OrdType 5 (market on close) and B (limit on close) are the FIX 4.2 way to send at-the-close orders.
         boolean onClose = ordType == '5' || ordType == 'B';
         OrderType type = ordType == '1' || ordType == '5' ? OrderType.MARKET
-            : ordType == '2' || ordType == 'B' ? OrderType.LIMIT : null;
+            : ordType == '2' || ordType == 'B' ? OrderType.LIMIT
+            : ordType == '3' ? OrderType.STOP : ordType == '4' ? OrderType.STOP_LIMIT : null;
         TimeInForce tif = onClose ? TimeInForce.AT_THE_CLOSE
             : message.isSetField(59) ? tif(message.getChar(59)) : TimeInForce.DAY;
         Long quantity = wholeQuantity(message.getString(38));
         if (side == null || type == null || tif == null || quantity == null) {
             String problem = side == null ? "Side(54) must be 1 or 2"
-                : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 5 (market on close) or B (limit on close)"
+                : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 3 (stop), 4 (stop limit), 5 (market on close) or B (limit on close)"
                 : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4, 6 or 7"
                 : "OrderQty(38) must be a whole number";
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
             return;
         }
-        BigDecimal price = type == OrderType.LIMIT && message.isSetField(44) ? new BigDecimal(message.getString(44)) : null;
+        BigDecimal price = type.hasLimit() && message.isSetField(44) ? new BigDecimal(message.getString(44)) : null;
+        // StopPx (99) goes to the venue as sent: on an order that is not a stop it is rejected, not ignored.
+        BigDecimal stopPrice = message.isSetField(99) ? new BigDecimal(message.getString(99)) : null;
         Long maxFloor = message.isSetField(111) ? wholeQuantity(message.getString(111)) : Long.valueOf(0);
         if (maxFloor == null) {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, "MaxFloor(111) must be a whole number");
@@ -416,7 +420,7 @@ final class FixGateway implements Application {
         java.time.LocalTime expireTime = message.isSetField(126)
             ? message.getUtcTimeStamp(126).toLocalTime() : null;
         live.applyFromFix(new Command.Submit(new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
-            maxFloor, expireTime)));
+            maxFloor, expireTime, stopPrice)));
     }
 
     private static Long wholeQuantity(String text) {
@@ -515,6 +519,7 @@ final class FixGateway implements Application {
         if (event instanceof Event.Fill e) return e.participant();
         if (event instanceof Event.OrderCancelled e) return e.participant();
         if (event instanceof Event.OrderReplaced e) return e.participant();
+        if (event instanceof Event.OrderTriggered e) return e.participant();
         if (event instanceof Event.CancelRejected e) return e.participant();
         return null;
     }
@@ -554,6 +559,13 @@ final class FixGateway implements Application {
         if (event instanceof Event.OrderReplaced e) {
             return executionReport(venue.order(e.orderId()), '5', e.clOrdId(), e.origClOrdId(), event);
         }
+        if (event instanceof Event.OrderTriggered e) {
+            // FIX 4.4 has no ExecType for a triggered stop (5.0 SP1 added L): restated by the venue.
+            Message er = executionReport(venue.order(e.orderId()), 'D', e.clOrdId(), null, event);
+            er.setInt(378, 8);
+            er.setString(58, "TRIGGERED at " + e.tradePrice().toPlainString());
+            return er;
+        }
         if (event instanceof Event.CancelRejected e) {
             Message reject = new quickfix.fix44.OrderCancelReject();
             OrderView order = e.origClOrdId() == null ? null : venue.order(e.participant(), e.origClOrdId());
@@ -574,6 +586,15 @@ final class FixGateway implements Application {
         return null;
     }
 
+    private static char ordType(OrderType type) {
+        return switch (type) {
+            case MARKET -> '1';
+            case LIMIT -> '2';
+            case STOP -> '3';
+            case STOP_LIMIT -> '4';
+        };
+    }
+
     private Message executionReport(OrderView order, char execType, String clOrdId, String origClOrdId, Event event) {
         return executionReport(order, execType, clOrdId, origClOrdId, event.time());
     }
@@ -585,8 +606,9 @@ final class FixGateway implements Application {
             order.avgPrice() == null ? BigDecimal.ZERO : order.avgPrice(), time);
         er.setString(38, Long.toString(order.quantity()));
         if (order.displayQty() != null) er.setString(111, Long.toString(order.displayQty()));
-        er.setChar(40, order.orderType() == OrderType.MARKET ? '1' : '2');
+        er.setChar(40, ordType(order.orderType()));
         if (order.price() != null) er.setString(44, order.price().toPlainString());
+        if (order.stopPrice() != null) er.setString(99, order.stopPrice().toPlainString());
         er.setChar(59, switch (order.timeInForce()) {
             case DAY -> '0';
             case GTC -> '1';

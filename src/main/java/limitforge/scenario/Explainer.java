@@ -41,6 +41,7 @@ public final class Explainer {
             + " (venue order " + order.orderId() + ")");
         Map<Long, Event.Trade> trades = new HashMap<>();
         boolean done = false;
+        boolean waiting = order.stopPrice() != null; // a stop order is off the book until triggered
         for (Event event : venue.events()) {
             if (done) break;
             if (event instanceof Event.Trade trade) trades.put(trade.tradeId(), trade);
@@ -53,7 +54,11 @@ public final class Explainer {
                 && vi.seq() > acceptedSeq) {
                 lines.add("  " + Json.time(event.time()) + "  " + EventText.interruption(vi));
             }
-            String note = describeFor(order, event, trades);
+            if (event instanceof Event.OrderTriggered t && t.orderId() == order.orderId()) waiting = false;
+            String note = waiting && event instanceof Event.OrderReplaced r && r.orderId() == order.orderId()
+                ? "amended (" + r.origClOrdId() + " → " + r.clOrdId() + ") to " + r.quantity()
+                    + (r.price() == null ? "" : " @ " + r.price().toPlainString()) + " while waiting off the book"
+                : describeFor(order, event, trades);
             if (note != null) lines.add("  " + Json.time(event.time()) + "  " + note);
             done = endsOrder(order, event);
         }
@@ -73,6 +78,11 @@ public final class Explainer {
     private static String describeFor(OrderView order, Event event, Map<Long, Event.Trade> trades) {
         if (event instanceof Event.OrderAccepted e && e.orderId() == order.orderId()) {
             return order.displayQty() == null ? "accepted" : "accepted as an iceberg showing " + order.displayQty() + " at a time";
+        }
+        if (event instanceof Event.OrderTriggered e && e.orderId() == order.orderId()) {
+            return "triggered: a trade at " + e.tradePrice().toPlainString() + " reached the stop price "
+                + e.stopPrice().toPlainString() + "; entered the book as a new " + (order.price() == null ? "market" : "limit")
+                + " order, at the back of the queue";
         }
         if (event instanceof Event.PeakRefreshed e && e.orderId() == order.orderId()) {
             return "peak used up; showed a new peak of " + e.displayed() + " (" + e.hidden()
@@ -150,9 +160,12 @@ public final class Explainer {
         Phase phase = venue.phase(order.symbol());
         boolean closingReleased = phase == Phase.CLOSING_CALL || phase == Phase.CLOSED
             || (phase == Phase.VOLATILITY_INTERRUPTION && venue.interruptedAuction(order.symbol()) == AuctionType.CLOSING);
-        if (order.timeInForce().name().equals("AT_THE_CLOSE") && !closingReleased) {
+        if (Boolean.FALSE.equals(order.triggered())) {
+            lines.add("  why: stop order waiting off the book for a trade at or " + (order.side() == Side.BUY ? "above " : "below ")
+                + order.stopPrice().toPlainString());
+        } else if (order.timeInForce().name().equals("AT_THE_CLOSE") && !closingReleased) {
             lines.add("  why: at-the-close orders wait, hidden, for the closing call (" + AuctionType.CLOSING + " auction)");
-        } else if (order.orderType() == OrderType.LIMIT && order.leavesQty() > 0) {
+        } else if (order.orderType().hasLimit() && order.leavesQty() > 0) {
             List<BookLevel> own = venue.depth(order.symbol(), order.side());
             long betterPriced = 0;
             for (BookLevel level : own) {

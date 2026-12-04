@@ -49,7 +49,7 @@ public final class ScenarioRunner {
         } else if (command instanceof Command.Cancel cancel) {
             venue.cancel(cancel.participant(), cancel.clOrdId(), cancel.as());
         } else if (command instanceof Command.Amend amend) {
-            venue.replace(amend.participant(), amend.clOrdId(), amend.as(), amend.quantity(), amend.price());
+            venue.replace(amend.participant(), amend.clOrdId(), amend.as(), amend.quantity(), amend.price(), amend.stopPrice());
         } else if (command instanceof Command.Halt halt) {
             venue.halt(halt.symbol());
         } else if (command instanceof Command.Resume resume) {
