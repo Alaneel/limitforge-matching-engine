@@ -1997,6 +1997,82 @@ class ScenarioTest {
     }
 
     @Test
+    void heldOrdersAndExtendedHoursEdgesBehaveAsWithoutExtendedHours() {
+        // A short sale re-priced by the price test goes back to its own limit when the test ends,
+        // even while held off the book for the pre-market session.
+        passes("""
+            venue: {start: "08:00:00", preMarket: "04:00:00", postMarket: "20:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - at: "10:00:00"
+              - restrictShortSales: XYZ
+              - buy: {id: B1, by: BUYER, qty: 100, price: "50.00", tif: GTC}
+              - sell: {id: S1, by: SHORTY, qty: 100, price: "49.00", tif: GTC, short: true}
+              - expect: {book: {XYZ: {bids: [["50.00", 100]], asks: [["50.01", 100]]}}}
+              - nextDay: true
+              - nextDay: true
+              - expect: {orders: {S1: {price: "49.00", held: true}}}
+              - at: "09:30:00"
+              - expect: {phase: CONTINUOUS, trades: [{qty: 100}]}
+            """);
+        // The pre-market cross after a Level 3 halt sets no static price range reference.
+        passes("""
+            venue: {start: "08:00:00", preMarket: "04:00:00", postMarket: "20:00:00", circuitBreaker: {index: SPX}}
+            instruments:
+              - {symbol: SPX, tick: "0.01", reference: "100.00"}
+              - {symbol: XYZ, tick: "0.01", reference: "50.00", dynamicRangePercent: 20, staticRangePercent: 5}
+            steps:
+              - at: "10:00:00"
+              - marketWideHalt: 3
+              - buy: {id: EB, by: FUND, symbol: XYZ, qty: 100, price: "52.40", tif: GTC, extendedHours: true}
+              - sell: {id: ES, by: MM, symbol: XYZ, qty: 100, price: "52.00", tif: GTC, extendedHours: true}
+              - at: "16:06:00"
+              - expect: {noTrades: true, phase: {XYZ: CLOSED}}
+              - nextDay: true
+              - expect:
+                  phase: {XYZ: PRE_MARKET}
+                  auction: {XYZ: {auction: REOPENING, price: "52.00", volume: 100}}
+              # 9% above the previous close: outside the 5% static range, whatever the pre-market did.
+              - buy: {id: RB, by: FUND2, symbol: XYZ, qty: 100, price: "54.50"}
+              - sell: {id: RS, by: MM2, symbol: XYZ, qty: 100, price: "54.50"}
+              - at: "09:30:00"
+              - expect: {phase: {XYZ: VOLATILITY_INTERRUPTION}, noTrades: true}
+            """);
+        // Post-market entry: regular GTC stops and stop limits wait for tomorrow; a GTD due today is refused.
+        // A held order amended down to its filled quantity is done and no longer held.
+        passes("""
+            venue: {start: "10:00:00", preMarket: "04:00:00", postMarket: "20:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: G, by: FUND, qty: 100, price: "50.00", tif: GTC}
+              - sell: {id: S, by: MM, qty: 40, price: "50.00"}
+              - at: "16:10:00"
+              - buy: {id: SM, by: FUND, qty: 100, stop: "51.00", tif: GTC}
+              - buy: {id: SL, by: FUND, qty: 100, stop: "51.00", price: "51.50", tif: GTC}
+              - buy: {id: GT, by: FUND, qty: 100, price: "49.00", tif: GTD, expireDay: 1}
+              - buy: {id: GT2, by: FUND, qty: 100, price: "49.00", tif: GTD, expireDay: 2}
+              - expect:
+                  phase: POST_MARKET
+                  rejects: [{id: GT, code: TIF_NOT_ALLOWED_IN_PHASE}]
+                  orders: {SM: NEW, SL: NEW, GT2: {held: true}, G: {status: PARTIALLY_FILLED, held: true}}
+              - amend: {id: G, by: FUND, qty: 40}
+              - expect: {orders: {G: {status: FILLED, held: false}}}
+            """);
+        // Closed before the pre-market session, a held order waits for today's opening auction.
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse("""
+            venue: {start: "03:30:00", preMarket: "04:00:00", postMarket: "20:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - at: "16:10:00"
+              - buy: {id: G, by: FUND, qty: 100, price: "49.00", tif: GTC}
+              - nextDay: true
+              - expect: {phase: CLOSED, orders: {G: {held: true}}}
+            """, null));
+        String why = String.join("\n", Explainer.explain(result.venue(), Expectations.findOrder(result.venue(), "G")));
+        assertTrue(why.contains("until the opening auction"), why);
+    }
+
+    @Test
     void extendedHoursTradesCountInVolumeOnlyAndTheShortSaleTestStillApplies() {
         passes("""
             venue: {start: "08:00:00", preMarket: "04:00:00", postMarket: "20:00:00"}

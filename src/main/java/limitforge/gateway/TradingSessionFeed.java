@@ -105,8 +105,9 @@ final class TradingSessionFeed {
         status.setBoolean(325, false); // UnsolicitedIndicator N: sent because of the request
         // A venue started after the open (or reset in realtime) still had its session start by the open.
         LocalTime start = venue.config().startTime();
-        LocalTime opens = venue.schedule().preMarket() != null ? venue.schedule().preMarket() : venue.schedule().open();
-        if (start.isAfter(opens)) start = opens;
+        if (start.isAfter(venue.schedule().open())) start = venue.schedule().open();
+        // With extended hours the session starts with the pre-market session, whenever the venue started.
+        if (venue.schedule().preMarket() != null) start = venue.schedule().preMarket();
         status.setUtcTimeStamp(341, at(start), true);
         status.setUtcTimeStamp(342, at(venue.schedule().open()), true);
         status.setUtcTimeStamp(343, at(venue.schedule().closingCall()), true);
