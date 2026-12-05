@@ -60,6 +60,7 @@ LimitForge is built for the test, not the exchange:
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |
+| Recorded market data (LOBSTER order-by-order files) played in as the background market, a test's orders taking their place in the real queue | ✅ | backtesters only | ✗ |
 | Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
 | US Limit Up-Limit Down: price bands from the five-minute mean, limit states, trading pauses with collared reopening auctions | ✅ | not surveyed | not surveyed |
 | US market-wide circuit breakers: Level 1, 2 and 3 halts of every instrument from an index instrument's fall, with re-opening auctions | ✅ | not surveyed | not surveyed |
@@ -233,6 +234,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | Example | Shows |
 | --- | --- |
 | [background-flow](examples/background-flow.yaml) | a passive order filled over time by a seeded, moving market |
+| [market-replay](examples/market-replay.yaml) | a LOBSTER message file as the market: the algo's bid between two recorded orders, filled by the recorded execution of the order behind it, and a recorded halt |
 | [closing-auction-imbalance](examples/closing-auction-imbalance.yaml) | hidden MOC orders, imbalance indications, closing price selection |
 | [iceberg-orders](examples/iceberg-orders.yaml) | peaks, refills to the back of the queue, hidden quantity in auctions |
 | [stop-orders](examples/stop-orders.yaml) | stops off the book, triggering and cascades, a hand-trailed stop limit, rejects, expiry |
@@ -309,6 +311,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
   quantity completes the order (FIX 4.4 order state matrices).
 - Optional seeded background flow: a market maker re-quoting around a random-walking mid and
   takers crossing the spread, on the virtual clock, identical on every run.
+- Optional recorded market data: LOBSTER message files played in on the virtual clock;
+  executions trade against the book as it is, so a test order ahead in the queue fills first.
 - Deterministic: one event loop, a virtual clock, randomness only from seeds. A seeded fuzz test
   checks book invariants and identical replays across thousands of random orders.
 

@@ -18,6 +18,7 @@ import java.util.Objects;
  *                            market-wide circuit breaker halts; null for none
  * @param auctionCutoffs      entry and cancel cutoffs for at-the-open and at-the-close orders
  * @param priceProtection     market order collars and limit order price protection
+ * @param replays             recorded market data played into instruments as background flow
  */
 public record VenueConfig(
     Schedule schedule,
@@ -30,8 +31,17 @@ public record VenueConfig(
     TradingCalendar calendar,
     String circuitBreakerIndex,
     AuctionCutoffs auctionCutoffs,
-    PriceProtection priceProtection
+    PriceProtection priceProtection,
+    List<Replay> replays
 ) {
+    public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
+                       List<Instrument> instruments, List<Participant> participants, List<Flow> flows,
+                       TradingCalendar calendar, String circuitBreakerIndex, AuctionCutoffs auctionCutoffs,
+                       PriceProtection priceProtection) {
+        this(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, calendar,
+            circuitBreakerIndex, auctionCutoffs, priceProtection, null);
+    }
+
     public VenueConfig(Schedule schedule, LocalTime startTime, StpMode defaultStpMode, boolean autoRegister,
                        List<Instrument> instruments, List<Participant> participants, List<Flow> flows,
                        TradingCalendar calendar, String circuitBreakerIndex, AuctionCutoffs auctionCutoffs) {
@@ -69,6 +79,7 @@ public record VenueConfig(
         instruments = List.copyOf(Objects.requireNonNull(instruments, "instruments"));
         participants = participants == null ? List.of() : List.copyOf(participants);
         flows = flows == null ? List.of() : List.copyOf(flows);
+        replays = replays == null ? List.of() : List.copyOf(replays);
         calendar = calendar == null ? TradingCalendar.DEFAULT : calendar;
         auctionCutoffs = auctionCutoffs == null ? AuctionCutoffs.NONE : auctionCutoffs;
         priceProtection = priceProtection == null ? PriceProtection.NONE : priceProtection;
@@ -91,6 +102,16 @@ public record VenueConfig(
                 if (other != null) {
                     throw new IllegalArgumentException("flow participant " + id + " is used twice (flows for " + other + " and "
                         + flow.symbol() + "); give each flow its own maker and taker");
+                }
+            }
+        }
+        for (Replay replay : replays) {
+            if (!seen.containsKey(replay.symbol())) throw new IllegalArgumentException("replay for unknown instrument " + replay.symbol());
+            for (String id : List.of(replay.maker(), replay.taker())) {
+                String other = flowIds.put(id, replay.symbol());
+                if (other != null) {
+                    throw new IllegalArgumentException("replay participant " + id + " is also used by the flow or replay for " + other
+                        + "; give each its own maker and taker");
                 }
             }
         }
@@ -124,15 +145,15 @@ public record VenueConfig(
         for (Participant existing : participants) if (existing.id().equals(participant.id())) return this;
         List<Participant> more = new ArrayList<>(participants);
         more.add(participant);
-        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows, calendar, circuitBreakerIndex, auctionCutoffs, priceProtection);
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, more, flows, calendar, circuitBreakerIndex, auctionCutoffs, priceProtection, replays);
     }
 
     public VenueConfig withStartTime(LocalTime time) {
-        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows, calendar, circuitBreakerIndex, auctionCutoffs, priceProtection);
+        return new VenueConfig(schedule, time, defaultStpMode, autoRegister, instruments, participants, flows, calendar, circuitBreakerIndex, auctionCutoffs, priceProtection, replays);
     }
 
     public VenueConfig withCalendar(TradingCalendar value) {
-        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, value, circuitBreakerIndex, auctionCutoffs, priceProtection);
+        return new VenueConfig(schedule, startTime, defaultStpMode, autoRegister, instruments, participants, flows, value, circuitBreakerIndex, auctionCutoffs, priceProtection, replays);
     }
 
     public static Builder builder() {
@@ -147,6 +168,7 @@ public record VenueConfig(
         private final List<Instrument> instruments = new ArrayList<>();
         private final List<Participant> participants = new ArrayList<>();
         private final List<Flow> flows = new ArrayList<>();
+        private final List<Replay> replays = new ArrayList<>();
         private TradingCalendar calendar = TradingCalendar.DEFAULT;
         private String circuitBreakerIndex;
         private AuctionCutoffs auctionCutoffs = AuctionCutoffs.NONE;
@@ -159,13 +181,14 @@ public record VenueConfig(
         public Builder instrument(Instrument value) { this.instruments.add(value); return this; }
         public Builder participant(Participant value) { this.participants.add(value); return this; }
         public Builder flow(Flow value) { this.flows.add(value); return this; }
+        public Builder replay(Replay value) { this.replays.add(value); return this; }
         public Builder calendar(TradingCalendar value) { this.calendar = value; return this; }
         public Builder circuitBreakerIndex(String value) { this.circuitBreakerIndex = value; return this; }
         public Builder auctionCutoffs(AuctionCutoffs value) { this.auctionCutoffs = value; return this; }
         public Builder priceProtection(PriceProtection value) { this.priceProtection = value; return this; }
 
         public VenueConfig build() {
-            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows, calendar, circuitBreakerIndex, auctionCutoffs, priceProtection);
+            return new VenueConfig(schedule, startTime, stpMode, autoRegister, instruments, participants, flows, calendar, circuitBreakerIndex, auctionCutoffs, priceProtection, replays);
         }
     }
 }

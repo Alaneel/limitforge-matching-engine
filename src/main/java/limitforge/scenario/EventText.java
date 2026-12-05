@@ -31,6 +31,17 @@ public final class EventText {
             }
             return text.substring(0, text.length() - 1);
         }
+        if (event instanceof Event.ReplayFinished e) {
+            StringBuilder text = new StringBuilder(e.symbol() + " replay finished: " + e.applied() + " of " + e.messages()
+                + " messages applied");
+            if (!e.skipped().isEmpty()) {
+                text.append("; skipped");
+                e.skipped().forEach((reason, count) -> text.append(' ').append(reason).append(' ').append(count).append(','));
+                text.setLength(text.length() - 1);
+            }
+            if (e.clamped() > 0) text.append("; ").append(e.clamped()).append(" larger than what was left");
+            return text.toString();
+        }
         if (event instanceof Event.QuoteProtectionTriggered e) {
             return e.participant() + " market maker protection tripped in " + e.symbol() + ": " + e.limit()
                 + "; quotes withdrawn until reset";

@@ -1,0 +1,41 @@
+name: Recorded market data as the background market
+description: >
+  A LOBSTER message file (order-by-order Nasdaq data, here a short hand-made one in the same
+  format) is played into XYZ on the virtual clock. The algo's bid joins the queue at 49.99 between
+  two recorded orders: the recorded execution of the order ahead of it takes that order, and the
+  execution of the order behind it fills the algo first, because the algo is now ahead in the
+  queue. A recorded halt and resumption halt and re-open the instrument. The file is the same on
+  every run, so the fills are too.
+venue: {start: "09:30:00", open: "09:30:00", closingCall: "16:00:00", close: "16:05:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", currency: USD, reference: "50.00"}
+replays:
+  - {symbol: XYZ, file: data/XYZ_message.csv}
+steps:
+  - at: "09:30:01"
+  - buy: {id: BID1, by: ALGO, qty: 100, price: "49.99"}
+  - at: "09:30:02"
+  - expect:
+      book: {bids: [["49.99", 500], ["49.98", 200]], asks: [["50.01", 300], ["50.02", 200]]}
+      orders: {BID1: {ahead: 300}}      # recorded order 1 is ahead, order 5 behind
+
+  - at: "09:30:05"                      # order 1 executed: it was ahead, so it trades
+  - expect:
+      orders: {BID1: {status: NEW, ahead: 0}}
+
+  - at: "09:30:10"                      # order 5 executed: the algo is ahead of it now
+  - expect:
+      trades: [{buyer: ALGO, seller: REPLAY-TK-XYZ, qty: 100, price: "49.99"}]
+      orders: {BID1: FILLED, "REPLAY-MM-XYZ/L5": {leaves: 100}}
+
+  - at: "09:30:30"
+  - expect:
+      phase: HALTED
+  - at: "09:31:00"
+  - expect:
+      phase: CONTINUOUS
+      book: {bids: [["49.98", 200]], asks: [["50.01", 200], ["50.02", 200]]}
+
+  - at: "09:31:40"                      # the deletion of an order the file never entered is counted
+  - expect:
+      events: [{type: ReplayFinished, symbol: XYZ, messages: 12, applied: 11, skipped: {unknownOrder: 1}}]

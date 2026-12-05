@@ -257,6 +257,54 @@ Every random number is drawn on every tick, so the sequence never depends on wha
 book; given the same commands at the same virtual times, a flow produces the same events. Flows
 stop after the close. Maker quotes take part in auctions like any DAY order.
 
+## Market data replay
+
+A replay plays a recorded LOBSTER message file into one instrument instead of (or beside) a
+seeded flow, so a test meets a real market's order flow, the same on every run. LOBSTER files are
+built from Nasdaq TotalView-ITCH; each line is time (seconds after midnight, up to nanoseconds),
+event type, order id, size, price × 10000 and direction (1 buy, −1 sell; for an execution, the
+side of the resting order). Messages are applied on the virtual clock at their time plus the
+replay's offset, on the replay's day only; at one instant they come after background flow.
+
+| Type | LOBSTER meaning | Replayed as |
+|------|-----------------|-------------|
+| 1 | submission of a new limit order | a DAY limit order from the replay's maker, ClOrdID `L<id>` |
+| 2 | cancellation (partial deletion) | a replace to the smaller quantity at the same price, which keeps the order's place in the queue; all of it left: a cancel |
+| 3 | deletion | a cancel |
+| 4 | execution of a visible order | `trade` (default): an IOC limit order from the replay's taker, on the other side, at the execution price, for the executed size; `remove`: the size taken off the recorded order, with no trade |
+| 5 | execution of a hidden order | skipped (`hiddenExecution`): it did not change the visible book |
+| 6 | cross trade (auction) | skipped (`crossTrade`): the venue runs its own auctions |
+| 7 | trading halt: price −1 halt, 1 resume, 0 quoting resumes | halts the instrument, or resumes it through a re-opening auction; 0 is skipped (`quotingResumes`) |
+
+With `trade`, the execution meets the book as it is now, not as it was recorded: anything resting
+ahead of the recorded order at that price, a test's own order included, trades first, and the
+recorded order stays for its own later messages. That is how a passive order's queue position
+plays out against real flow (the approach of ABIDES' market replay agent and of queue-position
+models in backtesters). With `remove` the test's orders never trade with the replay's executions;
+use it to watch the book move without being filled.
+
+The replay does not react to the test: it never re-prices, re-sizes or withdraws its orders
+because a test order traded, so liquidity a test order took is still taken when the recording
+later executes or deletes that order. Messages that cannot be applied are skipped and counted by
+reason, never an error:
+
+- `unknownOrder`: the order was not entered by this replay (it rested before the file starts;
+  LOBSTER's order book file is not read).
+- `orderGone`: the order was entered but is no longer working (a test's order or an execution
+  took it, or the venue cancelled it).
+- `duplicateOrder`, `rejected`, `priceNotAccepted`: a submission with an id already used, of size
+  zero or refused by the venue, or a price off the tick or outside the collar (also an execution
+  at such a price).
+- `notContinuous`: an execution while the instrument is not in continuous trading.
+- `haltNotApplied`: a halt while not trading continuously or already halted, or a resumption while
+  not halted or during a market-wide halt.
+- `dayEnded`: messages still due when the day ends; a replay never carries over to the next day.
+
+A cancellation or execution larger than what is left of the recorded order takes what is left and
+is counted as clamped. After its last message (or, with messages left, when the next trading day starts) each replay emits a
+`ReplayFinished` event with the number of messages, how many were applied, the skips by reason
+and the clamped count.
+
 ## Volatility interruptions
 
 From the same T7 Xetra document, §9.1 and §9.2 (the Single Volatility Interruption Model). Off
@@ -292,7 +340,7 @@ unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
   closing auction past the scheduled close, the instrument still accepts orders, amends and
   cancels as in any call phase (IOC and FOK are rejected), except that at-the-close orders keep
   their cutoffs; background flow stops at the scheduled close. At one instant, expiries happen first, then
-  phase changes, then the end of an interruption, then Limit Up-Limit Down checks, then background flow.
+  phase changes, then the end of an interruption, then Limit Up-Limit Down checks, then background flow, then market data replay.
 - Every interruption, and every extension, is a `VolatilityInterruption` event with the price that
   left the range, which range (`DYNAMIC` or `STATIC`), its reference price and bounds, and when
   the call ends (none once extended). Market data shows the phase as TradingSessionSubID 9.
