@@ -68,7 +68,6 @@ public sealed interface Command {
         }
     }
 
-    /** The kill switch: blocks the participant's order entry, and with {@code cancel} cancels its orders. */
     /** A mass quote: the participant's quotes in each entry's instrument, set side by side. */
     record Quote(String participant, String quoteId, List<limitforge.core.QuoteEntry> entries) implements Command {
         public Quote {
@@ -84,6 +83,7 @@ public sealed interface Command {
         }
     }
 
+    /** The kill switch: blocks the participant's order entry, and with {@code cancel} cancels its orders. */
     record Block(String participant, boolean cancel) implements Command {
     }
 

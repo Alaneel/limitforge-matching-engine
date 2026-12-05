@@ -809,7 +809,9 @@ public final class Venue {
             return;
         }
         long newQuantity = quantity == null ? order.quantity : quantity;
-        if (newQuantity <= 0 || newQuantity % state.instrument.lotSize() != 0 || newQuantity > MAX_QUANTITY) {
+        // A quote's size is its new open quantity: limits apply to that, not to all it has traded today.
+        long limitedQuantity = quoteReplace ? newQuantity - order.usedQty() : newQuantity;
+        if (newQuantity <= 0 || newQuantity % state.instrument.lotSize() != 0 || limitedQuantity > MAX_QUANTITY) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INVALID_QUANTITY,
                 "Quantity must be a positive multiple of the lot size " + state.instrument.lotSize() + ", at most "
                     + MAX_QUANTITY);
@@ -870,7 +872,7 @@ public final class Venue {
             }
         }
         Participant owner = participants.get(participant);
-        if (owner.maxOrderQty() > 0 && newQuantity > owner.maxOrderQty()) {
+        if (owner.maxOrderQty() > 0 && limitedQuantity > owner.maxOrderQty()) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.EXCEEDS_MAX_QUANTITY,
                 "Quantity exceeds the limit of " + owner.maxOrderQty());
             return;
@@ -878,10 +880,10 @@ public final class Venue {
         long newLeaves = Math.max(0, newQuantity - order.usedQty());
         long extra = newLeaves - order.leavesQty;
         BigDecimal limitAfter = order.isPeg() ? newPrice : newOwnLimit != null ? newOwnLimit : newPrice;
-        String notional = notionalProblem(state, owner.risk(), newQuantity, limitAfter);
+        String notional = notionalProblem(state, owner.risk(), limitedQuantity, limitAfter);
         BigDecimal limitBefore = order.isPeg() ? order.pegLimit : order.ownLimit != null ? order.ownLimit : order.price;
-        BigDecimal notionalBefore = orderNotional(state, order.quantity, limitBefore);
-        BigDecimal notionalAfter = orderNotional(state, newQuantity, limitAfter);
+        BigDecimal notionalBefore = orderNotional(state, quoteReplace ? order.leavesQty : order.quantity, limitBefore);
+        BigDecimal notionalAfter = orderNotional(state, limitedQuantity, limitAfter);
         if (notional != null && notionalBefore != null && notionalAfter.compareTo(notionalBefore) <= 0) {
             notional = null; // an order already over the limit may still be made smaller (or left as it is)
         }
@@ -1529,6 +1531,8 @@ public final class Venue {
     private final java.util.Set<Long> quoteOrders = new java.util.HashSet<>();
     /** The participant whose mass quote or quote cancel is being applied, else null. */
     private String quoting;
+    /** A quote side is being replaced: quantity limits apply to its new open size. */
+    private boolean quoteReplace;
 
     /**
      * While a mass quote or quote cancel is applied, the participant it is for: the order events it
@@ -1594,7 +1598,7 @@ public final class Venue {
             String name = side == Side.BUY ? "bid" : "offer";
             if (size == null || size < 0) {
                 code = RejectCode.INVALID_QUANTITY;
-                problem = "The " + name + " needs a size (0 withdraws it)";
+                problem = "The " + name + " needs a size that is a whole number, 0 or more (0 withdraws it)";
             } else if (size > 0 && (price == null || price.signum() <= 0)) {
                 code = RejectCode.INVALID_PRICE;
                 problem = "The " + name + " needs a price above zero";
@@ -1606,7 +1610,12 @@ public final class Venue {
             problem = "The bid " + entry.bidPrice().toPlainString() + " is not below the offer " + entry.offerPrice().toPlainString();
         }
         if (problem == null) {
-            for (Side side : Side.values()) {
+            // Bid first, unless the new bid would meet the current offer, which this entry moves too:
+            // then the offer moves away first (it cannot meet the new bid, as the entry is not crossed).
+            Order offer = workingQuote(participant, symbol, Side.SELL);
+            boolean offerFirst = entry.namesOffer() && entry.bidSize() != null && entry.bidSize() > 0 && offer != null
+                && offer.price != null && entry.bidPrice().compareTo(offer.price) >= 0;
+            for (Side side : offerFirst ? new Side[] {Side.SELL, Side.BUY} : Side.values()) {
                 if (!(side == Side.BUY ? entry.namesBid() : entry.namesOffer())) continue;
                 Event.OrderRejected refused = quoteSide(participant, quoteId, entry, side);
                 if (refused != null) {
@@ -1633,17 +1642,25 @@ public final class Venue {
         if (size == 0) {
             if (current != null) cancel(participant, current.clOrdId, clOrdId);
         } else {
+            // Only a quote in the book could meet this side, and only if the venue takes the new price.
             Order contra = workingQuote(participant, symbol, side.opposite());
-            if (contra != null && contra.price != null
+            InstrumentState state = states.get(symbol);
+            if (contra != null && contra.price != null && state.book.contains(contra) && checkPrice(state, price) == null
                 && (side == Side.BUY ? price.compareTo(contra.price) >= 0 : price.compareTo(contra.price) <= 0)) {
                 withdrawQuote(participant, symbol, side.opposite(), CancelReason.SELF_TRADE);
             }
             if (current != null) {
-                replace(participant, current.clOrdId, clOrdId, current.cumQty + size, price, null);
+                // The size is the new open quantity: what is used (traded, or traded and busted) plus it.
+                quoteReplace = true;
+                try {
+                    replace(participant, current.clOrdId, clOrdId, current.usedQty() + size, price, null);
+                } finally {
+                    quoteReplace = false;
+                }
             } else {
-                submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY, size, price,
-                    null, 0, null, null, null, 0, false, null, false));
-                Order added = find(participant, clOrdId);
+                OrderView placed = submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY,
+                    size, price, null, 0, null, null, null, 0, false, null, false));
+                Order added = placed == null ? null : ordersById.get(placed.orderId());
                 if (added != null) {
                     quoteSides.put(quoteKey(participant, symbol, side), added.orderId);
                     quoteOrders.add(added.orderId);
@@ -1672,7 +1689,8 @@ public final class Venue {
 
     private void withdrawQuote(String participant, String symbol, Side side, CancelReason reason) {
         Order order = workingQuote(participant, symbol, side);
-        if (order == null) return;
+        // Past its cancel cutoff a quote cannot be withdrawn on request, as an order cannot be cancelled.
+        if (order == null || reason == CancelReason.REQUESTED && cancelCutoff(order) != null) return;
         terminate(order, reason, null);
         publishMarketData(states.get(symbol));
     }
@@ -1696,6 +1714,7 @@ public final class Venue {
                 Order order = ordersById.get(id);
                 if (order == null || !order.isWorking() || !order.participant.equals(participant)) continue;
                 if (!symbols.isEmpty() && !symbols.contains(order.symbol)) continue;
+                if (reason == CancelReason.MASS_CANCEL && cancelCutoff(order) != null) continue; // as for cancelAll
                 working.add(order);
             }
             working.sort(java.util.Comparator.comparingLong(order -> order.orderId)); // oldest first

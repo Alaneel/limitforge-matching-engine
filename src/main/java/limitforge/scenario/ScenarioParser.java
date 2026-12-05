@@ -518,7 +518,14 @@ public final class ScenarioParser {
                 if (node.isTextual()) return new Command.CancelQuotes(node.asText(), List.of(), null);
                 checkKeys(node, path, Set.of("by", "symbols", "reason"));
                 List<String> symbols = new ArrayList<>();
-                for (JsonNode symbol : node.path("symbols")) symbols.add(symbol.asText());
+                JsonNode listed = node.path("symbols");
+                if (listed.isTextual()) {
+                    symbols.add(listed.asText());
+                } else if (listed.isArray()) {
+                    for (JsonNode symbol : listed) symbols.add(symbol.asText());
+                } else if (!listed.isMissingNode()) {
+                    throw new ScenarioException(path + ".symbols: expected a symbol or a list of symbols");
+                }
                 JsonNode reason = node.path("reason");
                 return new Command.CancelQuotes(required(node, "by", path).asText(), symbols, reason.isMissingNode() ? null
                     : parseEnum(limitforge.core.CancelReason.class, reason.asText(), path + ".reason"));
@@ -685,8 +692,10 @@ public final class ScenarioParser {
 
     /** One quote entry; its id defaults to the symbol. Sizes may be negative here: the venue rejects them. */
     private static limitforge.core.QuoteEntry quoteEntry(JsonNode node, String path, String onlySymbol, JsonNode id) {
-        String symbol = node.hasNonNull("symbol") ? node.get("symbol").asText() : onlySymbol;
-        if (symbol == null) throw new ScenarioException(path + ": 'symbol' is required");
+        // An explicit null (a FIX entry without Symbol, as journaled) stays null: the venue rejects it.
+        boolean noSymbol = node.has("symbol") && node.get("symbol").isNull();
+        String symbol = node.hasNonNull("symbol") ? node.get("symbol").asText() : noSymbol ? null : onlySymbol;
+        if (symbol == null && !noSymbol) throw new ScenarioException(path + ": 'symbol' is required");
         return new limitforge.core.QuoteEntry(symbol, id.isMissingNode() || id.isNull() ? symbol : id.asText(),
             decimal(node.path("bid"), path + ".bid"), signedQuantity(node.path("bidSize"), path + ".bidSize"),
             decimal(node.path("offer"), path + ".offer"), signedQuantity(node.path("offerSize"), path + ".offerSize"));

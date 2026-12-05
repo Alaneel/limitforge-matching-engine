@@ -581,26 +581,36 @@ Reference 5.1–5.4), with the reject handling of CME and Cboe:
 - Each entry names an instrument and a bid and/or an offer (price and size). The two sides are
   independent: a side the entry does not name stays as it is, and a fill on one side leaves the
   other alone (T7: buy and sell quotes are "independent orders").
-- A quote side is a day limit order whose client order id is `<quoteId>:<entryId>:B` (or `:S`).
-  It is shown in market data and matched like any order, and it can trade on arrival.
+- A quote side is a day limit order whose client order id is `<quoteId>:<entryId>:B` (or `:S`;
+  over FIX the entry id includes the quote set: `<QuoteID>:<QuoteSetID>:<QuoteEntryID>:B`). It is
+  shown in market data and matched like any order, and it can trade on arrival.
 - A new quote on a side replaces the previous one. The size is the new open quantity, whatever
-  has traded (T7's quote entry mode). The quote keeps its time priority if the price is the same
-  and the size is not more than what is left; otherwise it goes to the back of the queue.
+  has traded or been busted (T7's quote entry mode); maximum order quantity and notional apply to
+  that size, not to what the quote traded earlier in the day. The quote keeps its time priority
+  if the price is the same and the size is not more than what is left; otherwise it goes to the
+  back of the queue.
 - Size 0 withdraws the side. A size without a price above zero, a price without a size, a negative
   size, or a bid at or above the offer in the same entry (`CROSSED_QUOTE`, as T7 rejects a crossed
   double-sided quote) rejects the entry.
-- A side that would trade with the participant's own quote on the other side withdraws that quote
-  first (T7 5.4.8). Trading with the participant's other orders follows its self-trade prevention.
+- When an entry moves both sides, the side moving away goes first: a bid raised to or above the
+  current offer waits until the offer has moved, so the common "move the whole quote up" is not a
+  self-trade. A side that would still trade with the participant's own quote on the other side
+  (in the book, at a price the venue accepts) withdraws that quote first, as a self-trade
+  (T7 5.4.8). Trading with the participant's other orders follows its self-trade prevention.
 - An entry the venue refuses (an unknown symbol, off the tick, outside a price band, over a risk
   limit, a reused quote id …) is rejected with the order reject's code, and the participant's
   quotes in that instrument on the sides the entry named are withdrawn, so a client never keeps a
   quote it thinks it replaced (CME rejects the entry and cancels the resting quote; Cboe cancels a
-  quote whose modification is rejected). The other entries go ahead.
+  quote whose modification is rejected). The other entries go ahead. A quote past its cancel
+  cutoff (an auction-only cutoff, or a regular-hours quote held before the open past the opening
+  cutoff) is not withdrawn, as an order could not be cancelled then; nor does `cancelQuotes`
+  withdraw it.
 - Each mass quote ends with a `QuoteAcknowledged` event listing every entry's result. The
   acceptance, replacement and withdrawal of the quote sides it asked for are not reported order by
   order (no ExecutionReports); fills, and quotes removed for any other reason (self-trade
   prevention, the end of the day, a risk limit, the kill switch), are.
-- `cancelQuotes` (FIX QuoteCancel) withdraws the participant's quotes, in some instruments or all.
+- `cancelQuotes` (FIX QuoteCancel) withdraws the participant's quotes, in some instruments or all,
+  except those past their cancel cutoff.
   Quotes are withdrawn when their session disconnects even if cancel-on-disconnect is turned off
   for orders (T7 deletes a session's quotes when it disconnects; Cboe requires cancel-on-disconnect
   on quoting ports).
@@ -986,12 +996,17 @@ acknowledgement, 1 only when an entry was rejected (listing the rejected entries
 (listing every entry). QuoteStatus (297) is 0 (accepted) unless every entry was rejected, then 5
 with QuoteRejectReason (300). Rejected entries carry QuoteEntryRejectReason (368): 1 unknown
 symbol, 2 exchange closed, 3 over a limit, 4 too late, 5 unknown quote, 6 duplicate (a reused
-QuoteID), 7 crossed, 9 not authorized (blocked, restricted symbol); anything else is 8 (invalid
+QuoteID), 7 crossed, 9 not authorized (unknown participant, blocked, restricted symbol, currency
+not permitted, not enough position to sell); anything else is 8 (invalid
 price), as FIX 4.4 has no "other" for entries. Text (58) gives each rejected entry's reason. Quote
-fills are ExecutionReports for orders with ClOrdID `<QuoteID>:<QuoteEntryID>:B` or `:S` (FIX 4.4
-ExecutionReports have no QuoteID; CME likewise puts the QuoteEntryID in ClOrdID). A QuoteID
-should be new for every MassQuote: the venue gives each quote side the client order id built
-from it, so a reused QuoteID is a duplicate.
+fills are ExecutionReports for orders with ClOrdID `<QuoteID>:<QuoteSetID>:<QuoteEntryID>:B` or
+`:S` (FIX 4.4 ExecutionReports have no QuoteID; CME likewise puts the QuoteEntryID in ClOrdID).
+QuoteEntryIDs need only be unique within their quote set. A QuoteID should be new for every
+MassQuote: the venue gives each quote side the client order id built from it, so a reused QuoteID
+is a duplicate (and, like any rejected entry, withdraws that instrument's quote on the sides
+named). An entry without BidSize or OfferSize takes DefBidSize (293) or DefOfferSize (294); one
+without Symbol is rejected as an unknown symbol. The acknowledgement echoes each entry's prices
+and sizes as sent.
 QuoteCancel (Z) with QuoteCancelType (298) 1 withdraws the sender's quotes in the instruments listed
 (NoQuoteEntries 295, Symbol), 4 all of them. It is always acknowledged with a
 MassQuoteAcknowledgement: QuoteStatus 1 (cancelled for symbol) or 4 (cancelled all) with the
@@ -1030,6 +1045,9 @@ are not copied. The session is also an ordinary participant: its own orders' rep
 once, without 115. Reports the gateway rejects before they reach the venue (a malformed OrderQty,
 say) are copied too. Injected faults (`dropNext`, `duplicateNext`) on a drop copy session apply
 only to its own orders' reports, never to copies; `ackDelayMs` delays everything it receives.
+Quote sides are copied like orders, including the reports the owner does not get because a
+MassQuoteAcknowledgement answers for them (a quote placed, replaced or withdrawn on request), so a
+drop copy can follow every quote side from start to end.
 
 ### Instrument list
 

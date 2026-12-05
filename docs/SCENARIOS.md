@@ -122,7 +122,7 @@ steps:
 | `unblock` | a participant, or `by` | Lifts a block, the kill switch's or a credit limit breach's (still over the limit, it is blocked again at once). |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
 | `quote` | `by`, `id`, `entries` (each `symbol`, `id`, `bid`, `bidSize`, `offer`, `offerSize`), or one entry inline (`symbol`, `entry`, `bid` …) | A mass quote: sets the participant's quote per instrument and side (size 0 withdraws a side, a side not given stays). `id` defaults to `Q1`, `Q2` … per participant, an entry's `id` to its symbol; the quote sides' client order ids are `<id>:<entry id>:B` and `:S`. See [RULES.md](RULES.md#mass-quotes). |
-| `cancelQuotes` | a participant, or `by`, `symbols`, `reason` | Withdraws the participant's quotes, all of them or only in `symbols`. `reason` defaults to `MASS_CANCEL`. |
+| `cancelQuotes` | a participant, or `by`, `symbols` (a symbol or a list), `reason` | Withdraws the participant's quotes, all of them or only in `symbols`, except those past their cancel cutoff. `reason` defaults to `MASS_CANCEL`. |
 | `expect` | see below | Checks; does not change anything. |
 
 ## Expectations

@@ -2434,7 +2434,7 @@ public class GatewayEndToEndTest {
         // Quote sides fill like orders, with ClOrdID <QuoteID>:<QuoteEntryID>:<B|S>.
         taker.send(newOrder("T1", '2', 30, "99.90"));
         Message fill = mm.next(MsgType.EXECUTION_REPORT);
-        assertEquals("Q1:E1:B", fill.getString(11));
+        assertEquals("Q1:1:E1:B", fill.getString(11));
         assertEquals('F', fill.getChar(150));
         assertEquals("30", fill.getString(32));
         assertEquals("70", fill.getString(151));
@@ -2448,7 +2448,7 @@ public class GatewayEndToEndTest {
         assertEquals(7, rejected.getInt(300), "invalid bid/ask spread");
         assertEquals(7, rejected.getGroup(1, 296).getGroup(1, 295).getInt(368));
         // The crossed entry withdrew both quotes: nothing is left for QuoteCancel.
-        assertEquals(0, post("/steps", "{\"expect\": {\"orders\": {\"QMM/Q2:E1:B\": \"CANCELLED\"}}}").get("failures").size());
+        assertEquals(0, post("/steps", "{\"expect\": {\"orders\": {\"QMM/Q2:1:E1:B\": \"CANCELLED\"}}}").get("failures").size());
 
         mm.send(massQuote("Q4", 0, quoteEntry("E1", "DEMO", "99.80", 20, "100.30", 20)));
         mm.send(quoteCancel("C1", 4));
@@ -2485,10 +2485,78 @@ public class GatewayEndToEndTest {
         mm.send(massQuote("Q1", 2, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
         mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
         mm.close();
-        awaitOrder("QMM", "Q1:E1:B", "CANCELLED");
-        awaitOrder("QMM", "Q1:E1:S", "CANCELLED");
+        awaitOrder("QMM", "Q1:1:E1:B", "CANCELLED");
+        awaitOrder("QMM", "Q1:1:E1:S", "CANCELLED");
         assertEquals("NEW", awaitOrder("QMM", "O1", "NEW").get("status").asText(), "orders stay without cancel-on-disconnect");
         assertTrue(text("/journal").contains("CANCEL_ON_DISCONNECT"));
+    }
+
+    // Drop copies follow quote sides from placement to withdrawal, though the owner only gets acknowledgements.
+    @Test
+    void dropCopiesSeeQuotesPlacedAndWithdrawn() throws Exception {
+        FixClient risk = connect("RISK");
+        FixClient mm = connect("QMM");
+        FixClient taker = connect("QTAKER");
+        mm.send(massQuote("Q1", 2, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
+        mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        taker.send(newOrder("T1", '2', 30, "99.90"));
+        taker.next(MsgType.EXECUTION_REPORT);
+        mm.next(MsgType.EXECUTION_REPORT);
+        mm.send(quoteCancel("C1", 4));
+        mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        List<String> seen = new ArrayList<>();
+        Message m;
+        while ((m = risk.inbox.poll(500, TimeUnit.MILLISECONDS)) != null) {
+            seen.add(m.getHeader().getString(115) + " " + m.getString(11) + " 150=" + m.getChar(150) + " 39=" + m.getChar(39));
+        }
+        assertTrue(seen.stream().anyMatch(s -> s.startsWith("QMM Q1:1:E1:B 150=0")), seen.toString());
+    }
+
+    // QuoteEntryID need only be unique within its quote set.
+    @Test
+    void quoteEntryIdsMayRepeatAcrossQuoteSets() throws Exception {
+        FixClient mm = connect("QMM");
+        quickfix.fix44.MassQuote quote = new quickfix.fix44.MassQuote();
+        quote.setString(117, "Q1");
+        quote.setInt(301, 2);
+        String[][] sets = {{"S1", "DEMO", "99.90"}, {"S2", "VOLA", "99.50"}};
+        for (String[] s : sets) {
+            quickfix.fix44.MassQuote.NoQuoteSets set = new quickfix.fix44.MassQuote.NoQuoteSets();
+            set.setString(302, s[0]);
+            set.setInt(304, 1);
+            set.addGroup(quoteEntry("1", s[1], s[2], 100, null, null));
+            quote.addGroup(set);
+        }
+        mm.send(quote);
+        Message ack = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        JsonNode result = post("/steps", "{\"expect\": {\"book\": {\"DEMO\": {\"bids\": [[\"99.90\", 100]]}, \"VOLA\": {\"bids\": [[\"99.50\", 100]]}}}}");
+        assertEquals(0, result.get("failures").size(), result.toString());
+    }
+
+    // An entry without Symbol is rejected, journaled as symbol: null, and replays the same.
+    @Test
+    void aQuoteEntryWithoutSymbolIsRejectedAndReplays() throws Exception {
+        FixClient mm = connect("QMM");
+        quickfix.fix44.MassQuote.NoQuoteSets.NoQuoteEntries entry = new quickfix.fix44.MassQuote.NoQuoteSets.NoQuoteEntries();
+        entry.setString(299, "E1");
+        entry.setString(132, "99.90");
+        entry.setString(134, "100");
+        mm.send(massQuote("Q1", 2, entry));
+        Message ack = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        String journal = text("/journal");
+        Scenario parsed = ScenarioParser.parse(journal, null);
+        ScenarioRunner.Result replayed = ScenarioRunner.run(parsed);
+        assertNull(replayed.error(), replayed.error());
+    }
+
+    // Moving both sides up moves the offer first, so the old offer is not withdrawn as a self-trade.
+    @Test
+    void movingBothSidesOfAQuoteSendsNoExecutionReports() throws Exception {
+        FixClient mm = connect("QMM");
+        mm.send(massQuote("Q1", 0, quoteEntry("E1", "DEMO", "99.90", 100, "100.00", 100)));
+        mm.send(massQuote("Q2", 0, quoteEntry("E1", "DEMO", "100.05", 100, "100.15", 100)));
+        Message m = mm.inbox.poll(500, TimeUnit.MILLISECONDS);
+        assertNull(m);
     }
 
     private static Message massQuote(String quoteId, int responseLevel, Group... entries) {
