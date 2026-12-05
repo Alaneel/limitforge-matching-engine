@@ -660,7 +660,6 @@ public final class ScenarioParser {
         throw new ScenarioException(path + ": expected a whole number, got " + node);
     }
 
-    /** Limit Up-Limit Down tier: 1 or 2, or absent for none. */
     /** roundLot: a number of shares, or US for the Reg NMS tier of the reference price; absent means the lot. */
     private static long roundLot(JsonNode node, String path, BigDecimal reference) {
         if (node.isMissingNode() || node.isNull()) return 0;
@@ -671,6 +670,7 @@ public final class ScenarioParser {
         return node.asLong();
     }
 
+    /** Limit Up-Limit Down tier: 1 or 2, or absent for none. */
     private static Integer luldTier(JsonNode node, String path) {
         if (node.isMissingNode() || node.isNull()) return null;
         if (!node.isInt() || node.asInt() != 1 && node.asInt() != 2) {

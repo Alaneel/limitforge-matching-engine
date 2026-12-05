@@ -2102,6 +2102,44 @@ class ScenarioTest {
     }
 
     @Test
+    void shortSalesUnderThePriceTestTakeOddLotsAboveTheQuotedBidFirst() {
+        // An IOC or FOK short sale at the quoted bid may still trade with an odd lot bid above it.
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "10.00", roundLot: 100}]
+            steps:
+              - buy: {id: B1, by: MM, qty: 50, price: "10.05"}
+              - buy: {id: B2, by: MM, qty: 100, price: "10.00"}
+              - restrictShortSales: XYZ
+              - sell: {id: S2, by: ALGO, qty: 60, price: "10.00", short: true, tif: IOC}
+              - sell: {id: S3, by: ALGO, qty: 10, price: "10.00", short: true, tif: FOK}
+              - expect:
+                  events:
+                    - {type: OrderRepriced, clOrdId: S2, price: "10.01"}
+                    - {type: OrderCancelled, clOrdId: S2, reason: IOC_REMAINDER}
+                    - {type: OrderCancelled, clOrdId: S3, reason: SHORT_SALE_PRICE_TEST}
+                  trades: [{price: "10.05", qty: 50}]
+            """);
+        // A short sale moved down to the new bid crosses an odd lot: it trades with it before any peg moves.
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "10.00", roundLot: 100}]
+            steps:
+              - buy: {id: B2, by: MM, qty: 100, price: "10.10"}
+              - buy: {id: B1, by: MM, qty: 50, price: "10.04"}
+              - buy: {id: B4, by: MM, qty: 100, price: "9.50"}
+              - sell: {id: A1, by: MM, qty: 100, price: "10.12"}
+              - restrictShortSales: XYZ
+              - sell: {id: S1, by: ALGO, qty: 50, price: "9.00", short: true}
+              - buy: {id: P1, by: PEG, qty: 50, type: MIDPOINT_PEG, price: "10.03"}
+              - cancel: {id: B2, by: MM}
+              - expect:
+                  trades: [{price: "10.04", qty: 50}]
+                  orders: {S1: FILLED, B1: FILLED, P1: NEW}
+            """);
+    }
+
+    @Test
     void riskLimitsRejectLargeDuplicateAndRestrictedOrders() {
         passes("""
             venue: {start: "10:00:00", open: "09:30:00"}

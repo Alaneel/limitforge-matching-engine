@@ -119,14 +119,16 @@ special days.
   `type: MIDPOINT_PEG`): a midpoint peg is never displayed.
 - A midpoint peg (`type: MIDPOINT_PEG` in scenarios, OrdType 40 = P with ExecInst 18 = M over
   FIX; Nasdaq Rule 4703(d), the managed form) is never displayed: market data, `/book` and
-  queue positions leave it out. It is priced at the midpoint of the best displayed bid and offer
-  — between ticks if need be (100.00 / 100.01 gives 100.005), as Nasdaq allows for midpoint
+  queue positions leave it out. It is priced at the midpoint of the quoted bid and offer (the best
+  displayed ones, or with a round lot larger than the lot the round-lot quote: see
+  [Odd lots and round lots](#odd-lots-and-round-lots)) — between ticks if need be (100.00 / 100.01 gives 100.005), as Nasdaq allows for midpoint
   executions — or at its optional limit (`price`) when that is less aggressive. Whenever the
-  displayed quotes move it is re-pegged (`OrderRepriced`) with a new place in the queue, and may
-  trade as a new order would; since the midpoint lies inside the displayed spread, it can only
-  meet pegs on the other side, which is how two pegs cross at the midpoint. Incoming orders meet
+  quotes move it is re-pegged (`OrderRepriced`) with a new place in the queue, and may
+  trade as a new order would; since the midpoint lies inside the quoted spread, it can only
+  meet pegs on the other side (which is how two pegs cross at the midpoint), or odd lots priced
+  inside a round-lot quote. Incoming orders meet
   it by price like any resting order, so a sell priced at or below a buy peg's price trades with
-  it first, at the peg's price, before the displayed bid. With one side of the book empty there is
+  it first, at the peg's price, before the displayed bid. With no quote on one side there is
   no midpoint: a DAY peg waits off the book (`OrderRepriced` with no price) until there is one,
   and an IOC or FOK one is cancelled (`NO_MIDPOINT`). (Nasdaq cancels a peg that finds no price
   within a second; here it waits.) Pegging only works in continuous trading: a peg is refused
@@ -394,8 +396,8 @@ bid and offer. The venue's `priceProtection` sets both:
 | `CBOE` (BZX Rule 11.9(a)(2)) | greater of $0.50 or 5% | — (an optional user risk setting there) |
 
 - **Market collar.** When a market order arrives in continuous trading (a triggered stop order
-  when it triggers), its collar is set from the best displayed contra price (or, with only hidden
-  orders on that side, the best one): a buy may trade up to the best offer plus the collar
+  when it triggers), its collar is set from the quoted contra price (or, with only odd lots or
+  hidden orders on that side, the best of those): a buy may trade up to the best offer plus the collar
   distance (rounded down to the tick), a sell down to the best bid minus it (rounded up). The
   order trades through the book up to that price; the rest is cancelled at once, `MARKET_COLLAR`
   (FIX ExecType 4, OrdStatus 4, Text `MARKET_COLLAR`), never rested. A
@@ -491,7 +493,8 @@ operation here, not a FIX message (Nasdaq uses a proprietary PurgeRequest, Cboe 
 ## Odd lots and round lots
 
 US exchanges accept orders of any size; the round lot decides only what is quoted. An instrument's
-`roundLot` (a whole number of lots; by default one lot, which changes nothing) is its quote unit,
+`roundLot` (a number of shares, a multiple of the lot size; by default the lot size, which changes
+nothing) is its quote unit,
 and `roundLot: US` assigns the Reg NMS Rule 600(b)(93) tier from the reference price: 100 shares
 up to $250.00, 40 up to $1,000.00, 10 up to $10,000.00, 1 above (100 without a reference price,
 as for a new stock). Less than a round lot is an odd lot; more, but not a whole number of round
@@ -511,7 +514,9 @@ lots, a mixed lot.
   it), the short sale price test keeps short sales above its bid (a short sale may still trade
   with odd lots bid above that, as it is above the national best bid), Limit Up-Limit Down limit
   states, market order collars and limit order price protection. A market collar with only odd
-  lots on the other side measures from the best of them.
+  lots on the other side measures from the best of them. An order the venue moves (a short sale
+  following the bid down, an order following a band) that then crosses displayed odd lots trades
+  with them, best price first, before any midpoint peg moves to the new quotes.
 
 Simplifications: the tier is assigned once from the reference price, where the rule takes the
 average closing price of March or September and reassigns it on the first business day of May and
@@ -565,8 +570,9 @@ the rest of that order and that auction are not affected. FIX 4.4 has no field f
 sessions are not told; `/state` and the event log show it.
 
 While it applies, a short sale (not exempt) may not trade at or below the best bid. The best bid
-is the best displayed one, as Rule 201's national best bid is: hidden bids above it (hidden
-limit orders and midpoint pegs) are not a floor. A short sale may trade with them, above the
+is the quoted one, as Rule 201's national best bid is (displayed, and with a round lot set the
+round-lot quote): hidden bids above it (hidden limit orders and midpoint pegs) and odd lots
+above it are not a floor. A short sale may trade with them, above the
 best bid, on arrival or when it is re-priced down to them (after midpoint pegs have followed
 the new quotes, so never at a midpoint that no longer holds), and no re-priced offer shows where
 they are. Following Nasdaq's handling:
@@ -581,9 +587,10 @@ they are. Following Nasdaq's handling:
 - In a call phase (auction, halt, volatility interruption) the bid is the one when continuous
   trading last stopped: short sales are kept one tick above it, so they cannot trade in an
   auction that uncrosses at or below it.
-- An IOC or FOK short sale priced at or below the best bid is cancelled without trading
-  (`SHORT_SALE_PRICE_TEST`); it is not re-priced. This is stricter than the rule: hidden bids
-  above the best bid could trade with it at their own price, but it does not look for them.
+- An IOC or FOK short sale priced at or below the best bid may trade only with bids above it
+  (odd lots or hidden bids): if there are any, it is re-priced one tick above the best bid
+  (`OrderRepriced`) and trades with them at their prices, the rest cancelled as usual; if there are
+  none, it is cancelled without trading (`SHORT_SALE_PRICE_TEST`).
 - A market short sale is refused (`SHORT_SALE_PRICE_TEST`): there is no limit to re-price. One
   already waiting for an auction when the test starts (in the book, or a market-on-close order
   held for the closing call) is cancelled, as is a stop market short sale when it triggers.
@@ -638,8 +645,8 @@ unless an instrument sets `luld: 1` or `luld: 2` (the Plan's Tier 1 and Tier 2 N
   instead). A FOK that could fill only beyond the band is cancelled whole (`PRICE_BAND`). Bids
   below the lower band and offers above the upper band may rest; they cannot trade until the
   bands reach them.
-- **Limit state.** When the best displayed offer is at the lower band, the symbol is limit down;
-  when the best displayed bid is at the upper band, limit up (`LimitStateChanged`, with the time
+- **Limit state.** When the quoted offer is at the lower band, the symbol is limit down;
+  when the quoted bid is at the upper band, limit up (`LimitStateChanged`, with the time
   trading pauses unless it leaves). Trading goes on at the band. Once the quote at the band is
   executed or cancelled, the state ends (`NORMAL`).
 - **Trading pause.** Still in a limit state after 15 seconds, the symbol pauses for five minutes:

@@ -109,8 +109,8 @@ public sealed interface Event {
     }
 
     /**
-     * The best displayed offer reached the lower band (LIMIT_DOWN) or the best displayed bid the
-     * upper band (LIMIT_UP), or the book left the band (NORMAL). Still in a limit state at
+     * The quoted offer (the round-lot best offer) reached the lower band (LIMIT_DOWN) or the quoted
+     * bid the upper band (LIMIT_UP), or the book left the band (NORMAL). Still in a limit state at
      * {@code pauseAt}, the symbol pauses for five minutes; null when NORMAL.
      */
     record LimitStateChanged(
