@@ -274,9 +274,10 @@ class VenueFuzzTest {
                 : auctionVolume.getOrDefault(trade.symbol(), 0L)) < instrument(trade.symbol()).roundLot()) {
                 extendedTrades.add(trade.tradeId());
             }
-            // In an extended-hours session only orders eligible for it trade (and no stop is triggered).
+            // A trade in an extended-hours session, a cross there too, is volume only (and triggers no stop).
+            if (event instanceof Event.Trade trade && venue.phase(trade.symbol()).isExtended()) extendedTrades.add(trade.tradeId());
+            // In an extended-hours session only orders eligible for it trade.
             if (event instanceof Event.Trade trade && trade.auction() == null && venue.phase(trade.symbol()).isExtended()) {
-                extendedTrades.add(trade.tradeId());
                 if (!venue.order(trade.buyOrderId()).extendedHours() || !venue.order(trade.sellOrderId()).extendedHours()) {
                     breaches.add("regular-hours order traded in " + venue.phase(trade.symbol()) + ": " + trade);
                 }
