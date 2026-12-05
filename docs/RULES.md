@@ -1058,9 +1058,11 @@ in is new. After a venue reset, subscribers get a full refresh again.
 Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
 snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)
 and, in Text (58), the paired quantity and surplus side. Every entry carries TradingSessionSubID
-(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted, 9 volatility interruption. Other entry types, an
-AggregatedBook other than Y or N, a negative depth or a duplicate MDReqID are refused with MarketDataRequestReject (Y) and the
-matching MDReqRejReason. Market data goes through the same per-participant queue as execution
+(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted, 9 volatility interruption. Other entry types, a
+negative depth or a duplicate MDReqID are refused with MarketDataRequestReject (Y) and the
+matching MDReqRejReason; an AggregatedBook (266) other than Y or N fails the FIX dictionary's
+Boolean check, so the session rejects it (Reject 35=3, RefTagID 371=266) before it reaches the
+feed. Market data goes through the same per-participant queue as execution
 reports, so fault-injected delays apply to it too.
 
 **Order by order.** AggregatedBook (266)=N asks for an order-by-order (market-by-order) book, as
@@ -1075,9 +1077,12 @@ FIX 4.4 snapshots have no MDEntryID, so OrderID identifies them. Incremental ref
 each order by MDEntryID (278) = OrderID:
 
 - A new order is 279=0 with MDEntryPositionNo, the place it takes in its level's queue.
-- A smaller displayed size that keeps the order's place (a partial fill, an amend down) is 279=1
-  with the new size and no MDEntryPositionNo; the orders around it keep their places.
-- An order that loses its place (a new price, more quantity, an iceberg's fresh peak) is deleted
+- A new displayed size that keeps the order's place is 279=1 with the new size and no
+  MDEntryPositionNo; the orders around it keep their places. Usually it is smaller (a partial fill,
+  an amend down), but it can be larger: an auction that executes refills every resting iceberg's
+  peak in place, keeping its priority (see Iceberg orders).
+- An order that loses its place (a new price, more quantity, an iceberg's fresh peak in
+  continuous trading) is deleted
   (279=2) and added again (279=0) under the same id, at the back of its new level, in the same
   message. FIX allows a deleted MDEntryID to be used again; ITCH (Order Replace with a new
   reference number), PITCH (a new Order Id for a refreshed reserve) and Pillar (Replace with a new
@@ -1086,7 +1091,8 @@ each order by MDEntryID (278) = OrderID:
 - An order that leaves the book (filled, cancelled, expired, moved out of the requested depth) is
   279=2.
 
-Deletes come first in a message, then changes and new orders in priority order, so inserting each
+Order deletes come first in a message (only a busted trade's delete comes later, after new
+trades), then changes and new orders in priority order, so inserting each
 new order at its MDEntryPositionNo, in turn, rebuilds every queue exactly. Every order's 625 changes
 with the phase, so a phase change is a change (279=1) for every order shown.
 
