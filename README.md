@@ -73,6 +73,7 @@ LimitForge is built for the test, not the exchange:
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
 | Venue-initiated trade busts (ExecType H with ExecRefID; positions and stats corrected) | ✅ | ✗ | varies |
+| Trade reconciliation over FIX (TradeCaptureReportRequest): fills, busts and corrections replayed in order, for a session or the participants its drop copy covers | ✅ | not surveyed | not surveyed |
 | Trade price corrections (ExecType G with ExecRefID; average price and stats re-priced) | ✅ | ✗ | varies |
 | "Why didn't my order fill?" explanations | ✅ | ✗ | ✗ |
 | Live session → replayable scenario file | ✅ | ✗ | separate product |
@@ -128,8 +129,8 @@ make each one happen.
 - **FIX 4.4 or 4.2** on port 9876 (the BeginString you log on with decides). TargetCompID
   `LIMITFORGE`; your SenderCompID is your participant id.
   NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H),
-  OrderMassStatusRequest (AF), OrderMassCancelRequest (q), MassQuote (i) and QuoteCancel (Z) in; ExecutionReport (8),
-  OrderCancelReject (9), OrderMassCancelReport (r) and MassQuoteAcknowledgement (b) out. Both sides of a trade carry the same SecondaryExecID (527).
+  OrderMassStatusRequest (AF), OrderMassCancelRequest (q), MassQuote (i), QuoteCancel (Z) and TradeCaptureReportRequest (AD) in; ExecutionReport (8),
+  OrderCancelReject (9), OrderMassCancelReport (r), MassQuoteAcknowledgement (b), TradeCaptureReportRequestAck (AQ) and TradeCaptureReport (AE) out. Both sides of a trade carry the same SecondaryExecID (527).
   MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
   during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,

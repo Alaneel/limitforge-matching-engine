@@ -85,12 +85,14 @@ final class FixGateway implements Application {
     private final MarketDataFeed marketData = new MarketDataFeed(this);
     private final SecurityStatusFeed securityStatus = new SecurityStatusFeed(this);
     private final TradingSessionFeed tradingSession = new TradingSessionFeed(this);
+    private final TradeCaptureReports tradeCapture;
     private SocketAcceptor acceptor;
     private int port;
 
     private FixGateway(LiveVenue live, ServerOptions options) {
         this.live = live;
         this.options = options;
+        this.tradeCapture = new TradeCaptureReports(this, options);
     }
 
     static FixGateway start(LiveVenue live, ServerOptions options) {
@@ -355,6 +357,17 @@ final class FixGateway implements Application {
                 return null;
             });
             case MsgType.SECURITY_LIST_REQUEST -> securityList(message, participant, sessionId);
+            case MsgType.TRADE_CAPTURE_REPORT_REQUEST -> {
+                if (Fix42.BEGIN_STRING.equals(sessionId.getBeginString())) throw new UnsupportedMessageType();
+                live.query(venue -> {
+                    try {
+                        tradeCapture.request(message, participant, sessionId, venue);
+                    } catch (FieldNotFound e) {
+                        throw new IllegalArgumentException("TradeCaptureReportRequest is missing tag " + e.field, e);
+                    }
+                    return null;
+                });
+            }
             case MsgType.TRADING_SESSION_STATUS_REQUEST -> live.query(venue -> {
                 try {
                     tradingSession.request(message, participant, sessionId, venue);
@@ -1391,9 +1404,12 @@ final class FixGateway implements Application {
     }
 
     /** ExecID of one side's fill in a trade: derived from the trade, so it is the same on every replay. */
-    private String fillExecId(long tradeId, Side side) {
-        String id = "T" + tradeId + (side == Side.BUY ? "-B" : "-S");
-        // Trade ids restart when the venue is reset while FIX sessions stay up; ExecIDs must not repeat.
+    String fillExecId(long tradeId, Side side) {
+        return afterResets("T" + tradeId + (side == Side.BUY ? "-B" : "-S"));
+    }
+
+    /** Trade ids and sequence numbers restart when the venue is reset while FIX sessions stay up; ids built from them must not repeat. */
+    String afterResets(String id) {
         return resets == 0 ? id : id + "." + resets;
     }
 
