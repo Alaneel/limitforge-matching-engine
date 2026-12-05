@@ -68,6 +68,10 @@ public final class ScenarioRunner {
             venue.injectRejects(fail.participant(), fail.count(), fail.text());
         } else if (command instanceof Command.CancelAll all) {
             venue.cancelAll(all.participant(), all.reason(), all.symbol(), all.side());
+        } else if (command instanceof Command.Quote quote) {
+            venue.quote(quote.participant(), quote.quoteId(), quote.entries());
+        } else if (command instanceof Command.CancelQuotes cancel) {
+            venue.cancelQuotes(cancel.participant(), cancel.symbols(), cancel.reason());
         } else if (command instanceof Command.Block block) {
             venue.block(block.participant(), block.cancel());
         } else if (command instanceof Command.Unblock unblock) {

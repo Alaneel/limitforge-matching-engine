@@ -2413,6 +2413,126 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void massQuotesAreAcknowledgedAsAWholeAndFillLikeOrders() throws Exception {
+        FixClient mm = connect("QMM");
+        FixClient taker = connect("QTAKER");
+        mm.send(massQuote("Q1", 2, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100),
+            quoteEntry("E2", "NOPE", "1.00", 1, null, null)));
+        Message ack = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        assertEquals("Q1", ack.getString(117));
+        assertEquals(0, ack.getInt(297), "accepted, though one entry was rejected");
+        Group set = ack.getGroup(1, 296);
+        assertEquals("1", set.getString(302));
+        assertEquals(2, set.getInt(304));
+        assertEquals("E1", set.getGroup(1, 295).getString(299));
+        assertFalse(set.getGroup(1, 295).isSetField(368));
+        assertEquals("E2", set.getGroup(2, 295).getString(299));
+        assertEquals(1, set.getGroup(2, 295).getInt(368), "unknown symbol");
+        assertTrue(ack.getString(58).contains("Unknown symbol NOPE"), ack.getString(58));
+        assertNull(mm.inbox.poll(300, TimeUnit.MILLISECONDS), "no ExecutionReport for placing a quote");
+
+        // Quote sides fill like orders, with ClOrdID <QuoteID>:<QuoteEntryID>:<B|S>.
+        taker.send(newOrder("T1", '2', 30, "99.90"));
+        Message fill = mm.next(MsgType.EXECUTION_REPORT);
+        assertEquals("Q1:E1:B", fill.getString(11));
+        assertEquals('F', fill.getChar(150));
+        assertEquals("30", fill.getString(32));
+        assertEquals("70", fill.getString(151));
+
+        // QuoteResponseLevel 1 with nothing wrong: no acknowledgement. Then a rejected entry is acknowledged alone.
+        mm.send(massQuote("Q2", 1, quoteEntry("E1", "DEMO", "99.90", 50, "100.10", 100)));
+        mm.send(massQuote("Q3", 1, quoteEntry("E1", "DEMO", "100.20", 10, "100.20", 10)));
+        Message rejected = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        assertEquals("Q3", rejected.getString(117));
+        assertEquals(5, rejected.getInt(297), "every entry rejected");
+        assertEquals(7, rejected.getInt(300), "invalid bid/ask spread");
+        assertEquals(7, rejected.getGroup(1, 296).getGroup(1, 295).getInt(368));
+        // The crossed entry withdrew both quotes: nothing is left for QuoteCancel.
+        assertEquals(0, post("/steps", "{\"expect\": {\"orders\": {\"QMM/Q2:E1:B\": \"CANCELLED\"}}}").get("failures").size());
+
+        mm.send(massQuote("Q4", 0, quoteEntry("E1", "DEMO", "99.80", 20, "100.30", 20)));
+        mm.send(quoteCancel("C1", 4));
+        Message cancelled = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        assertEquals("C1", cancelled.getString(117));
+        assertEquals(4, cancelled.getInt(297), "cancelled all");
+        assertEquals("2 quote sides cancelled", cancelled.getString(58));
+        assertNull(mm.inbox.poll(300, TimeUnit.MILLISECONDS), "no ExecutionReports for withdrawn quotes");
+
+        // The journal replays the quotes exactly.
+        ScenarioRunner.Result replayed = ScenarioRunner.run(ScenarioParser.parse(text("/journal"), null));
+        assertNull(replayed.error(), replayed.error());
+        assertEquals(live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList()),
+            replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList());
+    }
+
+    @Test
+    void quotesGoWithTheirSessionEvenWhenOrdersStay() throws Exception {
+        live.close();
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(8, 0))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        options.cancelOnDisconnect = false;
+        live = LiveVenue.start(options);
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        FixClient mm = connect("QMM");
+        mm.send(newOrder("O1", '1', 10, "99.00"));
+        mm.next(MsgType.EXECUTION_REPORT);
+        mm.send(massQuote("Q1", 2, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
+        mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        mm.close();
+        awaitOrder("QMM", "Q1:E1:B", "CANCELLED");
+        awaitOrder("QMM", "Q1:E1:S", "CANCELLED");
+        assertEquals("NEW", awaitOrder("QMM", "O1", "NEW").get("status").asText(), "orders stay without cancel-on-disconnect");
+        assertTrue(text("/journal").contains("CANCEL_ON_DISCONNECT"));
+    }
+
+    private static Message massQuote(String quoteId, int responseLevel, Group... entries) {
+        quickfix.fix44.MassQuote quote = new quickfix.fix44.MassQuote();
+        quote.setString(117, quoteId);
+        quote.setInt(301, responseLevel);
+        quickfix.fix44.MassQuote.NoQuoteSets set = new quickfix.fix44.MassQuote.NoQuoteSets();
+        set.setString(302, "1");
+        set.setInt(304, entries.length);
+        for (Group entry : entries) set.addGroup(entry);
+        quote.addGroup(set);
+        return quote;
+    }
+
+    private static Group quoteEntry(String id, String symbol, String bid, long bidSize, String offer, Long offerSize) {
+        quickfix.fix44.MassQuote.NoQuoteSets.NoQuoteEntries entry = new quickfix.fix44.MassQuote.NoQuoteSets.NoQuoteEntries();
+        entry.setString(299, id);
+        entry.setString(55, symbol);
+        entry.setString(132, bid);
+        entry.setString(134, Long.toString(bidSize));
+        if (offer != null) {
+            entry.setString(133, offer);
+            entry.setString(135, Long.toString(offerSize));
+        }
+        return entry;
+    }
+
+    private static Group quoteEntry(String id, String symbol, String bid, long bidSize, String offer, long offerSize) {
+        return quoteEntry(id, symbol, bid, bidSize, offer, Long.valueOf(offerSize));
+    }
+
+    private static Message quoteCancel(String quoteId, int type, String... symbols) {
+        quickfix.fix44.QuoteCancel cancel = new quickfix.fix44.QuoteCancel();
+        cancel.setString(117, quoteId);
+        cancel.setInt(298, type);
+        for (String symbol : symbols) {
+            quickfix.fix44.QuoteCancel.NoQuoteEntries entry = new quickfix.fix44.QuoteCancel.NoQuoteEntries();
+            entry.setString(55, symbol);
+            cancel.addGroup(entry);
+        }
+        return cancel;
+    }
+
+    @Test
     void anOrderByOrderBookShowsEachDisplayedOrderAndWhenItLosesItsPlace() throws Exception {
         FixClient watcher = connect("MBO");
         Message request = marketDataRequest("O", '1', 0, "01");

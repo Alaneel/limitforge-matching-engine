@@ -387,7 +387,28 @@ class VenueFuzzTest {
                 }
             }
             List<String> mine = ids.computeIfAbsent(who, k -> new ArrayList<>());
-            if (action < 70 || mine.isEmpty()) {
+            if (action >= 64 && action < 70 && !mine.isEmpty()) {
+                // A mass quote of one entry: sides set, replaced, withdrawn (size 0), left alone (null),
+                // sometimes crossed or off the lot, so rejections withdraw quotes too. Plain cancels and
+                // replaces below may hit quote sides as well.
+                String quoteId = "q" + nextId++;
+                long lot = symbol.equals("AAA") ? 10 : 1;
+                Long[] sizes = new Long[2];
+                BigDecimal[] prices = new BigDecimal[2];
+                for (int k = 0; k < 2; k++) {
+                    int roll = random.nextInt(10);
+                    sizes[k] = roll == 0 ? null : roll == 1 ? Long.valueOf(0) : (1 + random.nextInt(20)) * lot + (roll == 2 ? 1 : 0);
+                    prices[k] = sizes[k] == null ? null : price(random, symbol);
+                }
+                if (prices[0] != null && prices[1] != null && random.nextInt(3) > 0 && prices[0].compareTo(prices[1]) > 0) {
+                    BigDecimal swap = prices[0];
+                    prices[0] = prices[1];
+                    prices[1] = swap;
+                }
+                venue.quote(who, quoteId, List.of(new QuoteEntry(symbol, "e", prices[0], sizes[0], prices[1], sizes[1])));
+                mine.add(quoteId + ":e:B");
+                mine.add(quoteId + ":e:S");
+            } else if (action < 70 || mine.isEmpty()) {
                 String id = "o" + nextId++;
                 mine.add(id);
                 venue.submit(randomOrder(random, who, id, symbol));
@@ -431,12 +452,25 @@ class VenueFuzzTest {
                                 + (quote == null ? 0 : quote[1]) + " but published " + top + " " + venue.depth(quoted, side));
                     }
                 }
+                // At most one working quote per participant, instrument and side.
+                java.util.Set<String> quoted = new java.util.HashSet<>();
+                for (OrderView order : venue.orders()) {
+                    if (venue.isQuote(order.orderId()) && (order.status() == OrderStatus.NEW || order.status() == OrderStatus.PARTIALLY_FILLED)
+                        && !quoted.add(order.participant() + " " + order.symbol() + " " + order.side())) {
+                        fail("seed " + seed + " step " + step + ": two working quotes for " + order.participant() + " "
+                            + order.symbol() + " " + order.side());
+                    }
+                }
                 checkInvariants(venue, seed, step, tally, stops, extendedTrades);
                 if (step % 100 == 0) checkPrices(venue, standing, extendedTrades, today[0], "seed " + seed + " step " + step);
             }
         }
         venue.advanceTo(LocalTime.of(17, 0));
         if (check) {
+            List<QuoteResult> quoteResults = venue.events().stream().filter(e -> e instanceof Event.QuoteAcknowledged)
+                .flatMap(e -> ((Event.QuoteAcknowledged) e).entries().stream()).toList();
+            assertTrue(quoteResults.stream().anyMatch(QuoteResult::accepted) && quoteResults.stream().anyMatch(r -> !r.accepted()),
+                "seed " + seed + ": quotes both accepted and rejected");
             checkInvariants(venue, seed, -1, tally, stops, extendedTrades);
             checkPrices(venue, standing, extendedTrades, today[0], "seed " + seed + " at the end");
         }

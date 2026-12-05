@@ -53,6 +53,19 @@ public sealed interface Event {
         }
     }
 
+    /**
+     * The venue's answer to a mass quote: one result per entry, in the order sent. The quote sides
+     * themselves are orders whose client order id is {@code <quoteId>:<entryId>:B} or {@code :S}; their
+     * acceptance, replacement and withdrawal are summed up here rather than reported one by one.
+     */
+    record QuoteAcknowledged(long seq, LocalTime time, String participant, String quoteId, List<QuoteResult> entries)
+        implements Event {
+        @Override
+        public String symbol() {
+            return null;
+        }
+    }
+
     /** The participant's order entry is open again. */
     record ParticipantUnblocked(long seq, LocalTime time, String participant) implements Event {
         @Override

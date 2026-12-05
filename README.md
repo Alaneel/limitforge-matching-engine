@@ -66,6 +66,7 @@ LimitForge is built for the test, not the exchange:
 | US auction cutoffs: market- and limit-on-open/close orders rejected, and their cancels refused, from NYSE's, Nasdaq's or Cboe's cutoff times | ✅ | not surveyed | not surveyed |
 | US price protection: market order collars (the rest cancelled) and limit order price protection (rejects), per Nasdaq, NYSE or Cboe | ✅ | not surveyed | not surveyed |
 | US odd lots and round lots: orders of any size, a quote built up to a round lot (Reg NMS tiers 100/40/10/1), pegs and the price test going by that quote, odd-lot trades counting in volume only | ✅ | not surveyed | not surveyed |
+| Market maker mass quotes (FIX MassQuote and QuoteCancel): one quote per instrument and side, T7 priority rules, per-entry acknowledgements | ✅ | not surveyed | not surveyed |
 | Exchange pre-trade risk controls: order notional, daily credit limit (block and cancel on breach), duplicate orders, restricted symbols, kill switch | ✅ | not surveyed | not surveyed |
 | US extended hours: pre-market and post-market sessions for orders flagged eligible (TimeInForce GTX or TradingSessionID), regular-hours orders held for the open | ✅ | not surveyed | not surveyed |
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
@@ -126,8 +127,8 @@ make each one happen.
 - **FIX 4.4 or 4.2** on port 9876 (the BeginString you log on with decides). TargetCompID
   `LIMITFORGE`; your SenderCompID is your participant id.
   NewOrderSingle (D), OrderCancelRequest (F), OrderCancelReplaceRequest (G), OrderStatusRequest (H),
-  OrderMassStatusRequest (AF) and OrderMassCancelRequest (q) in; ExecutionReport (8), OrderCancelReject (9) and
-  OrderMassCancelReport (r) out. Both sides of a trade carry the same SecondaryExecID (527).
+  OrderMassStatusRequest (AF), OrderMassCancelRequest (q), MassQuote (i) and QuoteCancel (Z) in; ExecutionReport (8),
+  OrderCancelReject (9), OrderMassCancelReport (r) and MassQuoteAcknowledgement (b) out. Both sides of a trade carry the same SecondaryExecID (527).
   MarketDataRequest (V) subscribes to full-refresh (W) or incremental (X) updates: book depth with
   order counts, trades, open/close/high/low/VWAP/volume, and the indicative price and imbalance
   during auctions. SecurityStatusRequest (e) subscribes to SecurityStatus (f) on halts,

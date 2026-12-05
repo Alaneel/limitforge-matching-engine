@@ -2,6 +2,7 @@ package limitforge.scenario;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
+import java.util.List;
 import limitforge.core.CancelReason;
 import limitforge.core.NewOrder;
 import limitforge.core.Side;
@@ -68,6 +69,21 @@ public sealed interface Command {
     }
 
     /** The kill switch: blocks the participant's order entry, and with {@code cancel} cancels its orders. */
+    /** A mass quote: the participant's quotes in each entry's instrument, set side by side. */
+    record Quote(String participant, String quoteId, List<limitforge.core.QuoteEntry> entries) implements Command {
+        public Quote {
+            entries = List.copyOf(entries);
+        }
+    }
+
+    /** Withdraws the participant's quotes in the given instruments, or all of them if none are given. */
+    record CancelQuotes(String participant, List<String> symbols, CancelReason reason) implements Command {
+        public CancelQuotes {
+            symbols = List.copyOf(symbols);
+            reason = reason == null ? CancelReason.MASS_CANCEL : reason;
+        }
+    }
+
     record Block(String participant, boolean cancel) implements Command {
     }
 

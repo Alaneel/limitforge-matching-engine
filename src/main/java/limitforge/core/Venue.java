@@ -1522,6 +1522,195 @@ public final class Venue {
         return working.size();
     }
 
+    // ------------------------------------------------------------------ quotes
+
+    /** Each participant's quote per instrument and side: participant \0 symbol \0 side → order id. */
+    private final Map<String, Long> quoteSides = new LinkedHashMap<>();
+    private final java.util.Set<Long> quoteOrders = new java.util.HashSet<>();
+    /** The participant whose mass quote or quote cancel is being applied, else null. */
+    private String quoting;
+
+    /**
+     * While a mass quote or quote cancel is applied, the participant it is for: the order events it
+     * causes for that participant's own quotes (accepted, replaced, rejected, withdrawn) are answered
+     * by {@link Event.QuoteAcknowledged} or the cancel's count instead. Fills are not.
+     */
+    public String quoting() {
+        return quoting;
+    }
+
+    /** Whether the participant has a quote side still working. */
+    public boolean hasWorkingQuotes(String participant) {
+        for (Long id : quoteSides.values()) {
+            Order order = ordersById.get(id);
+            if (order != null && order.isWorking() && order.participant.equals(participant)) return true;
+        }
+        return false;
+    }
+
+    /** Whether the order is one side of a quote. */
+    public boolean isQuote(long orderId) {
+        return quoteOrders.contains(orderId);
+    }
+
+    /**
+     * A mass quote: for each entry, the participant's quote in that instrument is set side by side.
+     * A quote side is a day limit order; a new one replaces the previous one, keeping its time
+     * priority if the price is the same and the new size is not more than what is left (T7 quote
+     * entry), and size 0 withdraws it. A side that would trade with the participant's own quote on
+     * the other side first withdraws that quote (T7). A rejected entry withdraws the participant's
+     * quotes in that instrument on the sides it named (as CME and Cboe do), so a client never keeps
+     * a stale quote it thinks it replaced. Ends with {@link Event.QuoteAcknowledged}.
+     */
+    public List<QuoteResult> quote(String participant, String quoteId, List<QuoteEntry> entries) {
+        List<QuoteResult> results = new ArrayList<>();
+        quoting = participant;
+        try {
+            for (QuoteEntry entry : entries) results.add(quoteEntry(participant, quoteId, entry));
+        } finally {
+            quoting = null;
+            settleRisk();
+        }
+        emit(new Event.QuoteAcknowledged(seq(), now, participant, quoteId, List.copyOf(results)));
+        return results;
+    }
+
+    private QuoteResult quoteEntry(String participant, String quoteId, QuoteEntry entry) {
+        String symbol = entry.symbol();
+        if (symbol == null || !states.containsKey(symbol)) {
+            return new QuoteResult(entry.entryId(), symbol, RejectCode.UNKNOWN_SYMBOL, "Unknown symbol " + symbol);
+        }
+        RejectCode code = null;
+        String problem = null;
+        if (!entry.namesBid() && !entry.namesOffer()) {
+            code = RejectCode.INVALID_QUANTITY;
+            problem = "A quote entry needs a bid or an offer";
+        }
+        for (Side side : Side.values()) {
+            if (problem != null) break;
+            BigDecimal price = side == Side.BUY ? entry.bidPrice() : entry.offerPrice();
+            Long size = side == Side.BUY ? entry.bidSize() : entry.offerSize();
+            if (!(side == Side.BUY ? entry.namesBid() : entry.namesOffer())) continue;
+            String name = side == Side.BUY ? "bid" : "offer";
+            if (size == null || size < 0) {
+                code = RejectCode.INVALID_QUANTITY;
+                problem = "The " + name + " needs a size (0 withdraws it)";
+            } else if (size > 0 && (price == null || price.signum() <= 0)) {
+                code = RejectCode.INVALID_PRICE;
+                problem = "The " + name + " needs a price above zero";
+            }
+        }
+        if (problem == null && entry.bidSize() != null && entry.bidSize() > 0 && entry.offerSize() != null
+            && entry.offerSize() > 0 && entry.bidPrice().compareTo(entry.offerPrice()) >= 0) {
+            code = RejectCode.CROSSED_QUOTE;
+            problem = "The bid " + entry.bidPrice().toPlainString() + " is not below the offer " + entry.offerPrice().toPlainString();
+        }
+        if (problem == null) {
+            for (Side side : Side.values()) {
+                if (!(side == Side.BUY ? entry.namesBid() : entry.namesOffer())) continue;
+                Event.OrderRejected refused = quoteSide(participant, quoteId, entry, side);
+                if (refused != null) {
+                    code = refused.code();
+                    problem = (side == Side.BUY ? "bid: " : "offer: ") + refused.text();
+                    break;
+                }
+            }
+        }
+        if (problem == null) return new QuoteResult(entry.entryId(), symbol, null, null);
+        if (entry.namesBid()) withdrawQuote(participant, symbol, Side.BUY, CancelReason.REQUESTED);
+        if (entry.namesOffer()) withdrawQuote(participant, symbol, Side.SELL, CancelReason.REQUESTED);
+        return new QuoteResult(entry.entryId(), symbol, code, problem);
+    }
+
+    /** Sets one side; returns the venue's refusal (as an order reject) or null. */
+    private Event.OrderRejected quoteSide(String participant, String quoteId, QuoteEntry entry, Side side) {
+        String symbol = entry.symbol();
+        BigDecimal price = side == Side.BUY ? entry.bidPrice() : entry.offerPrice();
+        long size = side == Side.BUY ? entry.bidSize() : entry.offerSize();
+        String clOrdId = quoteId + ":" + entry.entryId() + ":" + (side == Side.BUY ? "B" : "S");
+        Order current = workingQuote(participant, symbol, side);
+        int mark = events.size();
+        if (size == 0) {
+            if (current != null) cancel(participant, current.clOrdId, clOrdId);
+        } else {
+            Order contra = workingQuote(participant, symbol, side.opposite());
+            if (contra != null && contra.price != null
+                && (side == Side.BUY ? price.compareTo(contra.price) >= 0 : price.compareTo(contra.price) <= 0)) {
+                withdrawQuote(participant, symbol, side.opposite(), CancelReason.SELF_TRADE);
+            }
+            if (current != null) {
+                replace(participant, current.clOrdId, clOrdId, current.cumQty + size, price, null);
+            } else {
+                submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY, size, price,
+                    null, 0, null, null, null, 0, false, null, false));
+                Order added = find(participant, clOrdId);
+                if (added != null) {
+                    quoteSides.put(quoteKey(participant, symbol, side), added.orderId);
+                    quoteOrders.add(added.orderId);
+                }
+            }
+        }
+        for (Event event : events.subList(mark, events.size())) {
+            if (event instanceof Event.OrderRejected rejected && rejected.participant().equals(participant)
+                && clOrdId.equals(rejected.clOrdId())) {
+                return rejected;
+            }
+            if (event instanceof Event.CancelRejected rejected && rejected.participant().equals(participant)
+                && clOrdId.equals(rejected.clOrdId())) {
+                return new Event.OrderRejected(rejected.seq(), rejected.time(), participant, clOrdId, symbol, side,
+                    rejected.code(), rejected.text());
+            }
+        }
+        return null;
+    }
+
+    private Order workingQuote(String participant, String symbol, Side side) {
+        Long id = quoteSides.get(quoteKey(participant, symbol, side));
+        Order order = id == null ? null : ordersById.get(id);
+        return order != null && order.isWorking() ? order : null;
+    }
+
+    private void withdrawQuote(String participant, String symbol, Side side, CancelReason reason) {
+        Order order = workingQuote(participant, symbol, side);
+        if (order == null) return;
+        terminate(order, reason, null);
+        publishMarketData(states.get(symbol));
+    }
+
+    private static String quoteKey(String participant, String symbol, Side side) {
+        return participant + '\0' + symbol + '\0' + side;
+    }
+
+    /**
+     * Withdraws the participant's working quotes, in the given instruments or (empty) all of them
+     * (FIX QuoteCancel; also on disconnect, where quotes always go). Returns how many quote sides
+     * were withdrawn.
+     */
+    public int cancelQuotes(String participant, java.util.Collection<String> symbols, CancelReason reason) {
+        for (String symbol : symbols) state(symbol);
+        int count = 0;
+        quoting = participant;
+        try {
+            List<Order> working = new ArrayList<>();
+            for (Long id : quoteSides.values()) {
+                Order order = ordersById.get(id);
+                if (order == null || !order.isWorking() || !order.participant.equals(participant)) continue;
+                if (!symbols.isEmpty() && !symbols.contains(order.symbol)) continue;
+                working.add(order);
+            }
+            working.sort(java.util.Comparator.comparingLong(order -> order.orderId)); // oldest first
+            for (Order order : working) {
+                terminate(order, reason, null);
+                publishMarketData(states.get(order.symbol));
+                count++;
+            }
+        } finally {
+            quoting = null;
+            settleRisk();
+        }
+        return count;
+    }
+
     // ------------------------------------------------------------------ risk controls
 
     /**
