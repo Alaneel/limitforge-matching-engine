@@ -171,7 +171,7 @@ special days.
   or short midpoint peg under the price test (`SHORT_SALE_PRICE_TEST`), position check for long sales. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
-  last trade price (auction or continuous).
+  last trade price (auction or continuous) ([last-sale eligible](#odd-lots-and-round-lots)).
 - Message throttle: a participant with `maxMessagesPerSecond` may send at most that many new
   orders, cancels and replaces in any one second of virtual time (a sliding window, so no burst
   larger than the limit fits anywhere). One more is rejected `THROTTLED` and is not counted, so a
@@ -189,7 +189,7 @@ From T7 Xetra §5.2.1. A stop (market) or stop limit order carries a stop price.
 
 - Until triggered it waits off the book: not displayed, not in auctions, not counted by FOK or
   queue positions. It is acknowledged as `NEW`.
-- It triggers when a trade, in continuous trading or an auction, is at or above the stop price
+- It triggers when a trade ([last-sale eligible](#odd-lots-and-round-lots)), in continuous trading or an auction, is at or above the stop price
   for a buy, at or below for a sell. Only trades after it was entered (or its stop price last
   amended) count; a stop price already passed waits for the next trade beyond it. Nothing
   triggers at or after the close, so the closing auction's trades trigger no stops.
@@ -263,7 +263,7 @@ From the same T7 Xetra document, §9.1 and §9.2 (the Single Volatility Interrup
 unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
 
 - **Ranges.** The dynamic range is ± `dynamicRangePercent` around the last traded price
-  (continuous or auction). The static range is ± `staticRangePercent` around the last price
+  (continuous or auction) ([last-sale eligible](#odd-lots-and-round-lots)). The static range is ± `staticRangePercent` around the last price
   determined in an auction or interruption today. Before the day's first trade or auction, both
   use the instrument's `reference`, which stands for the previous day's last price (Xetra's last
   traded price is not reset overnight, §9.1). Bounds are inclusive. A range with no reference
@@ -415,7 +415,7 @@ bid and offer. The venue's `priceProtection` sets both:
   continuous trading and, for `NASDAQ`, in the pre-market and post-market sessions; never in call
   phases or halts, nor for at-the-open, at-the-close, stop limit or midpoint peg orders (the crosses
   and pegs are excluded at Nasdaq). With no contra price `NASDAQ` skips the check; `NYSE` measures
-  from the last regular-hours trade, else the previous close. `NYSE`'s percentage is 10% up to
+  from the last last-sale eligible trade (regular hours, a round lot or more), else the previous close. `NYSE`'s percentage is 10% up to
   $25.00, 5% up to $50.00 and 3% above, by the reference price it measures from. Orders entered
   before regular hours (in the opening call or the pre-market) are not checked when the market
   opens, as NYSE exempts limit orders entered before the Core session in auction-eligible stocks.
@@ -441,7 +441,7 @@ Equity 6 Sections 3 and 5, Cboe BZX Rule 11.13 Interpretation .01, NYSE Rule 7.1
 participant's `risk` settings here:
 
 - **Maximum order notional** (`maxOrderNotional`): an order whose limit price (for an order without
-  one, the last regular-hours trade, else the reference price) times quantity is over it is rejected
+  one, the last last-sale eligible trade, else the reference price) times quantity is over it is rejected
   `EXCEEDS_MAX_NOTIONAL` (FIX OrdRejReason 3), and so is a replace that would take it there. An
   order already over it (one without a limit, after the last trade moved up) may still be replaced
   to a smaller notional.
@@ -528,7 +528,16 @@ lots, a mixed lot.
   close (as NYSE Rule 123C and Cboe Rule 11.23 have it; Nasdaq would take it) and no Limit
   Up-Limit Down reference, and the next day's previous close is the last last-sale eligible trade.
   Trades carry no odd-lot flag: as on Nasdaq's ITCH feed, a client compares the
-  size with the round lot (FIX 4.4 TradeCondition has no odd-lot value).
+  size with the round lot (FIX 4.4 TradeCondition has no odd-lot value). For an auction's trades
+  (those with an `auction` type) the size to compare is the auction's volume in its
+  `AuctionCompleted` event, not each trade's: an auction of 150 reported as three trades of 50 is
+  one regular print. A bust that leaves less than a round lot of an auction standing does not
+  make the rest an odd lot. After an opening auction of less than a round lot the day has no
+  official open (there is no fallback to the first regular trade); the high, low and last come
+  from the trades that follow.
+
+A *last-sale eligible* trade, wherever these rules speak of the last trade or a trade's price, is
+one in regular trading hours of at least a round lot (an auction: at least a round lot in all).
 
 Simplifications: the tier is assigned once from the reference price, where the rule takes the
 average closing price of March or September and reassigns it on the first business day of May and
@@ -570,9 +579,9 @@ as US Regulation SHO requires; an unmarked sell is a long sale. Only sells can b
 (`INVALID_SIDE`). A participant's position check applies to long sales only: a short sale is the
 broker's to locate, so it is neither checked nor held against the position.
 
-**The short sale price test** (Rule 201) starts when a trade, in continuous trading or an
+**The short sale price test** (Rule 201) starts when a trade ([last-sale eligible](#odd-lots-and-round-lots)), in continuous trading or an
 auction, is at least 10% below the previous close: the previous day's closing price (the
-closing auction price, else the last trade), and on the first day the instrument's reference
+closing auction price, else the last last-sale eligible trade), and on the first day the instrument's reference
 price. It can also be started by the operator (`restrictShortSales: XYZ`), as the listing
 market would. It applies for the rest of that day and the whole next trading day
 (`ShortSaleRestricted`, with the day it holds through; `/state` shows `shortSaleRestricted`).
@@ -637,8 +646,8 @@ unless an instrument sets `luld: 1` or `luld: 2` (the Plan's Tier 1 and Tier 2 N
 - **Reference price.** When continuous trading starts it is the auction price just determined
   (the opening, or a reopening), else the band that paused trading, else the reference price
   before, else the previous close; with none of these, the first trade. The auction print counts
-  as a trade. Then it is the mean of the trades of the last five minutes (each trade counts once,
-  whatever its size), rounded to the tick, once that is 1% or more away from it, but no sooner
+  as a trade. Then it is the mean of the last-sale eligible trades of the last five minutes (each
+  counts once, whatever its size; odd lots do not count), rounded to the tick, once that is 1% or more away from it, but no sooner
   than 30 seconds after the last change. A trade leaving the five-minute window can move it too.
   In a limit state it does not change; leaving one, it moves to the five-minute mean at once.
 - **Orders.** As at Nasdaq, a limit order (displayed or hidden) priced through a band rests at
@@ -716,7 +725,7 @@ amended in 2026): a large fall of the S&P 500 halts trading in every stock. Off 
 - **Level 3** halts for the rest of the day, at any time in regular trading hours (since December
   2026 the rules say trading resumes at 4:00 a.m. the next trading day; this venue has no early
   session, so the next day starts as usual). There is no closing auction: the instruments close as
-  they are, and the last trade of the day is the next day's previous close (the official closing
+  they are, and the last last-sale eligible trade of the day is the next day's previous close (the official closing
   price after a Level 3 halt is the last consolidated sale, per the NYSE and Cboe FAQs). Day orders expire at the close as usual; orders that crossed during the
   halt (GTC ones) stay crossed until the next opening auction, which also runs when the next day
   starts after the open (the instrument opens through it at the start instead of going straight
@@ -1122,8 +1131,15 @@ checks that equal seeds produce identical event logs.
   Cboe BZX Rules 11.1, 11.6, 11.23 (<https://cdn.cboe.com/resources/regulation/rule_book/BZX_Exchange_Rulebook.pdf>) and
   US Equities FIX (TimeInForce 5 GTX): <https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-equities-fix-specification.md>;
   SEC Rule 201 FAQ: <https://www.sec.gov/divisions/marketreg/rule201faq.htm>; LULD Amendment 27:
-  <https://www.sec.gov/files/rules/sro/nms/2026/34-106042.pdf>; CTS sale conditions (Form T):
-  <https://www.ctaplan.com/publicdocs/ctaplan/CTS_Pillar_Output_Specification.pdf>
+  <https://www.sec.gov/files/rules/sro/nms/2026/34-106042.pdf>; CTS sale conditions (Form T, odd
+  lot I): <https://www.ctaplan.com/publicdocs/ctaplan/CTS_Pillar_Output_Specification.pdf>
+- Odd lots and round lots: SEC Release 34-101070 (Rule 600(b)(93)):
+  <https://www.sec.gov/files/rules/final/2024/34-101070.pdf>; Nasdaq Rule 4756(c)(2)
+  (SR-NASDAQ-2018-096): <https://www.sec.gov/rules/sro/nasdaq/2018/34-84671.pdf>; UTP sale
+  conditions: <https://www.utpplan.com/DOC/UtpBinaryOutputSpec.pdf>; LULD Plan (Eligible Reported
+  Transactions): <https://www.luldplan.com>; NYSE Rules 7.36, 7.38 and 123C:
+  <https://www.nyse.com/publicdocs/nyse/regulation/nyse/NYSE_Rules.pdf>; compliance date order
+  34-105656: <https://public-inspection.federalregister.gov/2026-11997.pdf>
 - Binance Spot STP FAQ: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance order amend keep priority: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>

@@ -1473,7 +1473,7 @@ public final class Venue {
         }
     }
 
-    /** High, low and last price from the day's regular-hours trades that stand, at their current prices. */
+    /** High, low and last price from the day's last-sale eligible trades that stand, at their current prices. */
     private void recomputeHighLowLast(InstrumentState state) {
         state.high = null;
         state.low = null;
@@ -1625,7 +1625,7 @@ public final class Venue {
 
     /**
      * Why an order of {@code quantity} at {@code price} (null for none: valued at the last
-     * regular-hours trade, else the reference price) is over the participant's maximum notional.
+     * last-sale eligible trade, else the reference price) is over the participant's maximum notional.
      */
     private String notionalProblem(InstrumentState state, RiskLimits risk, long quantity, BigDecimal price) {
         if (risk.maxOrderNotional() == null) return null;
