@@ -71,6 +71,16 @@ final class SecurityStatusFeed {
             lastPhase.put(symbol, venue.phase(symbol));
             if (venue.phase(symbol) == Phase.CONTINUOUS) continuousToday.add(symbol);
         }
+        // A market-wide halt that escalates (Level 2 during Level 1, Level 3), or Level 3 over an operator
+        // halt, changes no phase of the instruments already halted, but their status text.
+        if (event instanceof Event.MarketWideHalt halt) {
+            for (String halted : venue.symbols()) {
+                if (venue.phase(halted) == Phase.HALTED && (venue.marketHalted(halted) || halt.level() == 3)) {
+                    publish(halted, venue, false);
+                }
+            }
+            return;
+        }
         // An interruption extended until resumed, or a Limit Up-Limit Down pause extended by five
         // minutes, changes no phase, but its end time does.
         if (event instanceof Event.VolatilityInterruption vi && (vi.endsAt() == null || "LULD".equals(vi.range()))
@@ -140,11 +150,12 @@ final class SecurityStatusFeed {
             case OPENING_CALL -> "Opening call: orders collect for the opening auction";
             case CONTINUOUS -> "Continuous trading";
             case CLOSING_CALL -> "Closing call: orders collect for the closing auction";
-            case HALTED -> !venue.marketHalted(symbol) ? "Halted: orders collect for a re-opening auction"
-                : venue.marketWideHaltEnds() == null
-                ? "Halted by the market-wide circuit breaker (Level " + venue.marketWideHalt() + ") for the rest of the day"
-                : "Halted by the market-wide circuit breaker (Level " + venue.marketWideHalt()
-                    + "): orders collect for a re-opening auction at " + limitforge.scenario.Json.time(venue.marketWideHaltEnds());
+            case HALTED -> venue.marketWideHalt() == 3
+                ? "Halted by the market-wide circuit breaker (Level 3) for the rest of the day"
+                : !venue.marketHalted(symbol) ? "Halted: orders collect for a re-opening auction"
+                : "Halted by the market-wide circuit breaker (Level " + venue.marketWideHalt() + "): orders collect for "
+                    + (venue.opensAfterMarketHalt(symbol) ? "the opening auction" : "a re-opening auction") + " at "
+                    + limitforge.scenario.Json.time(venue.marketWideHaltEnds());
             case VOLATILITY_INTERRUPTION -> {
                 LocalTime ends = venue.interruptionEnds(symbol);
                 yield "Volatility interruption: orders collect for an auction"

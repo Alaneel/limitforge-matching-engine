@@ -1952,17 +1952,48 @@ class ScenarioTest {
               - buy: {id: I1, by: MM, symbol: SPX, qty: 1, price: "4600.00"}
               - sell: {id: I2, by: FUND, symbol: SPX, qty: 1, price: "4600.00"}
               - buy: {id: X1, by: MM, symbol: XYZ, qty: 100, price: "50.00", tif: AT_THE_OPEN}
-              - sell: {id: X2, by: FUND, symbol: XYZ, qty: 100, price: "50.00"}
+              - sell: {id: X2, by: FUND, symbol: XYZ, qty: 200, price: "50.00"}
               - at: "09:30:00"
               - expect:
                   trades: [{symbol: SPX, price: "4600.00"}]
                   phase: {XYZ: HALTED}
                   events: [{type: MarketWideHalt, level: 1, endsAt: "09:45:00"}]
+              # Its opening auction is still to come: at-the-open orders are still accepted.
+              - {at: "09:31:00", buy: {id: X3, by: FUND2, symbol: XYZ, qty: 100, price: "50.00", tif: AT_THE_OPEN}}
+              - expect: {orders: {X3: NEW}}
               - at: "09:45:00"
               - expect:
-                  auction: {XYZ: {auction: OPENING, price: "50.00", volume: 100}}
+                  auction: {XYZ: {auction: OPENING, price: "50.00", volume: 200}}
                   stats: {XYZ: {open: "50.00"}}
+                  orders: {X3: FILLED}
             """);
+        // After a Level 3 halt no auction follows, so no indicative price is published; orders that
+        // crossed during it open through an auction the next day, even when that day starts after the open.
+        Scenario level3 = ScenarioParser.parse("""
+            venue: {start: "10:00:00", circuitBreaker: {index: SPX}}
+            instruments:
+              - {symbol: SPX, tick: "0.01", reference: "5000.00"}
+              - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+            steps:
+              - marketWideHalt: 3
+              - buy: {id: B, by: FUND, symbol: XYZ, qty: 10, price: "51.00", tif: GTC}
+              - sell: {id: S, by: MM, symbol: XYZ, qty: 10, price: "49.00", tif: GTC}
+              - at: "16:05:00"
+              - expect: {noTrades: true, phase: {XYZ: CLOSED}}
+              - nextDay: true
+              - expect:
+                  phase: {XYZ: CONTINUOUS}
+                  auction: {XYZ: {auction: OPENING, price: "50.00", volume: 10}}
+                  orders: {B: FILLED, S: FILLED}
+            """, null);
+        ScenarioRunner.Result result = ScenarioRunner.run(level3);
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        boolean halted = false;
+        for (Event event : result.venue().events()) {
+            if (event instanceof Event.MarketWideHalt) halted = true;
+            if (event instanceof Event.DayStarted) halted = false;
+            assertFalse(halted && event instanceof Event.AuctionIndication, "indication during a Level 3 halt: " + event);
+        }
     }
 
     @Test
@@ -1985,6 +2016,22 @@ class ScenarioTest {
               - expect: {phase: {AAA: HALTED, BBB: CONTINUOUS}}
               - resume: AAA
               - expect: {phase: {AAA: CONTINUOUS}}
+            """);
+        // A Limit Up-Limit Down pause interrupted by the halt keeps its band as the reference when the
+        // re-opening does not trade, as its own reopening would.
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - sell: {id: S, by: MM, qty: 100, price: "40.00"}
+              - at: "10:00:15"
+              - expect: {phase: VOLATILITY_INTERRUPTION}
+              - {at: "10:01:00", marketWideHalt: 1}
+              - expect: {phase: HALTED}
+              - at: "10:16:00"
+              - expect:
+                  phase: CONTINUOUS
+                  events: [{type: PriceBand, reference: "47.50", lower: "45.13", upper: "49.88"}]
             """);
         ScenarioRunner.Result again = ScenarioRunner.run(ScenarioParser.parse(head + """
               - marketWideHalt: {level: 2}

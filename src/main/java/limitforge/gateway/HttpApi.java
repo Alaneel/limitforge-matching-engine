@@ -208,7 +208,8 @@ final class HttpApi {
         node.put("closingCall", Json.time(venue.schedule().closingCall()));
         node.put("close", Json.time(venue.schedule().close()));
         node.put("lastSeq", venue.lastSeq());
-        if (venue.marketWideHalt() != 0) { // a market-wide circuit breaker halt in effect
+        // A market-wide circuit breaker halt in effect (a Level 3 halt ends with the close).
+        if (venue.marketWideHalt() != 0 && venue.sessionPhase() != limitforge.core.Phase.CLOSED) {
             ObjectNode halt = node.putObject("marketWideHalt");
             halt.put("level", venue.marketWideHalt());
             halt.set("endsAt", Json.toNode(venue.marketWideHaltEnds()));

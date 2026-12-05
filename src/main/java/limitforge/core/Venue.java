@@ -945,12 +945,26 @@ public final class Venue {
             state.uncrossPrice = null;
             state.pauseBand = null;
             state.luldPause = false;
-            changePhase(state, schedulePhase);
+            if (schedulePhase == Phase.CONTINUOUS && crossed(state)) {
+                // A Level 3 halt left the book crossed (no closing auction), and the day starts after the
+                // open: the instrument opens through the opening auction it would otherwise skip.
+                changePhase(state, Phase.OPENING_CALL);
+                if (auction(state, AuctionType.OPENING)) changePhase(state, Phase.CONTINUOUS);
+            } else {
+                changePhase(state, schedulePhase);
+            }
             restoreShortSales(state);
             publishMarketData(state);
         }
         for (FlowState flow : flows) flow.next = firstTick(flow.spec);
         sessionChanged();
+    }
+
+    /** Whether the best bid is at or above the best offer (hidden orders included). */
+    private static boolean crossed(InstrumentState state) {
+        BigDecimal bid = state.book.bestPrice(Side.BUY);
+        BigDecimal ask = state.book.bestPrice(Side.SELL);
+        return bid != null && ask != null && bid.compareTo(ask) >= 0;
     }
 
     /** A flow's first tick of the day, one interval after the start; null if that is past midnight. */
@@ -1025,9 +1039,15 @@ public final class Venue {
         haltMarket(level, null, null);
     }
 
-    /** The level of the market-wide circuit breaker halt in effect: 0 if none. */
+    /** The level of the market-wide circuit breaker halt in effect: 0 if none. A Level 3 halt stays until the next day starts. */
     public int marketWideHalt() {
         return marketHalt;
+    }
+
+    /** Whether the symbol, halted by the market-wide circuit breaker before it opened, opens through the opening auction when the halt ends. */
+    public boolean opensAfterMarketHalt(String symbol) {
+        InstrumentState state = state(symbol);
+        return state.marketHalted && state.resumeAuction == AuctionType.OPENING;
     }
 
     /** Whether the symbol is halted by the market-wide circuit breaker (not only by the operator). */
@@ -1102,6 +1122,7 @@ public final class Venue {
         }
         emit(new Event.MarketWideHalt(seq(), now, level, config.circuitBreakerIndex(), price, previousClose, marketHaltEnds));
         for (InstrumentState state : states.values()) {
+            if (level == 3) state.lastIndication = null; // no auction follows a Level 3 halt
             if (state.halted || state.phase == Phase.CLOSED) continue;
             // An instrument that has not opened yet (the opening auction is still to run, or a volatility
             // interruption is extending it) opens after the halt.
@@ -1110,8 +1131,7 @@ public final class Venue {
                 ? AuctionType.OPENING : AuctionType.REOPENING;
             state.interruptionEnds = null;
             state.interrupted = null;
-            state.luldPause = false;
-            state.pauseBand = null;
+            state.luldPause = false; // its band stays: the reference if the re-opening does not trade
             state.halted = true;
             state.marketHalted = true;
             changePhase(state, Phase.HALTED);
@@ -2435,7 +2455,8 @@ public final class Venue {
 
     private void publishMarketData(InstrumentState state) {
         publishTop(state);
-        if (state.phase.isCall()) publishIndication(state);
+        // After a Level 3 halt no auction follows: nothing to indicate.
+        if (state.phase.isCall() && !(state.phase == Phase.HALTED && marketHalt == 3)) publishIndication(state);
     }
 
     private void publishBookTop(InstrumentState state) {
@@ -2648,7 +2669,8 @@ public final class Venue {
             case IOC, FOK -> phase == Phase.CONTINUOUS ? null
                 : request.timeInForce() + " orders are only accepted in continuous trading (now " + phase + ")";
             case AT_THE_OPEN -> phase == Phase.OPENING_CALL
-                || (phase == Phase.VOLATILITY_INTERRUPTION && state.interrupted == AuctionType.OPENING) ? null
+                || (phase == Phase.VOLATILITY_INTERRUPTION && state.interrupted == AuctionType.OPENING)
+                || (phase == Phase.HALTED && state.resumeAuction == AuctionType.OPENING) ? null
                 : "At-the-open orders are only accepted during the opening call (now " + phase + ")";
             default -> null;
         };
