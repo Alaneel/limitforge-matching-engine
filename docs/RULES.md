@@ -283,10 +283,11 @@ unless an instrument sets `dynamicRangePercent` and/or `staticRangePercent`.
 - **Interaction with the schedule.** If the closing call starts during an interruption, the
   instrument switches to the closing call (§9.2.1). If the interruption was extending the opening
   auction, that auction never takes place, so its at-the-open orders are cancelled
-  (`AUCTION_REMAINDER`); at-the-open orders are accepted until then. While an interruption
-  extends the closing auction past the scheduled close, the instrument still accepts orders,
-  amends and cancels as in any call phase (IOC and FOK are rejected); background flow stops at
-  the scheduled close. At one instant, expiries happen first, then
+  (`AUCTION_REMAINDER`); at-the-open orders are accepted until then, unless the venue's entry
+  cutoff has passed ([Auction cutoffs](#auction-cutoffs)). While an interruption extends the
+  closing auction past the scheduled close, the instrument still accepts orders, amends and
+  cancels as in any call phase (IOC and FOK are rejected), except that at-the-close orders keep
+  their cutoffs; background flow stops at the scheduled close. At one instant, expiries happen first, then
   phase changes, then the end of an interruption, then Limit Up-Limit Down checks, then background flow.
 - Every interruption, and every extension, is a `VolatilityInterruption` event with the price that
   left the range, which range (`DYNAMIC` or `STATIC`), its reference price and bounds, and when
@@ -351,6 +352,15 @@ moves them too):
   refused with `TOO_LATE` (FIX CxlRejReason 0, too late to cancel), a quantity decrease included:
   none of these markets allows one. The owner's mass cancel leaves such orders working; the
   venue's own cancels (cancel-on-disconnect, the operator's) still remove them.
+- In the [pre-market session](#extended-hours) a regular-hours order waits for the opening
+  auction, so the opening cutoffs apply to it as well: a new regular-hours market order is
+  rejected from the market-on-open cutoff, and a held regular-hours order cannot be cancelled or
+  replaced from the on-open cancel cutoff (Cboe BZX 11.23(b); Nasdaq Rule 4752 suspends cancels
+  and modifies of Market Hours orders from 9:25). Regular-hours limit orders are still accepted,
+  and orders eligible for extended hours are not affected.
+- A lock lasts until the auction takes place. If a volatility interruption or a halt extends the
+  opening or closing auction, at-the-open or at-the-close orders stay locked and new ones stay
+  rejected, for as long as it lasts (Cboe: "until the Opening Auction has concluded").
 - `GET /state` shows today's cutoff times.
 - For a US-style day put the closing auction at the close of continuous trading
   (`closingCall` = `close`, for example both 16:00): auction-only orders then wait, hidden, until
@@ -360,8 +370,12 @@ Simplifications: NYSE accepts MOC and LOC orders after 3:50 on the side opposite
 significant imbalance, and Arca those that reduce the imbalance; Nasdaq accepts late LOC orders
 between 3:55 and 3:58, re-priced to its reference price, and allows cancels to correct a
 "legitimate error" until 3:58; Nasdaq answers a full cancel in the late period with Cancel
-Pending (cancelled after the cross); Cboe has late-limit-on-close orders. None of this is
-modelled. Imbalance-only orders do not exist here.
+Pending (cancelled after the cross), and accepts late limit-on-open orders between 9:28 and
+9:29:30; Cboe has late-limit-on-close orders, lets a held regular-hours limit order be modified
+(not cancelled) after 9:28, and lets auction orders be cancelled when a stock is halted between
+3:50 and 4:00 for its volatility closing auction. None of this is modelled. The owner's mass
+cancel does not say that some orders stayed working: its report counts only the orders it
+cancelled. Imbalance-only orders do not exist here.
 
 ## Self-trade prevention
 
@@ -550,7 +564,7 @@ amended in 2026): a large fall of the S&P 500 halts trading in every stock. Off 
   in a volatility interruption or a Limit Up-Limit Down pause (whose auction gives way to the
   re-opening after the halt), or before its opening auction if the opening print itself
   triggered the halt (it still accepts at-the-open orders then, as NYSE accepts MOO and LOO
-  orders during a halt). Orders are accepted and collect for the re-opening, as in any halt;
+  orders during a halt, unless the venue's [auction cutoffs](#auction-cutoffs) say otherwise). Orders are accepted and collect for the re-opening, as in any halt;
   midpoint pegs and post-only orders are cancelled as at any call phase. The operator cannot
   resume an instrument during the halt; one the operator had halted before stays halted
   afterwards, until resumed.

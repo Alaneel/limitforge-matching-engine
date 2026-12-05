@@ -190,7 +190,7 @@ final class HttpApi {
                 + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
-            "GET  /state     trading day, time, today's closing call and close, any market-wide halt, phases, reference prices",
+            "GET  /state     trading day, time, today's closing call and close, auction cutoffs, any market-wide halt, phases, reference prices",
             "GET  /book/{symbol}",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
@@ -204,7 +204,7 @@ final class HttpApi {
         if (before != null) node.put(key, Json.time(limitforge.core.AuctionCutoffs.at(before, auction)));
     }
 
-        private static ObjectNode state(Venue venue) {
+    private static ObjectNode state(Venue venue) {
         ObjectNode node = Json.object();
         node.put("day", venue.day());
         node.put("time", Json.time(venue.now()));

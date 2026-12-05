@@ -2859,25 +2859,40 @@ public final class Venue {
                 market ? cutoffs.marketOnOpen() : cutoffs.limitOnOpen(), schedule().open(), "opening", "accepted");
             case AT_THE_CLOSE -> late(market ? "Market-on-close" : "Limit-on-close",
                 market ? cutoffs.marketOnClose() : cutoffs.limitOnClose(), schedule().close(), "closing", "accepted");
-            default -> null;
+            // In the pre-market session a regular-hours order waits for the opening auction, so a
+            // market order is a market-on-open order in all but name (Cboe BZX 11.23(b)).
+            default -> market && !request.extendedHours() && states.get(request.symbol()).phase == Phase.PRE_MARKET
+                ? late("Regular-hours market", cutoffs.marketOnOpen(), schedule().open(), "opening", "accepted")
+                : null;
         };
     }
 
-    /** Why an at-the-open or at-the-close order can no longer be cancelled or replaced (the venue's cutoffs); null if it can. */
+    /**
+     * Why an order can no longer be cancelled or replaced (the venue's cutoffs); null if it can.
+     * At-the-open and at-the-close orders are locked before their auction, and so are regular-hours
+     * orders held in the pre-market session for the opening auction (Nasdaq Rule 4752, Cboe BZX 11.23(b)).
+     */
     private String cancelCutoff(Order order) {
         AuctionCutoffs cutoffs = config.auctionCutoffs();
         return switch (order.tif) {
             case AT_THE_OPEN -> late("At-the-open", cutoffs.cancelOnOpen(), schedule().open(), "opening", "cancelled or replaced");
             case AT_THE_CLOSE -> late("At-the-close", cutoffs.cancelOnClose(), schedule().close(), "closing", "cancelled or replaced");
-            default -> null;
+            default -> order.held && !order.extendedHours && states.get(order.symbol).phase == Phase.PRE_MARKET
+                ? late("Regular-hours", cutoffs.cancelOnOpen(), schedule().open(), "opening", "cancelled or replaced")
+                : null;
         };
     }
 
     private String late(String what, java.time.Duration before, LocalTime auction, String which, String done) {
         LocalTime cutoff = AuctionCutoffs.at(before, auction);
         if (cutoff == null || now.isBefore(cutoff)) return null;
-        return what + " orders are not " + done + " from " + clock(cutoff) + ", "
-            + minutes(before) + " before the " + which + " auction at " + clock(auction);
+        String text = what + " orders are not " + done;
+        if (before.isZero()) return text + " at the " + which + " auction at " + clock(auction);
+        // A cutoff longer than the time since midnight applies all day: its length would mislead.
+        if (cutoff.equals(LocalTime.MIDNIGHT) && before.toNanos() >= auction.toNanoOfDay()) {
+            return text + " on the day of the " + which + " auction at " + clock(auction);
+        }
+        return text + " from " + clock(cutoff) + ", " + length(before) + " before the " + which + " auction at " + clock(auction);
     }
 
     /** 15:50:00, or 15:59:59.500 with a fraction of a second. */
@@ -2886,10 +2901,17 @@ public final class Venue {
         return time.getNano() == 0 ? text : text + String.format(".%03d", time.getNano() / 1_000_000);
     }
 
-    private static String minutes(java.time.Duration duration) {
-        long seconds = duration.toSeconds();
-        if (seconds % 60 == 0) return seconds / 60 + (seconds == 60 ? " minute" : " minutes");
-        return seconds + (seconds == 1 ? " second" : " seconds");
+    /** 10 minutes, 90 seconds, 1.5 seconds or 500 milliseconds. */
+    static String length(java.time.Duration duration) {
+        long millis = duration.toMillis();
+        if (millis % 60_000 == 0) return plural(millis / 60_000, "minute");
+        if (millis % 1000 == 0) return plural(millis / 1000, "second");
+        if (millis < 1000) return plural(millis, "millisecond");
+        return java.math.BigDecimal.valueOf(millis, 3).stripTrailingZeros().toPlainString() + " seconds";
+    }
+
+    private static String plural(long count, String unit) {
+        return count + " " + unit + (count == 1 ? "" : "s");
     }
 
     private OrderView reject(NewOrder request, RejectCode code, String text) {

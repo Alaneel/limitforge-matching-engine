@@ -1997,6 +1997,68 @@ class ScenarioTest {
     }
 
     @Test
+    void regularHoursOrdersHeldInThePreMarketFollowTheOpeningCutoffs() {
+        // Cboe BZX: regular-hours market orders until 9:28, and no cancels of orders for the open from 9:28.
+        passes("""
+            venue: {start: "09:00:00", preMarket: "04:00:00", cutoffs: CBOE}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: LIM, by: A, qty: 100, price: "50.00"}
+              - buy: {id: LIM2, by: A, qty: 10, price: "49.00"}
+              - buy: {id: EXT, by: A, qty: 10, price: "48.00", extendedHours: true}
+              - sell: {id: S1, by: B, qty: 100, price: "50.00"}
+              - {at: "09:27:59", cancel: {id: LIM2, by: A}}
+              - {at: "09:28:00", buy: {id: MKT, by: A, qty: 10}}
+              - cancel: {id: LIM, by: A}
+              - amend: {id: LIM, by: A, qty: 90}
+              - cancelAll: {by: A, reason: MASS_CANCEL}
+              - buy: {id: LIM3, by: A, qty: 10, price: "49.00"}
+              - expect:
+                  rejects: [{id: MKT, code: TOO_LATE, text: "Regular-hours market orders are not accepted from 09:28:00, 2 minutes before the opening auction at 09:30:00"}]
+                  events:
+                    - {type: CancelRejected, code: TOO_LATE, text: "Regular-hours orders are not cancelled or replaced from 09:28:00, 2 minutes before the opening auction at 09:30:00"}
+                    - {type: CancelRejected, responseTo: REPLACE, code: TOO_LATE}
+                  orders: {LIM: {status: NEW, qty: 100, held: true}, LIM2: CANCELLED, EXT: CANCELLED, LIM3: NEW}
+              - at: "09:30:00"
+              - expect: {phase: CONTINUOUS, auction: {auction: OPENING, volume: 100}, orders: {LIM: FILLED}}
+              - cancel: {id: LIM3, by: A}
+              - expect: {orders: {LIM3: CANCELLED}}
+            """);
+    }
+
+    @Test
+    void cutoffTextSaysHowLongBeforeTheAuctionExactly() {
+        passes("""
+            venue:
+              start: "15:59:00"
+              closingCall: "16:00:00"
+              close: "16:00:00"
+              cutoffs: {marketOnClose: 1500ms, limitOnClose: 500ms}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: LOC0, by: A, qty: 10, price: "50.00", tif: ATC}
+              - {at: "15:59:58.500", buy: {id: MOC, by: A, qty: 10, tif: ATC}}
+              - {at: "15:59:59.500", buy: {id: LOC, by: A, qty: 10, price: "50.00", tif: ATC}}
+              - expect:
+                  rejects:
+                    - {id: MOC, code: TOO_LATE, text: "Market-on-close orders are not accepted from 15:59:58.500, 1.5 seconds before the closing auction at 16:00:00"}
+                    - {id: LOC, code: TOO_LATE, text: "Limit-on-close orders are not accepted from 15:59:59.500, 500 milliseconds before the closing auction at 16:00:00"}
+            """);
+        // A cutoff longer than the morning applies from midnight: its length is left out.
+        passes("""
+            venue: {start: "09:00:00", cutoffs: {marketOnOpen: "20:00:00", limitOnOpen: 90s}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: MOO, by: A, qty: 10, tif: OPG}
+              - {at: "09:28:30", buy: {id: LOO, by: A, qty: 10, price: "50.00", tif: OPG}}
+              - expect:
+                  rejects:
+                    - {id: MOO, code: TOO_LATE, text: "Market-on-open orders are not accepted on the day of the opening auction at 09:30:00"}
+                    - {id: LOO, code: TOO_LATE, text: "Limit-on-open orders are not accepted from 09:28:30, 90 seconds before the opening auction at 09:30:00"}
+            """);
+    }
+
+    @Test
     void auctionOnlyOrdersHaveEntryAndCancelCutoffs() {
         // Nasdaq: MOO/LOO until 9:28, cancels until 9:25; MOC until 3:55, LOC until 3:58, cancels until 3:50.
         passes("""
