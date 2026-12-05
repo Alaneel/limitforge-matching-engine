@@ -29,7 +29,7 @@ import limitforge.core.VenueConfig;
 /** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
 public final class ScenarioParser {
     private static final Set<String> ACTIONS = Set.of(
-        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "marketWideHalt", "bust", "correct", "nextDay", "failNext", "cancelAll", "expect");
+        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "marketWideHalt", "bust", "correct", "nextDay", "failNext", "cancelAll", "block", "unblock", "expect");
 
     private ScenarioParser() {
     }
@@ -282,7 +282,8 @@ public final class ScenarioParser {
                 builder.participant(Participant.of(node.asText()));
                 continue;
             }
-            checkKeys(node, path, Set.of("id", "stpGroup", "stp", "positionCheck", "currencies", "maxOrderQty", "maxMessagesPerSecond", "positions"));
+            checkKeys(node, path, Set.of("id", "stpGroup", "stp", "positionCheck", "currencies", "maxOrderQty", "maxMessagesPerSecond", "positions",
+                "risk"));
             Set<String> currencies = new LinkedHashSet<>();
             node.path("currencies").forEach(c -> currencies.add(c.asText()));
             Map<String, Long> positions = new TreeMap<>();
@@ -295,7 +296,8 @@ public final class ScenarioParser {
                 currencies,
                 node.path("maxOrderQty").asLong(0),
                 positions,
-                node.path("maxMessagesPerSecond").asInt(0)));
+                node.path("maxMessagesPerSecond").asInt(0),
+                risk(node.path("risk"), path + ".risk")));
         }
         JsonNode flows = root.path("flows");
         if (!flows.isMissingNode() && !flows.isNull() && !flows.isArray()) {
@@ -358,7 +360,8 @@ public final class ScenarioParser {
                     throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
                         Map.ofEntries(Map.entry("buy", 1), Map.entry("sell", 1), Map.entry("cancel", 1), Map.entry("amend", 1),
                             Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("restrictShortSales", 1), Map.entry("marketWideHalt", 1), Map.entry("bust", 1), Map.entry("correct", 1), Map.entry("nextDay", 1),
-                            Map.entry("failNext", 1), Map.entry("cancelAll", 1), Map.entry("expect", 1))).keySet()));
+                            Map.entry("failNext", 1), Map.entry("cancelAll", 1), Map.entry("block", 1), Map.entry("unblock", 1),
+                            Map.entry("expect", 1))).keySet()));
                 }
                 if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
                 action = key;
@@ -489,12 +492,51 @@ public final class ScenarioParser {
                     node.hasNonNull("symbol") ? node.get("symbol").asText() : null,
                     side.isMissingNode() ? null : parseEnum(limitforge.core.Side.class, side.asText(), path + ".side"));
             }
+            case "block" -> {
+                // block: ALGO (the kill switch, orders stay), or block: {by: ALGO, cancel: true}
+                if (node.isTextual()) return new Command.Block(node.asText(), false);
+                if (!node.isObject()) throw new ScenarioException(path + ": expected a participant, or {by: ALGO, cancel: true}");
+                checkKeys(node, path, Set.of("by", "cancel"));
+                return new Command.Block(required(node, "by", path).asText(), node.path("cancel").asBoolean(false));
+            }
+            case "unblock" -> {
+                if (node.isTextual()) return new Command.Unblock(node.asText());
+                if (!node.isObject()) throw new ScenarioException(path + ": expected a participant, or {by: ALGO}");
+                checkKeys(node, path, Set.of("by"));
+                return new Command.Unblock(required(node, "by", path).asText());
+            }
             case "expect" -> {
                 if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping");
                 checkKeys(node, path, Expectations.KEYS);
                 return new Command.Expect(node);
             }
             default -> throw new IllegalStateException(action);
+        }
+    }
+
+    /**
+     * participants[].risk: {maxOrderNotional: "1000000", creditLimit: "5000000", cancelOnBreach: true,
+     * maxDuplicates: 3, duplicateWindow: 1s, restrictedSymbols: [XYZ]}.
+     */
+    static limitforge.core.RiskLimits risk(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {creditLimit: \"1000000\"}");
+        checkKeys(node, path, Set.of("maxOrderNotional", "creditLimit", "cancelOnBreach", "maxDuplicates", "duplicateWindow",
+            "restrictedSymbols"));
+        JsonNode symbols = node.path("restrictedSymbols");
+        if (!symbols.isMissingNode() && !symbols.isArray()) throw new ScenarioException(path + ".restrictedSymbols: expected a list");
+        Set<String> restricted = new LinkedHashSet<>();
+        symbols.forEach(symbol -> restricted.add(symbol.asText()));
+        JsonNode duplicates = node.path("maxDuplicates");
+        if (!duplicates.isMissingNode() && !duplicates.canConvertToInt()) {
+            throw new ScenarioException(path + ".maxDuplicates: expected a whole number");
+        }
+        try {
+            return new limitforge.core.RiskLimits(decimal(node.path("maxOrderNotional"), path + ".maxOrderNotional"),
+                decimal(node.path("creditLimit"), path + ".creditLimit"), node.path("cancelOnBreach").asBoolean(false),
+                duplicates.asInt(0), duration(node.path("duplicateWindow"), path + ".duplicateWindow"), restricted);
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException(path + ": " + e.getMessage(), e);
         }
     }
 

@@ -158,8 +158,9 @@ special days.
   exception: they are at the exact midpoint, one decimal more than the tick when both quotes are
   in one band, more across a band edge (0.9999 / 1.01 gives 1.00495).
 - Admission checks, in order: known participant, message throttle (`THROTTLED`), ClOrdID present and unused, known symbol, side,
-  injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
-  within the collar around the reference price; a peg's limit is optional), currency permitted, maximum order quantity,
+  a blocked participant (`BLOCKED`), a restricted symbol (`RESTRICTED_SYMBOL`), injected faults (`failNext`), quantity a positive multiple of the lot and at most 10¹², price (positive, on tick,
+  within the collar around the reference price; a peg's limit is optional), currency permitted, maximum order quantity, the
+  participant's risk limits (`EXCEEDS_MAX_NOTIONAL`, `DUPLICATE_ORDER`, `CREDIT_LIMIT`),
   iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), post-only order type
   (`INVALID_POST_ONLY`), GTD expiry (`INVALID_EXPIRE_TIME`), midpoint peg time in force (`INVALID_TIME_IN_FORCE`),
   phase/TIF compatibility (`MARKET_CLOSED` after the close;
@@ -430,6 +431,49 @@ protection takes the threshold from the NBBO across all markets and, after the 2
 the check with a zero bid; Cboe's crossed-market limit (5¢ or 0.5% through a crossed protected
 quote) has no meaning on one venue. Exchanges report these with their own codes (Nasdaq cancel
 reason `K`, NYSE `Rxxx` Text codes); here the reasons are the codes above.
+
+## Pre-trade risk controls
+
+US equity exchanges offer members optional pre-trade risk settings and a kill switch (Nasdaq
+Equity 6 Sections 3 and 5, Cboe BZX Rule 11.13 Interpretation .01, NYSE Rule 7.19). A
+participant's `risk` settings here:
+
+- **Maximum order notional** (`maxOrderNotional`): an order whose limit price (for an order without
+  one, the last regular-hours trade, else the reference price) times quantity is over it is rejected
+  `EXCEEDS_MAX_NOTIONAL` (FIX OrdRejReason 3), and so is a replace that would take it there.
+- **Credit limit** (`creditLimit`): the participant's exposure is the notional of its working
+  orders (booked price times leaves quantity; orders without a price, such as market orders, count
+  nothing) plus everything it executed today, buys and sells alike, at the trade prices (busts and
+  corrections do not change it). A new order, or a replace that adds notional, that would take the
+  exposure over the limit is rejected `CREDIT_LIMIT` (OrdRejReason 3; an OrderCancelReject for a
+  replace). If the exposure goes over the limit anyway (a market order's executions, an order
+  re-priced by the venue), the participant is blocked as soon as the operation that did it is done
+  (a `ParticipantBlocked` event with reason `CREDIT_LIMIT`, the exposure and the limit), and with
+  `cancelOnBreach` its working orders are cancelled (`RISK_LIMIT`, FIX ExecType 4 with that Text),
+  except auction-only orders past their cancel cutoff, which still go into their auction (as at
+  Nasdaq). Executions count from zero each trading day; open orders carry over; a block stays until
+  `unblock`, and unblocking while the exposure is still over the limit blocks again at once (Cboe:
+  raise the limit instead).
+- **Duplicates** (`maxDuplicates`, `duplicateWindow`): as NYSE counts them, an order with the same
+  symbol, side, price and quantity as the participant's previous order on that side, within the
+  window (default one second) of it, is a duplicate; after `maxDuplicates` of them in a row, the
+  next are rejected `DUPLICATE_ORDER` until a different order, or a pause longer than the window,
+  starts a new run. Rejected duplicates count too.
+- **Restricted symbols** (`restrictedSymbols`): orders in them are rejected `RESTRICTED_SYMBOL`.
+- **Kill switch** (`block` / `unblock` steps, also through `POST /steps`): new orders and replaces
+  from a blocked participant are rejected `BLOCKED`; cancels and mass cancels are still accepted.
+  `block: {by: ALGO, cancel: true}` also cancels its working orders (`KILL_SWITCH`), except
+  auction-only orders past their cancel cutoff.
+- `GET /state` lists blocked participants with the reason and their exposure.
+
+Simplifications: the exchanges measure several credit figures (executed only, open plus executed,
+net as well as gross; Nasdaq and NYSE per MPID, Cboe also per risk group) and alert at 50% to 90% of
+a limit; here there is one gross figure per participant, and no alerts. Nasdaq's duplicate check is
+time-based without saying which fields count; Cboe's has no time window. Settings such as maximum
+open orders, percentage of average daily volume, order type restrictions and locate requirements
+are not modelled; the message throttle and limit order price protection are elsewhere
+(`maxMessagesPerSecond`, [Price protection](#price-protection)). The kill switch is a venue
+operation here, not a FIX message (Nasdaq uses a proprietary PurgeRequest, Cboe a Purge Port).
 
 ## Self-trade prevention
 
@@ -779,7 +823,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | replaced | ExecutionReport | ExecType=5, OrigClOrdID |
 | cancelled | ExecutionReport | ExecType=4, Text = reason |
 | expired | ExecutionReport | ExecType=C |
-| rejected | ExecutionReport | ExecType=8, OrdRejReason (1 unknown symbol, 2 market closed, 3 over the size limit, 4 too late to enter: past an auction cutoff, 6 duplicate ClOrdID, 13 bad quantity, 99 other, such as `PRICE_PROTECTION`), Text = code and explanation |
+| rejected | ExecutionReport | ExecType=8, OrdRejReason (1 unknown symbol, 2 market closed, 3 over a limit: quantity, notional or credit, 4 too late to enter: past an auction cutoff, 6 duplicate ClOrdID, 13 bad quantity, 99 other, such as `PRICE_PROTECTION`), Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late: the order is done, or an auction-only order past its cancel cutoff; 1 unknown order, 6 duplicate ClOrdID) |
 | good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |

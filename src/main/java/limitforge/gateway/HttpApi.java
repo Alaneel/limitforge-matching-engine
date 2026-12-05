@@ -184,13 +184,13 @@ final class HttpApi {
         node.put("version", limitforge.cli.Main.VERSION);
         ArrayNode routes = node.putArray("routes");
         for (String route : List.of(
-            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, restrictShortSales, marketWideHalt, bust, correct, nextDay, failNext, cancelAll, expect, at)",
+            "POST /steps     one step, a list of steps, or {steps: [...]} in scenario syntax (buy, sell, cancel, amend, halt, resume, restrictShortSales, marketWideHalt, block, unblock, bust, correct, nextDay, failNext, cancelAll, expect, at)",
             "POST /clock     {to: \"HH:MM:SS\"} — advance virtual time (manual clock)",
             "POST /faults    {by, ackDelayMs?, rejectNext?, text?, dropNext?, duplicateNext?, gapNext?, pendingStates?, disconnect?} — delay FIX"
                 + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
-            "GET  /state     trading day, time, today's closing call and close, auction cutoffs, price protection, any market-wide halt, phases, reference prices",
+            "GET  /state     trading day, time, today's closing call and close, auction cutoffs, price protection, blocked participants, any market-wide halt, phases, reference prices",
             "GET  /book/{symbol}",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
@@ -241,6 +241,16 @@ final class HttpApi {
             ObjectNode bands = node.putObject("priceProtection");
             putBand(bands, "marketCollar", protection.marketCollar());
             putBand(bands, "limitProtection", protection.limitProtection());
+        }
+        // Participants whose order entry is blocked (credit limit breached, or the kill switch), with their exposure.
+        ObjectNode blockedNode = null;
+        for (String id : venue.participantIds()) {
+            String reason = venue.blockedReason(id);
+            if (reason == null) continue;
+            if (blockedNode == null) blockedNode = node.putObject("blocked");
+            ObjectNode entry = blockedNode.putObject(id);
+            entry.put("reason", reason);
+            entry.put("exposure", venue.exposure(id).toPlainString());
         }
         node.put("lastSeq", venue.lastSeq());
         // A market-wide circuit breaker halt in effect (a Level 3 halt ends with the close).

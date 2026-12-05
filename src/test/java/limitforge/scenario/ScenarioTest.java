@@ -112,7 +112,7 @@ class ScenarioTest {
     void writtenScenariosReadBackToTheSameEvents() {
         for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
             "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml", "examples/multi-day.yaml",
-            "examples/price-protection.yaml")) {
+            "examples/price-protection.yaml", "examples/risk-controls.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);
@@ -2058,6 +2058,105 @@ class ScenarioTest {
               - expect:
                   rejects: [{id: B1, code: PRICE_PROTECTION, text: "Buy price 22.00 is 2.00 (the greater of 10% and 0.15) or more above the previous close 20.00: limit order price protection allows up to 21.99"}]
                   trades: [{price: "21.99", qty: 10}, {price: "30.00", qty: 10}]
+            """);
+    }
+
+    @Test
+    void riskLimitsRejectLargeDuplicateAndRestrictedOrders() {
+        passes("""
+            venue: {start: "10:00:00", open: "09:30:00"}
+            participants:
+              - {id: ALGO, risk: {maxOrderNotional: "10000", maxDuplicates: 2, duplicateWindow: 1s, restrictedSymbols: [ABC]}}
+            instruments:
+              - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+              - {symbol: ABC, tick: "0.01", reference: "10.00"}
+            steps:
+              - buy: {id: N1, by: ALGO, symbol: XYZ, qty: 200, price: "50.00"}
+              - buy: {id: N2, by: ALGO, symbol: XYZ, qty: 201, price: "50.00"}
+              - buy: {id: M1, by: ALGO, symbol: XYZ, qty: 300}
+              - buy: {id: R1, by: ALGO, symbol: ABC, qty: 1, price: "10.00"}
+              - buy: {id: D1, by: ALGO, symbol: XYZ, qty: 10, price: "49.00"}
+              - buy: {id: D2, by: ALGO, symbol: XYZ, qty: 10, price: "49.00"}
+              - buy: {id: D3, by: ALGO, symbol: XYZ, qty: 10, price: "49.00"}
+              - buy: {id: D4, by: ALGO, symbol: XYZ, qty: 10, price: "49.00"}
+              - {at: "10:00:00.900", buy: {id: D5, by: ALGO, symbol: XYZ, qty: 10, price: "49.00"}}
+              - {at: "10:00:02", buy: {id: D6, by: ALGO, symbol: XYZ, qty: 10, price: "49.00"}}
+              - expect:
+                  rejects:
+                    - {id: N2, code: EXCEEDS_MAX_NOTIONAL, text: "Order notional 10050.00 exceeds the limit of 10000"}
+                    - {id: M1, code: EXCEEDS_MAX_NOTIONAL, text: "Order notional 15000.00 (at 50.00) exceeds the limit of 10000"}
+                    - {id: R1, code: RESTRICTED_SYMBOL, text: "ABC is on ALGO's restricted list"}
+                    - {id: D4, code: DUPLICATE_ORDER, text: "Duplicate 3 in a row (same symbol, side, price and quantity within 1 second): at most 2 allowed"}
+                    - {id: D5, code: DUPLICATE_ORDER}
+                  orders: {N1: NEW, D1: NEW, D2: NEW, D3: NEW, D6: NEW}
+            """);
+    }
+
+    @Test
+    void aCreditLimitBreachBlocksOrderEntryAndCancelsOpenOrders() {
+        passes("""
+            venue: {start: "10:00:00", open: "09:30:00"}
+            participants:
+              - {id: ALGO, risk: {creditLimit: "10000", cancelOnBreach: true}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: B1, by: ALGO, qty: 100, price: "50.00"}
+              - buy: {id: B2, by: ALGO, qty: 100, price: "51.00"}
+              - amend: {id: B1, by: ALGO, qty: 201}
+              - expect:
+                  rejects: [{id: B2, code: CREDIT_LIMIT, text: "Exposure 10100.00 (open orders and today's executions 5000.00, plus 5100.00) would exceed the credit limit of 10000"}]
+                  events: [{type: CancelRejected, responseTo: REPLACE, code: CREDIT_LIMIT}]
+              # Executions count instead of the open order they fill.
+              - sell: {id: S1, by: MM, qty: 100, price: "50.00"}
+              - buy: {id: B3, by: ALGO, qty: 80, price: "52.00"}
+              # A market order has no open notional, but its execution takes the exposure over the limit.
+              - sell: {id: S2, by: MM, qty: 200, price: "60.00"}
+              - buy: {id: MKT, by: ALGO, qty: 100}
+              - expect:
+                  orders: {B3: CANCELLED, MKT: FILLED}
+                  events:
+                    - {type: ParticipantBlocked, participant: ALGO, reason: CREDIT_LIMIT, exposure: "15160.00", limit: "10000"}
+                    - {type: OrderCancelled, clOrdId: B3, reason: RISK_LIMIT}
+              - buy: {id: B4, by: ALGO, qty: 1, price: "50.00"}
+              - expect:
+                  rejects: [{id: B4, code: BLOCKED, text: "Order entry is blocked for ALGO: its credit limit was breached; cancels are still accepted"}]
+              # Still over the limit: unblocking blocks again at once. The next day executions start afresh.
+              - unblock: ALGO
+              - expect: {events: [{type: ParticipantUnblocked, participant: ALGO}, {type: ParticipantBlocked, reason: CREDIT_LIMIT}]}
+              - nextDay: true
+              - unblock: {by: ALGO}
+              - {at: "10:00:00", buy: {id: B5, by: ALGO, qty: 100, price: "50.00"}}
+              - expect: {orders: {B5: NEW}}
+            """);
+    }
+
+    @Test
+    void theKillSwitchBlocksOrderEntryAndCancelsAllButLockedAuctionOrders() {
+        passes("""
+            venue: {start: "15:45:00", closingCall: "16:00:00", close: "16:00:00", cutoffs: NASDAQ}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: MOC, by: ALGO, qty: 100, tif: ATC}
+              - buy: {id: LIM, by: ALGO, qty: 100, price: "49.00"}
+              - buy: {id: LIM2, by: ALGO, qty: 100, price: "48.00"}
+              - block: ALGO
+              - buy: {id: NEW, by: ALGO, qty: 1, price: "49.00"}
+              - amend: {id: LIM, by: ALGO, qty: 50}
+              - cancel: {id: LIM2, by: ALGO}
+              - expect:
+                  events:
+                    - {type: ParticipantBlocked, participant: ALGO, reason: KILL_SWITCH}
+                    - {type: CancelRejected, responseTo: REPLACE, code: BLOCKED}
+                  rejects: [{id: NEW, code: BLOCKED, text: "Order entry is blocked for ALGO by the kill switch; cancels are still accepted"}]
+                  orders: {MOC: NEW, LIM: {status: NEW, qty: 100}, LIM2: CANCELLED}
+              # Past the cancel cutoff the market-on-close order stays; the rest is cancelled.
+              - {at: "15:51:00", block: {by: ALGO, cancel: true}}
+              - expect:
+                  orders: {MOC: NEW, LIM: CANCELLED}
+                  events: [{type: OrderCancelled, clOrdId: LIM, reason: KILL_SWITCH}]
+              - unblock: ALGO
+              - buy: {id: AGAIN, by: ALGO, qty: 1, price: "49.00"}
+              - expect: {orders: {AGAIN: NEW}}
             """);
     }
 

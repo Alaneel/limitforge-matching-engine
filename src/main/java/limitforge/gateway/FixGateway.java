@@ -1327,7 +1327,7 @@ final class FixGateway implements Application {
         return switch (code) {
             case UNKNOWN_SYMBOL -> 1;
             case MARKET_CLOSED -> 2;
-            case EXCEEDS_MAX_QUANTITY -> 3;
+            case EXCEEDS_MAX_QUANTITY, EXCEEDS_MAX_NOTIONAL, CREDIT_LIMIT -> 3; // order exceeds limit
             case TOO_LATE -> 4; // too late to enter: past an auction-only order cutoff
             case DUPLICATE_CLORDID -> 6;
             case INVALID_QUANTITY -> 13;

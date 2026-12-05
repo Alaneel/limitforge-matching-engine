@@ -96,6 +96,21 @@ public final class ScenarioWriter {
                     ObjectNode positions = node.putObject("positions");
                     participant.positions().forEach(positions::put);
                 }
+                limitforge.core.RiskLimits risk = participant.risk();
+                if (risk.any() || risk.cancelOnBreach()) {
+                    ObjectNode limits = node.putObject("risk");
+                    if (risk.maxOrderNotional() != null) limits.put("maxOrderNotional", risk.maxOrderNotional().toPlainString());
+                    if (risk.creditLimit() != null) limits.put("creditLimit", risk.creditLimit().toPlainString());
+                    if (risk.cancelOnBreach()) limits.put("cancelOnBreach", true);
+                    if (risk.maxDuplicates() > 0) {
+                        limits.put("maxDuplicates", risk.maxDuplicates());
+                        limits.put("duplicateWindow", risk.duplicateWindow().toMillis() + "ms");
+                    }
+                    if (!risk.restrictedSymbols().isEmpty()) {
+                        ArrayNode symbols = limits.putArray("restrictedSymbols");
+                        risk.restrictedSymbols().forEach(symbols::add);
+                    }
+                }
             }
         }
         if (!config.flows().isEmpty()) {
@@ -180,6 +195,12 @@ public final class ScenarioWriter {
             node.put("restrictShortSales", restrict.symbol());
         } else if (command instanceof Command.MarketWideHalt halt) {
             node.put("marketWideHalt", halt.level());
+        } else if (command instanceof Command.Block block) {
+            ObjectNode body = node.putObject("block");
+            body.put("by", block.participant());
+            if (block.cancel()) body.put("cancel", true);
+        } else if (command instanceof Command.Unblock unblock) {
+            node.putObject("unblock").put("by", unblock.participant());
         } else if (command instanceof Command.NextDay) {
             node.put("nextDay", true);
         } else if (command instanceof Command.Bust bust) {

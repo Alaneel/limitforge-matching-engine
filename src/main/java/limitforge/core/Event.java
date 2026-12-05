@@ -45,6 +45,29 @@ public sealed interface Event {
      * market (as are they and {@code index} without a configured index). Belongs to no
      * instrument: {@link #symbol()} is null. The instruments' own phase changes follow.
      */
+    /**
+     * The participant's order entry is blocked: new orders and replaces are rejected (cancels are
+     * not) until it is unblocked. {@code reason} is CREDIT_LIMIT (its exposure went over its credit
+     * limit; {@code exposure} and {@code limit} say by how much) or KILL_SWITCH (the operator, on the
+     * participant's or its clearing firm's request).
+     */
+    record ParticipantBlocked(
+        long seq, LocalTime time, String participant, String reason, BigDecimal exposure, BigDecimal limit
+    ) implements Event {
+        @Override
+        public String symbol() {
+            return null;
+        }
+    }
+
+    /** The participant's order entry is open again. */
+    record ParticipantUnblocked(long seq, LocalTime time, String participant) implements Event {
+        @Override
+        public String symbol() {
+            return null;
+        }
+    }
+
     record MarketWideHalt(
         long seq, LocalTime time, int level, String index, BigDecimal price, BigDecimal previousClose, LocalTime endsAt
     ) implements Event {

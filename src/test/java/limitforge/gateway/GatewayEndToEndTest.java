@@ -1688,6 +1688,49 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void creditLimitRejectsAndTheKillSwitchReachTheClientOverFix() throws Exception {
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(10, 0))
+            .participant(limitforge.core.Participant.of("RISK").withRisk(new limitforge.core.RiskLimits(
+                null, new java.math.BigDecimal("2000"), false, 0, null, java.util.Set.of())))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        LiveVenue started = LiveVenue.start(options);
+        try {
+            FixClient client = new FixClient("RISK", started.fixPort(), "FIX.4.4");
+            clients.add(client);
+            client.send(newOrder("K1", '1', 10, "100.00"));
+            assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+            // 1000 open plus 1010 would exceed the 2000 credit limit: order exceeds limit.
+            client.send(newOrder("K2", '1', 10, "101.00"));
+            Message rejected = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('8', rejected.getChar(150));
+            assertEquals(3, rejected.getInt(103));
+            assertTrue(rejected.getString(58).startsWith("CREDIT_LIMIT: Exposure 2010.00"), rejected.getString(58));
+
+            // The kill switch, through the HTTP API: the open order is cancelled, new orders rejected.
+            post(started, "/steps", "{\"block\": {\"by\": \"RISK\", \"cancel\": true}}");
+            Message cancelled = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('4', cancelled.getChar(150));
+            assertEquals("KILL_SWITCH", cancelled.getString(58));
+            JsonNode state = Json.JSON.readTree(http.send(HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + started.httpPort() + "/state")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).body());
+            assertEquals("KILL_SWITCH", state.path("blocked").path("RISK").path("reason").asText(), state.toString());
+            client.send(newOrder("K3", '1', 1, "100.00"));
+            Message blocked = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('8', blocked.getChar(150));
+            assertTrue(blocked.getString(58).startsWith("BLOCKED: Order entry is blocked for RISK"), blocked.getString(58));
+        } finally {
+            started.close();
+        }
+    }
+
+    @Test
     void aCollaredMarketOrderIsCancelledAndAnAggressiveLimitOrderRejected() throws Exception {
         ServerOptions options = new ServerOptions();
         options.venue = limitforge.core.VenueConfig.builder()

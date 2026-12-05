@@ -52,6 +52,13 @@ participants:              # optional; needed only for limits, STP groups or pos
     currencies: [USD]      # instruments in other currencies are rejected
     maxOrderQty: 1000      # larger orders are rejected
     maxMessagesPerSecond: 50  # new orders, cancels and amends per second of virtual time; more are THROTTLED
+    risk:                  # pre-trade risk settings (see RULES.md, Pre-trade risk controls)
+      maxOrderNotional: "1000000"  # price (or last trade) times quantity; larger orders are EXCEEDS_MAX_NOTIONAL
+      creditLimit: "5000000"       # open orders plus today's executions; over it: CREDIT_LIMIT, then BLOCKED
+      cancelOnBreach: true         # a breach also cancels the participant's orders
+      maxDuplicates: 3             # identical orders in a row (symbol, side, price, quantity) beyond the first
+      duplicateWindow: 1s          # ... within this long of the previous one (default 1s)
+      restrictedSymbols: [ABC]     # orders in these are RESTRICTED_SYMBOL
 ```
 
 A scenario with one instrument may leave `symbol` out of its orders.
@@ -109,6 +116,8 @@ steps:
 | `bust` | trade id, or `{trade: id}` | The venue cancels the trade (an erroneous trade). Trade ids are shown on each `TRADE` line. Positions and statistics drop it; the orders' cum quantity drops, but nothing goes back on the book. See [RULES.md](RULES.md#trade-busts). |
 | `correct` | `{trade: id, price: "100.05"}` | The venue corrects the trade's price. Quantity and positions stay; the orders' average price and the statistics count it at the new price. Today's trades only, not busted ones. |
 | `failNext` | `by`, `count`, `text` | The participant's next `count` orders are rejected with code `INJECTED`. |
+| `block` | a participant, or `by`, `cancel` | The kill switch: the participant's new orders and replaces are rejected `BLOCKED` (cancels are not) until `unblock`; with `cancel: true` its working orders are cancelled too, except auction-only orders past their cancel cutoff. |
+| `unblock` | a participant, or `by` | Lifts a block, the kill switch's or a credit limit breach's (still over the limit, it is blocked again at once). |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
 | `expect` | see below | Checks; does not change anything. |
 
