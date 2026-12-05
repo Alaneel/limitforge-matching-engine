@@ -149,9 +149,12 @@ public final class Venue {
         Schedule schedule = schedule();
         while (true) {
             LocalTime scheduled = switch (schedulePhase) {
-                case OPENING_CALL -> schedule.open();
+                case OPENING_CALL, PRE_MARKET -> schedule.open();
                 case CONTINUOUS -> schedule.closingCall();
                 case CLOSING_CALL -> schedule.close();
+                case POST_MARKET -> schedule.postMarket();
+                // Closed before the pre-market session starts, or for the rest of the day.
+                case CLOSED -> schedule.preMarket() != null && now.isBefore(schedule.preMarket()) ? schedule.preMarket() : null;
                 default -> null;
             };
             boolean scheduleDue = scheduled != null && !scheduled.isAfter(time);
@@ -202,15 +205,21 @@ public final class Venue {
             } else if (due.rank() == 1) {
                 // A phase change at the same instant as a flow tick happens first.
                 now = scheduled;
-                if (schedulePhase == Phase.OPENING_CALL) {
+                if (schedulePhase == Phase.CLOSED) {
+                    schedulePhase = Phase.PRE_MARKET;
+                    startPreMarket();
+                } else if (schedulePhase == Phase.OPENING_CALL || schedulePhase == Phase.PRE_MARKET) {
                     schedulePhase = Phase.CONTINUOUS;
                     openMarket();
                 } else if (schedulePhase == Phase.CONTINUOUS) {
                     schedulePhase = Phase.CLOSING_CALL;
                     startClosingCall();
+                } else if (schedulePhase == Phase.CLOSING_CALL) {
+                    schedulePhase = schedule.postMarket() != null ? Phase.POST_MARKET : Phase.CLOSED;
+                    closeMarket();
                 } else {
                     schedulePhase = Phase.CLOSED;
-                    closeMarket();
+                    endPostMarket();
                 }
                 sessionChanged();
             } else if (due.rank() == 2) {
@@ -227,10 +236,16 @@ public final class Venue {
                 tick(flow);
                 LocalTime next = flow.next.plus(flow.spec.every());
                 // Stop after the close, and at midnight rather than wrapping around.
-                flow.next = schedulePhase == Phase.CLOSED || !next.isAfter(flow.next) ? null : next;
+                flow.next = dayOver() || !next.isAfter(flow.next) ? null : next;
             }
         }
         now = time;
+    }
+
+    /** Closed for the rest of the day (not closed before a pre-market session starts). */
+    private boolean dayOver() {
+        LocalTime preMarket = schedule().preMarket();
+        return schedulePhase == Phase.CLOSED && (preMarket == null || !now.isBefore(preMarket));
     }
 
     /** The next thing due in {@link #advanceTo}: the earliest time, and at one time the lowest rank. */
@@ -380,6 +395,12 @@ public final class Venue {
                 }
             }
         }
+        if (request.extendedHours()) {
+            String problem = request.orderType() != OrderType.LIMIT ? "Only limit orders can trade in extended hours"
+                : request.timeInForce() == TimeInForce.AT_THE_OPEN || request.timeInForce() == TimeInForce.AT_THE_CLOSE
+                ? "At-the-open and at-the-close orders trade only in their auction, not in extended hours" : null;
+            if (problem != null) return reject(request, RejectCode.INVALID_TIME_IN_FORCE, problem);
+        }
         String tifProblem = tifProblem(state, request);
         if (tifProblem != null) {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
@@ -426,6 +447,7 @@ public final class Venue {
         order.minQty = request.minQty();
         order.postOnly = request.postOnly();
         order.shortSale = request.shortSale();
+        order.extendedHours = request.extendedHours();
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
@@ -437,9 +459,17 @@ public final class Venue {
             state.stops.put(order.orderId, order);
             return view(order);
         }
-        if (order.tif == TimeInForce.AT_THE_CLOSE && schedulePhase.ordinal() < Phase.CLOSING_CALL.ordinal()) {
+        if (order.tif == TimeInForce.AT_THE_CLOSE && (schedulePhase == Phase.OPENING_CALL
+            || schedulePhase == Phase.CONTINUOUS || schedulePhase == Phase.PRE_MARKET)) {
             order.held = true;
-            state.heldForClose.put(order.prioritySeq, order);
+            state.held.put(order.prioritySeq, order);
+            return view(order);
+        }
+        if (state.phase.isExtended() && !order.extendedHours) {
+            // A regular-hours order waits off the book until regular hours start.
+            order.held = true;
+            state.held.put(order.prioritySeq, order);
+            publishMarketData(state);
             return view(order);
         }
         enter(state, order);
@@ -550,7 +580,8 @@ public final class Venue {
         while (!state.tradePrices.isEmpty()) {
             List<BigDecimal> prices = new ArrayList<>(state.tradePrices);
             state.tradePrices.clear();
-            if (state.phase == Phase.CLOSED || state.stops.isEmpty()) return;
+            // Nothing triggers after the close, or in extended hours (stops work in regular hours).
+            if (state.phase == Phase.CLOSED || state.phase.isExtended() || state.stops.isEmpty()) return;
             BigDecimal high = Collections.max(prices);
             BigDecimal low = Collections.min(prices);
             List<Order> triggered = new ArrayList<>();
@@ -702,7 +733,7 @@ public final class Venue {
             newPrice = state.instrument.normalise(price);
         }
         // The price asked for decides, as for a new order: before any short sale re-pricing.
-        if (order.postOnly && state.phase == Phase.CONTINUOUS && newPrice.compareTo(order.price) != 0) {
+        if (order.postOnly && state.phase.isContinuous() && !order.held && newPrice.compareTo(order.price) != 0) {
             BigDecimal contra = state.book.bestPrice(order.side.opposite());
             if (contra != null && crosses(order.side, newPrice, contra)) {
                 replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.WOULD_TAKE_LIQUIDITY,
@@ -762,7 +793,7 @@ public final class Venue {
         boolean keepsPriority = !priceChanged && newQuantity <= order.quantity;
         boolean inBook = state.book.contains(order);
         if (inBook) state.book.remove(order);
-        if (order.held) state.heldForClose.remove(order.prioritySeq);
+        if (order.held) state.held.remove(order.prioritySeq);
         if (reserves(order)) reserve(order, extra);
         String previous = order.clOrdId;
         adoptClOrdId(order, newClOrdId);
@@ -786,10 +817,10 @@ public final class Venue {
         emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
             order.side, order.price, order.quantity, order.cumQty, order.leavesQty, keepsPriority, order.status, order.stopPrice));
         if (order.held) {
-            state.heldForClose.put(order.prioritySeq, order);
+            state.held.put(order.prioritySeq, order);
         } else if (inBook) {
             Breach breach = null;
-            if (state.phase == Phase.CONTINUOUS && priceChanged) {
+            if (state.phase.isContinuous() && priceChanged) {
                 breach = matchAggressor(state, order);
                 order.showPeak(); // as for a new order: whatever rests after trading shows a fresh peak
             }
@@ -860,7 +891,9 @@ public final class Venue {
      *                               interruption (the clock has moved through the close by then)
      */
     public void closeDay() {
-        if (schedulePhase != Phase.CLOSED) advanceTo(schedule().close());
+        // Through the close, and through the post-market session if there is one.
+        LocalTime end = schedule().postMarket() != null ? schedule().postMarket() : schedule().close();
+        if (schedulePhase != Phase.CLOSED || now.isBefore(end)) advanceTo(now.isAfter(end) ? now : end);
         // A closing auction in a volatility interruption closes when the interruption ends.
         while (true) {
             LocalTime ends = null;
@@ -945,6 +978,7 @@ public final class Venue {
             state.uncrossPrice = null;
             state.pauseBand = null;
             state.luldPause = false;
+            if (schedulePhase == Phase.CONTINUOUS) releaseHeld(state); // regular-hours orders held overnight
             if (schedulePhase == Phase.CONTINUOUS && crossed(state)) {
                 // A Level 3 halt left the book crossed (no closing auction), and the day starts after the
                 // open: the instrument opens through the opening auction it would otherwise skip.
@@ -954,6 +988,8 @@ public final class Venue {
                 changePhase(state, schedulePhase);
             }
             restoreShortSales(state);
+            // As at the pre-market's start: extended-hours orders crossed during a Level 3 halt meet first.
+            if (state.phase == Phase.PRE_MARKET && crossed(state)) uncross(state, AuctionType.REOPENING);
             publishMarketData(state);
         }
         for (FlowState flow : flows) flow.next = firstTick(flow.spec);
@@ -1239,13 +1275,13 @@ public final class Venue {
         }
     }
 
-    /** High, low and last price from the day's trades that stand, at their current prices. */
+    /** High, low and last price from the day's regular-hours trades that stand, at their current prices. */
     private void recomputeHighLowLast(InstrumentState state) {
         state.high = null;
         state.low = null;
         state.last = null;
         for (TradeRecord other : trades.values()) {
-            if (other.busted || !other.symbol.equals(state.instrument.symbol())) continue;
+            if (other.busted || other.extended || !other.symbol.equals(state.instrument.symbol())) continue;
             state.high = state.high == null || other.price.compareTo(state.high) > 0 ? other.price : state.high;
             state.low = state.low == null || other.price.compareTo(state.low) < 0 ? other.price : state.low;
             state.last = other.price;
@@ -1292,7 +1328,7 @@ public final class Venue {
             state.book.verifyTotals();
             BigDecimal bid = state.book.bestPrice(Side.BUY);
             BigDecimal ask = state.book.bestPrice(Side.SELL);
-            if (state.phase == Phase.CONTINUOUS && bid != null && ask != null && bid.compareTo(ask) >= 0) {
+            if (state.phase.isContinuous() && bid != null && ask != null && bid.compareTo(ask) >= 0) {
                 throw new IllegalStateException(state.instrument.symbol() + " is crossed, hidden orders included: " + bid + " / " + ask);
             }
         }
@@ -1411,6 +1447,8 @@ public final class Venue {
     private void openMarket() {
         for (InstrumentState state : states.values()) {
             if (state.halted) continue;
+            // After the pre-market session the opening cross gathers the orders held for regular hours.
+            if (state.phase == Phase.PRE_MARKET) changePhase(state, Phase.OPENING_CALL);
             if (auction(state, AuctionType.OPENING)) changePhase(state, Phase.CONTINUOUS);
             publishMarketData(state);
             triggerStops(state);
@@ -1420,11 +1458,11 @@ public final class Venue {
     private void startClosingCall() {
         if (marketHalt == 1 || marketHalt == 2) clearMarketHalt();
         for (InstrumentState state : states.values()) {
-            for (Order order : new ArrayList<>(state.heldForClose.values())) {
+            for (Order order : new ArrayList<>(state.held.values())) {
                 order.held = false;
                 state.book.add(order);
             }
-            state.heldForClose.clear();
+            state.held.clear();
             // A volatility interruption still running gives way to the closing auction (T7 Xetra 9.2.1).
             // If it was extending the opening auction, that auction never happens: its at-the-open
             // orders end as they would have after it.
@@ -1445,11 +1483,11 @@ public final class Venue {
         for (InstrumentState state : states.values()) {
             state.halted = false;
             if (marketHalt == 3) {
-                // No instrument trades again after a Level 3 halt: no closing auction, the last
-                // trade of the day is the closing price for tomorrow's reference.
+                // No instrument trades again after a Level 3 halt: no closing auction and no post-market
+                // session, and the last trade of the day is the closing price for tomorrow's reference.
                 state.marketHalted = false;
                 state.resumeAuction = null;
-                finishClose(state);
+                finishClose(state, Phase.CLOSED);
                 continue;
             }
             if (state.phase != Phase.CLOSING_CALL) changePhase(state, Phase.CLOSING_CALL);
@@ -1459,19 +1497,61 @@ public final class Venue {
     }
 
     private void finishClose(InstrumentState state) {
+        finishClose(state, schedulePhase == Phase.POST_MARKET ? Phase.POST_MARKET : Phase.CLOSED);
+    }
+
+    /**
+     * After the closing auction: what remains of auction orders ends, and today's orders expire,
+     * except extended-hours ones when a post-market session follows ({@code next}).
+     */
+    private void finishClose(InstrumentState state, Phase next) {
         for (Order order : new ArrayList<>(ordersById.values())) {
             if (!order.symbol.equals(state.instrument.symbol()) || !order.isWorking()) continue;
             if ((order.isMarket() && !order.waiting) || order.tif == TimeInForce.AT_THE_CLOSE) {
                 terminate(order, CancelReason.AUCTION_REMAINDER, null);
-            } else if (order.tif == TimeInForce.GTD ? order.expireDay == day && order.expireAt == null
-                : order.tif != TimeInForce.GTC) {
+            } else if (expiresToday(order) && !(next == Phase.POST_MARKET && order.extendedHours)) {
                 // GTD orders with an expire time expire at that time, even after the close.
                 terminate(order, CancelReason.EXPIRED, null);
             }
         }
-        changePhase(state, Phase.CLOSED);
+        changePhase(state, next);
         state.tradePrices.clear(); // nothing triggers after the close, not even the closing auction's trades
         publishMarketData(state);
+    }
+
+    /** A DAY order, or a GTD order good for the end of today's session: it expires when the session ends. */
+    private boolean expiresToday(Order order) {
+        return order.tif == TimeInForce.GTD ? order.expireDay == day && order.expireAt == null : order.tif != TimeInForce.GTC;
+    }
+
+    /**
+     * The pre-market session starts: each instrument trades continuously, for extended-hours orders.
+     * Orders for regular hours wait off the book until the opening auction.
+     */
+    private void startPreMarket() {
+        for (InstrumentState state : states.values()) {
+            changePhase(state, Phase.PRE_MARKET);
+            if (crossed(state)) {
+                // Extended-hours orders crossed while a Level 3 halt stopped all trading meet first.
+                uncross(state, AuctionType.REOPENING);
+            }
+            publishMarketData(state);
+        }
+    }
+
+    /** The post-market session ends: extended-hours orders for today expire, and the market closes. */
+    private void endPostMarket() {
+        for (InstrumentState state : states.values()) {
+            if (state.phase != Phase.POST_MARKET) continue; // already closed, or a closing interruption still running
+            for (Order order : new ArrayList<>(ordersById.values())) {
+                if (order.symbol.equals(state.instrument.symbol()) && order.isWorking() && expiresToday(order)) {
+                    terminate(order, CancelReason.EXPIRED, null);
+                }
+            }
+            changePhase(state, Phase.CLOSED);
+            state.tradePrices.clear();
+            publishMarketData(state);
+        }
     }
 
     // ------------------------------------------------------------------ volatility interruptions
@@ -1486,7 +1566,8 @@ public final class Venue {
      * price. Null when the price is inside both, or the instrument has no ranges.
      */
     private Breach breach(InstrumentState state, BigDecimal price, BigDecimal dynamicReference) {
-        if (price == null) return null;
+        // Price ranges (and their interruptions) are for regular hours: none in extended hours.
+        if (price == null || state.phase.isExtended()) return null;
         Breach dynamic = outside(price, "DYNAMIC", dynamicReference, state.instrument.dynamicRangePercent());
         return dynamic != null ? dynamic : outside(price, "STATIC", state.staticReference, state.instrument.staticRangePercent());
     }
@@ -1687,7 +1768,7 @@ public final class Venue {
             price == null ? null : state.previousClose, state.shortSaleTestThrough));
         // A market short sale waiting for an auction (in the book, or held for the close) has no price to keep above the bid.
         List<Order> waiting = new ArrayList<>(state.book.marketOrders(Side.SELL));
-        waiting.addAll(state.heldForClose.values());
+        waiting.addAll(state.held.values());
         for (Order order : waiting) {
             if (order.shortSale == ShortSale.SHORT && order.isMarket() && order.isWorking()) {
                 terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
@@ -1718,7 +1799,7 @@ public final class Venue {
             emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                 order.side, old, limit, limit));
             Breach breach = null;
-            if (state.phase == Phase.CONTINUOUS) {
+            if (state.phase.isContinuous()) {
                 long before = order.leavesQty;
                 breach = matchAggressor(state, order);
                 traded |= order.leavesQty != before;
@@ -1737,7 +1818,7 @@ public final class Venue {
      * best bid, and a floor at them would show where they are.
      */
     private BigDecimal shortSaleFloor(InstrumentState state) {
-        BigDecimal bid = state.phase == Phase.CONTINUOUS ? state.book.displayedBestPrice(Side.BUY)
+        BigDecimal bid = state.phase.isContinuous() ? state.book.displayedBestPrice(Side.BUY)
             : state.phase.isCall() ? state.lastContinuousBid : null;
         if (bid == null) return null;
         BigDecimal floor = state.instrument.tickAbove(bid);
@@ -1847,7 +1928,7 @@ public final class Venue {
         state.movedOrders.clear();
         boolean traded = false;
         for (Order order : moved) {
-            if (state.phase != Phase.CONTINUOUS) break; // an interruption stopped continuous trading
+            if (!state.phase.isContinuous()) break; // an interruption stopped continuous trading
             if (!order.isWorking() || !state.book.contains(order)) continue;
             state.book.remove(order);
             long before = order.leavesQty;
@@ -2237,7 +2318,11 @@ public final class Venue {
 
     private void changePhase(InstrumentState state, Phase phase) {
         if (state.phase == phase) return;
-        if (state.phase == Phase.CONTINUOUS) state.lastContinuousBid = state.book.displayedBestPrice(Side.BUY);
+        // The bid a call phase's short sales keep above: the one trading just left (before held orders return).
+        if (state.phase.isContinuous()) state.lastContinuousBid = state.book.displayedBestPrice(Side.BUY);
+        // Regular-hours orders leave the book for an extended-hours session, and come back for regular hours.
+        if (phase.isExtended()) holdRegularOrders(state);
+        else if (phase != Phase.CLOSED) releaseHeld(state);
         state.phase = phase;
         state.limitsDirty = true; // bands apply in continuous trading only
         // The new bands are set first, so whoever sees continuous trading start sees its bands, not the
@@ -2273,6 +2358,28 @@ public final class Venue {
                     if (order.postOnly) terminate(order, CancelReason.POST_ONLY_CALL_PHASE, null);
                 }
             }
+        }
+    }
+
+    /** Takes regular-hours orders off the book, keeping their priority, for an extended-hours session. */
+    private void holdRegularOrders(InstrumentState state) {
+        for (Side side : Side.values()) {
+            for (Order order : state.book.allOrders(side)) {
+                if (order.extendedHours) continue;
+                state.book.remove(order);
+                order.held = true;
+                state.held.put(order.prioritySeq, order);
+            }
+        }
+    }
+
+    /** Regular hours: the orders held for them (not at-the-close ones) go back on the book, in priority order. */
+    private void releaseHeld(InstrumentState state) {
+        for (Order order : new ArrayList<>(state.held.values())) {
+            if (order.tif == TimeInForce.AT_THE_CLOSE) continue;
+            state.held.remove(order.prioritySeq);
+            order.held = false;
+            state.book.add(order);
         }
     }
 
@@ -2393,17 +2500,19 @@ public final class Venue {
         positions.computeIfAbsent(buy.participant, id -> new TreeMap<>()).merge(symbol, qty, Long::sum);
         positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
         if (reserves(sell)) reserve(sell, -qty);
-        state.recordTrade(price, qty);
+        // An extended-hours trade is like a Form T trade on the consolidated tape: volume only.
+        boolean extended = state.phase.isExtended();
+        state.recordTrade(price, qty, extended);
         if (state.instrument.luldTier() != null && state.phase == Phase.CONTINUOUS) {
             state.recent.addLast(new TimedPrice(now, price)); // for the reference price's five-minute mean
             state.recentSum = state.recentSum.add(price);
         }
-        checkShortSaleTrigger(state, price);
+        if (!extended) checkShortSaleTrigger(state, price); // measured in regular trading hours only
         if (schedulePhase == Phase.CONTINUOUS && symbol.equals(config.circuitBreakerIndex())
             && (indexLow == null || price.compareTo(indexLow) < 0)) {
             indexLow = price; // regular trading hours only: not the closing auction
         }
-        trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell));
+        trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell, extended));
         emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
             sell.participant, aggressor, auction));
         int scale = state.instrument.priceScale();
@@ -2439,7 +2548,7 @@ public final class Venue {
         if (order.waiting) state.stops.remove(order.orderId);
         if (order.isPeg()) state.pegs.remove(order.orderId);
         if (order.held) {
-            state.heldForClose.remove(order.prioritySeq);
+            state.held.remove(order.prioritySeq);
             order.held = false;
         }
         long cancelled = order.leavesQty;
@@ -2561,7 +2670,8 @@ public final class Venue {
         Side takerSide = random.nextBoolean() ? Side.BUY : Side.SELL;
         long takerLots = lots(spec, random);
         // Flows stop at the scheduled close, even while an interruption extends an instrument's closing auction.
-        if (schedulePhase == Phase.CLOSED || state.phase == Phase.CLOSED) return;
+        // Flow orders are for regular hours: none in extended hours.
+        if (schedulePhase == Phase.CLOSED || state.phase == Phase.CLOSED || state.phase.isExtended()) return;
 
         BigDecimal moved = instrument.step(flow.mid, step);
         BigDecimal floor = instrument.step(BigDecimal.ZERO, spec.spreadTicks() + spec.levels());
@@ -2659,22 +2769,33 @@ public final class Venue {
     private String tifProblem(InstrumentState state, NewOrder request) {
         Phase phase = state.phase;
         if (phase == Phase.CLOSED) return "The market is closed";
+        // In an extended-hours session only extended-hours orders trade; regular-hours ones wait for regular hours.
+        boolean trades = phase == Phase.CONTINUOUS || phase.isExtended() && request.extendedHours();
         if (request.orderType() == OrderType.MIDPOINT_PEG && phase != Phase.CONTINUOUS) {
             return "Midpoint peg orders are only accepted in continuous trading (now " + phase + ")";
         }
-        if (request.postOnly() && phase != Phase.CONTINUOUS) {
-            return "Post-only orders are only accepted in continuous trading (now " + phase + ")";
+        if (request.postOnly() && !trades) {
+            return "Post-only orders are only accepted in continuous trading" + (phase.isExtended()
+                ? ", in extended hours only if eligible for them" : "") + " (now " + phase + ")";
+        }
+        if (phase == Phase.POST_MARKET && !request.extendedHours() && (request.timeInForce() == TimeInForce.DAY
+            || request.orderType() == OrderType.MARKET || request.orderType() == OrderType.STOP)) {
+            return "Regular trading hours are over for today: only extended-hours orders, and GTC or GTD limit orders"
+                + " for a later day, are accepted in the post-market session";
         }
         return switch (request.timeInForce()) {
-            case IOC, FOK -> phase == Phase.CONTINUOUS ? null
-                : request.timeInForce() + " orders are only accepted in continuous trading (now " + phase + ")";
-            case AT_THE_OPEN -> phase == Phase.OPENING_CALL
+            case IOC, FOK -> trades ? null
+                : request.timeInForce() + " orders are only accepted in continuous trading" + (phase.isExtended()
+                    ? ", in extended hours only if eligible for them" : "") + " (now " + phase + ")";
+            case AT_THE_OPEN -> phase == Phase.OPENING_CALL || phase == Phase.PRE_MARKET
                 || (phase == Phase.VOLATILITY_INTERRUPTION && state.interrupted == AuctionType.OPENING)
                 || (phase == Phase.HALTED && state.resumeAuction == AuctionType.OPENING) ? null
-                : "At-the-open orders are only accepted during the opening call (now " + phase + ")";
+                : "At-the-open orders are only accepted before the opening auction (now " + phase + ")";
+            case AT_THE_CLOSE -> phase == Phase.POST_MARKET ? "The closing auction is over (now " + phase + ")" : null;
             default -> null;
         };
     }
+
 
     /**
      * Counts one order entry message against the participant's limit, over a sliding second of
@@ -2766,8 +2887,11 @@ public final class Venue {
         final Order buy;
         final Order sell;
         boolean busted;
+        /** Traded in an extended-hours session: counts in volume, not in the high, low or last price. */
+        final boolean extended;
 
-        TradeRecord(long tradeId, String symbol, BigDecimal price, long quantity, Order buy, Order sell) {
+        TradeRecord(long tradeId, String symbol, BigDecimal price, long quantity, Order buy, Order sell, boolean extended) {
+            this.extended = extended;
             this.tradeId = tradeId;
             this.symbol = symbol;
             this.price = price;
@@ -2793,7 +2917,11 @@ public final class Venue {
     private static final class InstrumentState {
         final Instrument instrument;
         final OrderBook book = new OrderBook();
-        final TreeMap<Long, Order> heldForClose = new TreeMap<>();
+        /**
+         * Orders accepted but kept off the book, by priority: at-the-close orders until the closing
+         * call, and regular-hours orders during an extended-hours session until regular hours start.
+         */
+        final TreeMap<Long, Order> held = new TreeMap<>();
         Phase phase;
         boolean halted;
         /** Halted by the market-wide circuit breaker (not the operator): re-opens when that halt ends. */
@@ -2883,12 +3011,19 @@ public final class Venue {
             this.previousClose = instrument.referencePrice();
         }
 
-        void recordTrade(BigDecimal price, long qty) {
-            tradePrices.add(price);
-            referencePrice = price;
-            last = price;
-            high = high == null || price.compareTo(high) > 0 ? price : high;
-            low = low == null || price.compareTo(low) < 0 ? price : low;
+        /**
+         * Counts a trade in the day's statistics. One in an extended-hours session counts in volume,
+         * trade count and VWAP only: it is not the last price, high or low, sets no reference price
+         * for auctions and price ranges, and triggers no stop orders.
+         */
+        void recordTrade(BigDecimal price, long qty, boolean extended) {
+            if (!extended) {
+                tradePrices.add(price);
+                referencePrice = price;
+                last = price;
+                high = high == null || price.compareTo(high) > 0 ? price : high;
+                low = low == null || price.compareTo(low) < 0 ? price : low;
+            }
             volume += qty;
             trades++;
             notional = notional.add(price.multiply(BigDecimal.valueOf(qty)));

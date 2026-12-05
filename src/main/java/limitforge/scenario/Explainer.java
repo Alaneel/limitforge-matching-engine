@@ -240,6 +240,10 @@ public final class Explainer {
                 + order.stopPrice().toPlainString());
         } else if (order.timeInForce().name().equals("AT_THE_CLOSE") && !closingReleased) {
             lines.add("  why: at-the-close orders wait, hidden, for the closing call (" + AuctionType.CLOSING + " auction)");
+        } else if (order.held()) {
+            lines.add("  why: a regular-hours order, waiting off the book until " + (phase == Phase.PRE_MARKET
+                ? "the opening auction" : "regular hours on the next trading day")
+                + "; only orders eligible for extended hours trade in the pre-market and post-market sessions");
         } else if (order.orderType() == OrderType.MIDPOINT_PEG) {
             boolean atLimit = order.price() != null && order.pegLimit() != null && order.price().compareTo(order.pegLimit()) == 0;
             lines.add(order.price() == null
@@ -261,7 +265,7 @@ public final class Explainer {
             lines.add("  why: resting " + (order.hidden() ? "hidden (not displayed, behind displayed orders at its price) " : "")
                 + "at " + order.price().toPlainString() + " with " + order.queueAhead()
                 + " displayed ahead at the same price and " + betterPriced + " at better prices; " + opposite + " (" + phase + ")");
-            if (phase == Phase.CONTINUOUS) {
+            if (phase.isContinuous()) {
                 String gap = contra.isEmpty() ? "the other side is empty"
                     : "the book is " + contra.get(0).price().subtract(order.price()).abs().toPlainString() + " away";
                 lines.add("  needs: a " + (order.side() == Side.BUY ? "seller at " : "buyer at ")

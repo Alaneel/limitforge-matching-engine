@@ -133,13 +133,20 @@ public final class ScenarioParser {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
             checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
-                "holidays", "earlyCloses", "circuitBreaker"));
+                "holidays", "earlyCloses", "circuitBreaker", "preMarket", "postMarket"));
         }
         Schedule defaults = Schedule.DEFAULT;
-        Schedule schedule = new Schedule(
-            time(venue.path("open"), "venue.open", defaults.open()),
-            time(venue.path("closingCall"), "venue.closingCall", defaults.closingCall()),
-            time(venue.path("close"), "venue.close", defaults.close()));
+        Schedule schedule;
+        try {
+            schedule = new Schedule(
+                time(venue.path("open"), "venue.open", defaults.open()),
+                time(venue.path("closingCall"), "venue.closingCall", defaults.closingCall()),
+                time(venue.path("close"), "venue.close", defaults.close()),
+                time(venue.path("preMarket"), "venue.preMarket", null),
+                time(venue.path("postMarket"), "venue.postMarket", null));
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException("venue: " + e.getMessage(), e);
+        }
         VenueConfig.Builder builder = VenueConfig.builder()
             .schedule(schedule)
             .startTime(time(venue.path("start"), "venue.start", LocalTime.of(8, 0)))
@@ -283,7 +290,7 @@ public final class ScenarioParser {
         switch (action) {
             case "buy", "sell" -> {
                 checkKeys(node, path, Set.of("id", "by", "symbol", "qty", "price", "tif", "type", "stp", "display", "expire",
-                    "expireDay", "stop", "minQty", "postOnly", "short", "hidden"));
+                    "expireDay", "stop", "minQty", "postOnly", "short", "hidden", "extendedHours"));
                 BigDecimal price = decimal(node.path("price"), path + ".price");
                 BigDecimal stop = decimal(node.path("stop"), path + ".stop");
                 String typeText = node.path("type").asText(null);
@@ -310,7 +317,8 @@ public final class ScenarioParser {
                     node.has("minQty") ? quantity(node.get("minQty"), path + ".minQty") : 0,
                     flag(node.path("postOnly"), path + ".postOnly"),
                     shortSale(node.path("short"), path + ".short"),
-                    flag(node.path("hidden"), path + ".hidden")));
+                    flag(node.path("hidden"), path + ".hidden"),
+                    flag(node.path("extendedHours"), path + ".extendedHours")));
             }
             case "cancel" -> {
                 checkKeys(node, path, Set.of("id", "by", "as"));

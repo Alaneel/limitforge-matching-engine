@@ -13,6 +13,9 @@ real one in the ways that break client software; where LimitForge simplifies, th
 | `closingCall` … `close` | `CLOSING_CALL` | Held at-the-close orders join; collection without matching; indications. |
 | `close` | closing auction | Uncrossing, then `CLOSED`. Unfilled market and at-the-close orders end with `AUCTION_REMAINDER`, DAY orders expire, GTC orders stay. |
 
+With US extended hours a pre-market session takes the opening call's place and a post-market
+session follows the close (see [Extended hours](#extended-hours)).
+
 A **halt** (`HALTED`) is a call phase: orders are accepted and indications published, but nothing
 trades. **Resume** runs a re-opening auction and returns to continuous trading. A **volatility
 interruption** (`VOLATILITY_INTERRUPTION`, below) is another call phase, started by the venue
@@ -547,6 +550,65 @@ rejects incoming IOCs during a regulatory halt. After the halt Limit Up-Limit Do
 from the re-opening price, as Plan V(C)(2) says; without one, from the reference before (the Plan
 takes the mean of the last five minutes' trades).
 
+## Extended hours
+
+US equity venues trade outside regular hours: Nasdaq, NYSE Arca and Cboe BZX run a pre-market
+session from 4:00 a.m. to the 9:30 open and a post-market session from the close to 8:00 p.m.
+(NYSE itself has none for its own listings). The venue's `preMarket` and `postMarket` times turn
+them on; either may be left out. With them the day is:
+
+| Time | Phase | What happens |
+| --- | --- | --- |
+| `start` … `preMarket` | `CLOSED` | Orders are rejected (`MARKET_CLOSED`). |
+| `preMarket` … `open` | `PRE_MARKET` | Continuous trading for orders eligible for extended hours. Regular-hours orders are accepted and wait off the book. There is no opening call. |
+| `open` | opening auction | Held regular-hours orders, on-open orders and resting extended-hours orders uncross together; then `CONTINUOUS` (Nasdaq Rule 4752: the cross covers "Open Eligible Interest", extended-hours orders included). |
+| `open` … `close` | as without extended hours | |
+| `close` … `postMarket` | `POST_MARKET` | After the closing auction: continuous trading for extended-hours orders. |
+| `postMarket` | | Extended-hours DAY orders expire, and the market closes. |
+
+- **Eligibility**: an order is eligible for extended hours (`extendedHours: true`, FIX below) or
+  for regular hours only. Only limit orders can be eligible, and not at-the-open or at-the-close
+  ones (`INVALID_TIME_IN_FORCE`). An eligible order trades in both sessions and in regular
+  hours: NYSE Pillar can also name one session alone (early, late), LimitForge cannot.
+- **Pre-market**: eligible orders trade with each other, IOC, FOK and post-only included.
+  Regular-hours orders, market orders among them, are accepted and held off the book with their
+  time priority, invisible, until the opening auction (Nasdaq treats them as on-open orders,
+  Cboe queues them for the open, Pillar accepts them "but not eligible to trade until the
+  designated trading session begins"). A regular IOC, FOK or post-only order cannot trade now
+  and is rejected (`TIF_NOT_ALLOWED_IN_PHASE`); at-the-open orders are accepted.
+- **Post-market**: regular DAY orders have expired at the close, and new ones, market and stop
+  orders included, are rejected: regular trading is over for the day. Eligible orders that did
+  not fill in the closing auction trade on. GTC and GTD limit orders for regular hours (and
+  stops) wait off the book until the next day's regular hours; at-the-close orders are rejected.
+- **The end of the post-market session**: eligible DAY orders, and GTD orders due that day,
+  expire; GTC orders carry over to the next day. The next day's pre-market session takes the
+  extended-hours ones; regular-hours ones wait for the open.
+- **Not in extended hours**: midpoint pegs (Nasdaq: "Pegging is available only during Regular
+  Market Hours"), stop triggering (Cboe elects stops in regular hours only, off last-sale
+  eligible trades), Limit Up-Limit Down bands and pauses (the Plan's bands apply in regular
+  trading hours; the overnight bands of its 27th Amendment cover 9 p.m. to 4 a.m. only), market-wide
+  circuit breakers (Nasdaq Rule 4121: a decline "between 9:30 a.m. EST and 4:00 p.m."), dynamic
+  and static price ranges, background flow. A Level 3 halt closes the market for the rest of the
+  day, post-market session included; the next day starts with the pre-market session.
+- **Short sales**: a trade 10% below the previous close starts the price test only in regular
+  hours (SEC Rule 201 FAQ 1.2), but once started the test applies in the extended sessions too,
+  since quotes are disseminated then (FAQ 2.1): a short sale keeps one tick above the best bid of
+  the session.
+- **Statistics**: like a trade with sale condition T (Form T) on the consolidated tape, an
+  extended-hours trade counts in volume, trade count and VWAP, not in the last price, high or
+  low, and it is not the open or the close. It does not set the reference price of auctions and
+  price ranges either: the next day starts from the closing auction price.
+- **Crossed books**: extended-hours orders that crossed during a Level 3 halt (there is no closing
+  auction) meet in a re-opening auction when the next pre-market session starts.
+
+Simplifications: no order entry before the pre-market session (Cboe accepts orders from 2:30
+a.m. and queues them); no indicative prices for the opening auction during the pre-market
+session (Nasdaq publishes them from 9:28); regular-hours GTC orders are kept, where the US
+venues cancel GTC orders at the close (Cboe treats GTC as DAY); the operator cannot halt an
+instrument during an extended-hours session (`halt` is for continuous trading in regular hours,
+while listing markets also halt in the pre-market for pending news); no Nasdaq Extended Trading
+Close and no overnight session.
+
 ## Trade busts
 
 The venue can cancel a trade after the fact, as exchanges do for erroneous trades (`bust` step,
@@ -621,6 +683,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | post-only (ExecInst 18 = 6 on a limit NewOrderSingle) | ExecutionReport | ExecInst 6 echoed on every report of the accepted order; a replace may leave ExecInst out or restate it, but not change it (OrderCancelReject); ExecType 8 with Text `WOULD_TAKE_LIQUIDITY: …` if it would trade on arrival, an OrderCancelReject for such an amend, ExecType 4 with Text `POST_ONLY_CALL_PHASE` when a call phase starts. Any ExecInst value other than 6, M and N is rejected (OrdRejReason 11) |
 | hidden (ExecInst 18 = N on a limit NewOrderSingle) | ExecutionReport | ExecInst N echoed on every report of the accepted order (with 6 for a hidden post-only order); a replace may restate it or leave ExecInst out, not add or drop N. With M it is accepted and the reports say M. MaxFloor (111) on a hidden order is rejected (`INVALID_DISPLAY_QTY`) |
 | midpoint peg (OrdType 40 = P, ExecInst 18 = M) | ExecutionReport | OrdType P and ExecInst M echoed on every report of an accepted peg; Price (44) is the optional limit and PeggedPrice (839) where it is pegged now (FIX 4.4; FIX 4.2 has no 839), left out while there is no midpoint. Each re-peg is ExecType D with ExecRestatementReason 3, Text `REPRICED <old> -> <new> (midpoint peg[; limit <limit>])`, or `-> none (…)` when it leaves the book for want of a midpoint. A replace may restate ExecInst M or leave it out, not change it. OrdType P without ExecInst M (primary or market pegs) is rejected, as is ExecInst M on another OrdType, and any PegInstructions field (PegOffsetValue 211, 835–838, 840) |
+| extended hours (TimeInForce 59 = 5 GTX, or NoTradingSessions 386 = 1 with TradingSessionID 336 = 6) | ExecutionReport | TradingSessionID 6 (NYSE Pillar's early, core and late) on every report of an eligible order, TimeInForce as stored (a GTX order is a DAY order: 0). 336 = 2 (core) says regular hours only, as does leaving both out; other 336 values (one session alone), more than one, and GTX with 336 = 2 are rejected. A replace may restate eligibility, not change it |
 | stop / stop limit (OrdType 3 / 4, StopPx 99) | ExecutionReport | StopPx echoed on every report; a replace may change StopPx (and 44 for stop limit) until triggered |
 | stop triggered | ExecutionReport | ExecType=D (restated), ExecRestatementReason=8, Text `TRIGGERED at <price>`; FIX 4.4 has no ExecType for this (5.0 SP1 added L) |
 | order status request (H) | ExecutionReport | ExecType=I, OrdStatusReqID echoed, the order's current ClOrdID; OrdStatus=8 if unknown |
@@ -714,6 +777,7 @@ SecurityStatusReqID (324) is echoed, and TransactTime is the venue's virtual tim
 | halted | 2 trading halt; by a market-wide circuit breaker, Text names the level and the end ("Halted by the market-wide circuit breaker (Level 1): orders collect for a re-opening auction at 10:15:00") | 7 |
 | volatility interruption | 2 trading halt; Text gives the end of its call phase. When the call ends but is extended until resumed, a new message says so | 9 |
 | closed | 18 not available (end of session) | 5 |
+| pre-market, post-market session | 17 ready to trade (extended-hours orders); Text says which session | 1, 5 |
 | unknown symbol | 20 unknown or invalid | — |
 
 With Limit Up-Limit Down bands in effect, HighPx (332) and LowPx (333) carry the upper and lower
@@ -740,12 +804,15 @@ day, TradingSessionID (336) `1`; TradSesReqID (335) is echoed.
 | continuous trading | 2 open | 3 |
 | closing call | 5 pre-close | 4 |
 | closed | 3 closed | 5 |
+| pre-market, post-market session | 2 open (for extended-hours orders); Text says which session | 1, 5 |
 | market-wide circuit breaker halt | 1 halted; Text gives the level and the end | 7 |
 
 Each message carries today's TradSesStartTime (341, the venue's start, or the open for a venue
 started after it), TradSesOpenTime (342),
 TradSesPreCloseTime (343, the closing call) and TradSesCloseTime (344), so an early close day
-shows; a new trading day sends a new status. Another TradingSessionID gets TradSesStatus 6
+shows; with extended hours 341 is the pre-market start and TradSesEndTime (345) the post-market
+end. TradingSessionID here names the venue's one session (`1`), not the order eligibility values
+of execution reports; a new trading day sends a new status. Another TradingSessionID gets TradSesStatus 6
 (request rejected) with TradSesStatusRejReason 567 = 1 (unknown or invalid TradingSessionID).
 FIX 4.2 has neither, nor 625, so a FIX 4.2 session gets a BusinessMessageReject for an unknown
 session and the status without 625. An update is sent as the session moves on, even when every
@@ -827,6 +894,16 @@ checks that equal seeds produce identical event logs.
   <https://www.nyse.com/publicdocs/nyse/markets/nyse/Report_of_the_Market-Wide_Circuit_Breaker_Working_Group.pdf>;
   NYSE MWCB FAQ: <https://www.nyse.com/publicdocs/nyse/NYSE_MWCB_FAQ.pdf>; Cboe MWCB FAQ:
   <https://cdn.cboe.com/resources/techspec/technical-specifications-u-s-market-wide-circuit-breaker-faq.pdf>
+- Extended hours: Nasdaq Equity 1 (session definitions) and Equity 4 Rules 4702, 4703, 4752, 4754
+  (<https://listingcenter.nasdaq.com/rulebook/nasdaq/rules/nasdaq-equity-4>); Nasdaq INET FIX
+  (TimeInForce 5): <https://nasdaqtrader.com/content/technicalsupport/specifications/tradingproducts/inet_fix_sb.pdf>;
+  NYSE Pillar Gateway FIX (TradingSessionID 336): <https://www.nyse.com/publicdocs/NYSE_Pillar_Gateway_FIX_Protocol_Specification.pdf>;
+  NYSE Arca extended hours (RM-26-08): <https://www.nyse.com/publicdocs/nyse/markets/nyse-arca/rule-interpretations/2026/Extended_Hours_Trading_(Arca_Equities)_(11.10.2026).pdf>;
+  Cboe BZX Rules 11.1, 11.6, 11.23 (<https://cdn.cboe.com/resources/regulation/rule_book/BZX_Exchange_Rulebook.pdf>) and
+  US Equities FIX (TimeInForce 5 GTX): <https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-equities-fix-specification.md>;
+  SEC Rule 201 FAQ: <https://www.sec.gov/divisions/marketreg/rule201faq.htm>; LULD Amendment 27:
+  <https://www.sec.gov/files/rules/sro/nms/2026/34-106042.pdf>; CTS sale conditions (Form T):
+  <https://www.ctaplan.com/publicdocs/ctaplan/CTS_Pillar_Output_Specification.pdf>
 - Binance Spot STP FAQ: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance order amend keep priority: <https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>

@@ -23,6 +23,9 @@ import java.util.List;
  * @param pegLimit   a midpoint peg's limit price, or null; its {@code price} is where it is pegged
  *                   now, null while one side of the book is empty
  * @param hidden     whether it is a non-displayed limit order
+ * @param extendedHours whether it is eligible for extended hours (otherwise regular hours only)
+ * @param held       accepted but off the book for now: an at-the-close order before the closing
+ *                   call, or a regular-hours order during an extended-hours session
  */
 public record OrderView(
     long orderId,
@@ -51,6 +54,8 @@ public record OrderView(
     boolean postOnly,
     ShortSale shortSale,
     BigDecimal pegLimit,
-    boolean hidden
+    boolean hidden,
+    boolean extendedHours,
+    boolean held
 ) {
 }

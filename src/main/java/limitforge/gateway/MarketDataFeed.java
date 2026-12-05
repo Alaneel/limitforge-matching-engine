@@ -370,6 +370,8 @@ final class MarketDataFeed {
             case CLOSED -> "5";
             case HALTED -> "7";
             case VOLATILITY_INTERRUPTION -> "9";
+            case PRE_MARKET -> "1";
+            case POST_MARKET -> "5";
         };
     }
 

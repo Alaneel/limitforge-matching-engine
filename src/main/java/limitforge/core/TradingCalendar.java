@@ -67,7 +67,9 @@ public record TradingCalendar(LocalDate firstDate, Set<LocalDate> holidays, Map<
 
     static Schedule earlyClose(Schedule normal, LocalTime close) {
         Duration call = Duration.between(normal.closingCall(), normal.close());
-        return new Schedule(normal.open(), close.minus(call), close);
+        // A post-market session keeps its length: 1:00 to 5:00 p.m. for 4:00 to 8:00 p.m.
+        LocalTime post = normal.postMarket() == null ? null : close.plus(Duration.between(normal.close(), normal.postMarket()));
+        return new Schedule(normal.open(), close.minus(call), close, normal.preMarket(), post);
     }
 
     /** Not a Saturday, Sunday or holiday. */

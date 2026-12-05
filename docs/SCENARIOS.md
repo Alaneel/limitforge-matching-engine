@@ -24,6 +24,8 @@ venue:
   holidays: ["2027-01-11"] # dates without trading; later days also skip weekends
   earlyCloses: {"2027-12-24": "13:00"} # closing auction earlier that day (needs date)
   circuitBreaker: {index: SPX} # this instrument's fall from its previous close halts every instrument (7%, 13%, 20%)
+  preMarket: "04:00:00"    # US extended hours: a pre-market session from then to the open (default: none)
+  postMarket: "20:00:00"   # and a post-market session from the close to then (default: none)
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)
@@ -92,7 +94,7 @@ steps:
 
 | Action | Fields | Notes |
 | --- | --- | --- |
-| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `expireDay`, `stop`, `minQty`, `postOnly`, `short`, `hidden` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `minQty` (IOC only): cancelled without trading unless at least that much can trade on arrival. `postOnly: true` (limit DAY/GTC/GTD, continuous trading only): rejected if it would trade on arrival, cancelled when a call phase starts. `short: true` or `short: exempt` (sells only) marks a short sale; see the short sale price test in RULES.md. `hidden: true` (limit DAY/GTC/GTD, not an iceberg) makes a non-displayed order. `type: MIDPOINT_PEG` (DAY, IOC or FOK, continuous trading only) makes a hidden midpoint peg; `price`, if given, is its limit, and an `amend` with `price` changes the limit. `tif: GTD` needs `expire` (a time today), `expireDay` (a trading day, 1 the first: good until that day's close) or both. `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
+| `buy`, `sell` | `id`, `by`, `symbol`, `qty`, `price`, `tif`, `type`, `stp`, `display`, `expire`, `expireDay`, `stop`, `minQty`, `postOnly`, `short`, `hidden`, `extendedHours` | No `price` → market order. `stop` makes a stop order (with `price`, a stop limit order) that waits off the book until a trade reaches it. `display` makes it an iceberg showing that much at a time. `minQty` (IOC only): cancelled without trading unless at least that much can trade on arrival. `postOnly: true` (limit DAY/GTC/GTD, continuous trading only): rejected if it would trade on arrival, cancelled when a call phase starts. `short: true` or `short: exempt` (sells only) marks a short sale; see the short sale price test in RULES.md. `hidden: true` (limit DAY/GTC/GTD, not an iceberg) makes a non-displayed order. `extendedHours: true` (limit orders, not OPG or ATC) makes the order eligible for the pre-market and post-market sessions; others wait off the book during them (see [RULES.md](RULES.md#extended-hours)). `type: MIDPOINT_PEG` (DAY, IOC or FOK, continuous trading only) makes a hidden midpoint peg; `price`, if given, is its limit, and an `amend` with `price` changes the limit. `tif: GTD` needs `expire` (a time today), `expireDay` (a trading day, 1 the first: good until that day's close) or both. `tif`: `DAY` (default), `GTC`, `GTD`, `IOC`, `FOK`, `OPG` (alias `MOO`, `LOO`, `AT_THE_OPEN`), `ATC` (alias `MOC`, `LOC`, `AT_THE_CLOSE`). `stp` overrides the participant's mode. |
 | `cancel` | `id`, `by`, `as` | `as` is the cancel request's own ClOrdID (optional). |
 | `amend` | `id`, `by`, `qty`, `price`, `stop`, `as` | Cancel/replace. `stop` changes a stop order's stop price before it triggers. `as` is the new ClOrdID; the default is `<id>#<n>`, e.g. `A1#2` for the order's second id. The order can be referred to by any of its ids. |
 | `halt` | symbol | Only during continuous trading. |
@@ -129,7 +131,7 @@ steps:
 | --- | --- |
 | `orders` | per order id: a status (`FILLED`) or fields (`{status: …, cum: …, leaves: …, ahead: …}`). Use `participant/id` if two participants used the same id. An id reused on a later day means today's order. |
 | `book` | `{bids: [[price, qty], …], asks: […]}`, aggregated by price level, best first |
-| `phase` | `OPENING_CALL`, `CONTINUOUS`, `CLOSING_CALL`, `HALTED`, `VOLATILITY_INTERRUPTION`, `CLOSED` |
+| `phase` | `OPENING_CALL`, `CONTINUOUS`, `CLOSING_CALL`, `HALTED`, `VOLATILITY_INTERRUPTION`, `CLOSED`, `PRE_MARKET`, `POST_MARKET` |
 | `positions` | `{participant: {symbol: qty}}` |
 | `auction` | the last completed auction: `auction`, `price`, `volume`, `surplus`, `surplusSide`, `rule` |
 | `indication` | the current indicative auction price during a call phase, or `none` |
@@ -142,7 +144,7 @@ With several instruments, key `book`, `phase`, `auction`, `indication` and `stat
 Objects match when every field you wrote matches; fields you leave out are not checked. Write
 `none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
 `cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (displayed quantity ahead in the
-queue at the same price), `display` (iceberg peak size), `min` (minimum quantity), `postOnly`, `shortSale` (`SHORT`, `SHORT_EXEMPT` or none), `pegLimit` (a midpoint peg's limit; its `price` is where it is pegged now, none while there is no midpoint), `stop`, `busted` (quantity of busted
+queue at the same price), `display` (iceberg peak size), `min` (minimum quantity), `postOnly`, `shortSale` (`SHORT`, `SHORT_EXEMPT` or none), `pegLimit` (a midpoint peg's limit; its `price` is where it is pegged now, none while there is no midpoint), `extendedHours`, `held` (accepted but waiting off the book: an at-the-close order before the closing call, a regular-hours order during an extended-hours session), `stop`, `busted` (quantity of busted
 trades), `trade` (trade id), `paired`, `surplus`, `id`, `by`, `open`, `close`. Enum values (status, side, codes,
 reasons, …) ignore case and accept spaces or hyphens for underscores (`partially filled`); ids
 and participant names must match exactly. Run `limitforge run FILE --json` to see every field of every

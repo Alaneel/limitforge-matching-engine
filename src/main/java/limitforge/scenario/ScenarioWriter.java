@@ -24,6 +24,8 @@ public final class ScenarioWriter {
         venue.put("open", Json.time(config.schedule().open()));
         venue.put("closingCall", Json.time(config.schedule().closingCall()));
         venue.put("close", Json.time(config.schedule().close()));
+        if (config.schedule().preMarket() != null) venue.put("preMarket", Json.time(config.schedule().preMarket()));
+        if (config.schedule().postMarket() != null) venue.put("postMarket", Json.time(config.schedule().postMarket()));
         venue.put("stp", config.defaultStpMode().name());
         venue.put("autoRegister", config.autoRegister());
         if (config.calendar().firstDate() != null) venue.put("date", config.calendar().firstDate().toString());
@@ -123,6 +125,7 @@ public final class ScenarioWriter {
             if (order.minQty() != 0) body.put("minQty", order.minQty());
             if (order.postOnly()) body.put("postOnly", true);
             if (order.hidden()) body.put("hidden", true);
+            if (order.extendedHours()) body.put("extendedHours", true);
             if (order.shortSale() != null) {
                 if (order.shortSale() == limitforge.core.ShortSale.SHORT) body.put("short", true);
                 else body.put("short", "exempt");

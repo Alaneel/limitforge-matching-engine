@@ -144,6 +144,7 @@ final class SecurityStatusFeed {
             case CONTINUOUS -> resumed ? 3 : 17;
             case HALTED, VOLATILITY_INTERRUPTION -> 2;
             case CLOSED -> 18;
+            case PRE_MARKET, POST_MARKET -> 17; // trading, for extended-hours orders
         });
         status.setString(625, MarketDataFeed.sessionSubId(phase));
         status.setString(58, switch (phase) {
@@ -162,6 +163,8 @@ final class SecurityStatusFeed {
                     + (ends == null ? ", extended until resumed" : " at " + ends);
             }
             case CLOSED -> "Closed";
+            case PRE_MARKET -> "Pre-market session: extended-hours orders trade; regular-hours orders wait for the opening auction";
+            case POST_MARKET -> "Post-market session: extended-hours orders trade";
         });
         Event.PriceBand band = venue.priceBand(symbol);
         if (band != null) {

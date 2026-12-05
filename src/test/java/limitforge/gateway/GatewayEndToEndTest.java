@@ -1688,6 +1688,87 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void extendedHoursOrdersTradeInThePreMarketSession() throws Exception {
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(8, 0))
+            .schedule(new limitforge.core.Schedule(java.time.LocalTime.of(9, 30), java.time.LocalTime.of(16, 0),
+                java.time.LocalTime.of(16, 5), java.time.LocalTime.of(4, 0), java.time.LocalTime.of(20, 0)))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        LiveVenue started = LiveVenue.start(options);
+        try {
+            FixClient client = new FixClient("EARLY", started.fixPort(), "FIX.4.4");
+            FixClient old = new FixClient("EARLY-42", started.fixPort(), "FIX.4.2");
+            clients.add(client);
+            clients.add(old);
+            Message session = subscribeSession(client, "TS1");
+            assertEquals(2, session.getInt(340), "open, for extended-hours orders");
+            assertEquals("1", session.getString(625), "pre-trading");
+            assertTrue(session.getString(58).startsWith("Open: pre-market session"), session.getString(58));
+            assertTrue(session.isSetField(345), "the post-market session's end");
+
+            // TimeInForce 5 (GTX) is a DAY order eligible for extended hours; reports say so with TradingSessionID 6.
+            Message gtx = newOrder("X1", '1', 100, "100.00");
+            gtx.setChar(59, '5');
+            client.send(gtx);
+            Message ack = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('0', ack.getChar(150));
+            assertEquals('0', ack.getChar(59));
+            assertEquals("6", ack.getString(336));
+
+            // A regular-hours order is accepted but waits for the opening auction: no trade, no TradingSessionID.
+            client.send(newOrder("R1", '2', 100, "99.00"));
+            Message regular = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('0', regular.getChar(150));
+            assertFalse(regular.isSetField(336));
+
+            // NYSE Pillar style: NoTradingSessions with TradingSessionID 6 (early, core and late), on FIX 4.2.
+            Message pillar = newOrder("P1", '2', 40, "100.00");
+            Group sessions = new Group(386, 336);
+            sessions.setString(336, "6");
+            pillar.addGroup(sessions);
+            pillar.setChar(21, '1'); // HandlInst, required in FIX 4.2
+            old.send(pillar);
+            assertEquals("6", old.next(MsgType.EXECUTION_REPORT).getString(336)); // arrives only if valid FIX 4.2
+            Message fill = old.next(MsgType.EXECUTION_REPORT);
+            assertEquals('2', fill.getChar(39), "filled");
+            assertEquals(40, fill.getInt(32));
+            assertEquals('F', client.next(MsgType.EXECUTION_REPORT).getChar(150), "X1 trades with P1, not with R1");
+
+            // Only 2 (core) and 6 are supported: the venue has one pre-market and one post-market session.
+            Message early = newOrder("E1", '1', 10, "99.00");
+            Group earlyOnly = new Group(386, 336);
+            earlyOnly.setString(336, "1");
+            early.addGroup(earlyOnly);
+            client.send(early);
+            Message rejected = client.next(MsgType.EXECUTION_REPORT);
+            assertEquals('8', rejected.getChar(150));
+            assertTrue(rejected.getString(58).startsWith("TradingSessionID(336) must be 2 (core) or 6"), rejected.getString(58));
+
+            // Eligibility cannot be changed by a replace.
+            quickfix.fix44.OrderCancelReplaceRequest replace = new quickfix.fix44.OrderCancelReplaceRequest();
+            replace.setString(41, "R1");
+            replace.setString(11, "R1A");
+            replace.setString(55, "DEMO");
+            replace.setChar(54, '2');
+            replace.setChar(40, '2');
+            replace.setString(38, "100");
+            replace.setString(44, "99.00");
+            replace.setChar(59, '5');
+            replace.setUtcTimeStamp(60, java.time.LocalDateTime.now(), true);
+            client.send(replace);
+            Message refused = client.next(MsgType.ORDER_CANCEL_REJECT);
+            assertTrue(refused.getString(58).contains("cannot be changed by a replace"), refused.getString(58));
+        } finally {
+            started.close();
+        }
+    }
+
+    @Test
     void securityStatusCarriesTheLimitUpLimitDownBands() throws Exception {
         ServerOptions options = new ServerOptions();
         options.venue = limitforge.core.VenueConfig.builder()
