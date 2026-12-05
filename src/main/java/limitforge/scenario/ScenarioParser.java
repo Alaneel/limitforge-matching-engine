@@ -29,7 +29,7 @@ import limitforge.core.VenueConfig;
 /** Reads scenario files (YAML or JSON). Errors name the step and field that is wrong. */
 public final class ScenarioParser {
     private static final Set<String> ACTIONS = Set.of(
-        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "marketWideHalt", "bust", "correct", "nextDay", "failNext", "cancelAll", "block", "unblock", "expect");
+        "buy", "sell", "cancel", "amend", "halt", "resume", "restrictShortSales", "marketWideHalt", "bust", "correct", "nextDay", "failNext", "cancelAll", "quote", "cancelQuotes", "block", "unblock", "expect");
 
     private ScenarioParser() {
     }
@@ -359,11 +359,7 @@ public final class ScenarioParser {
                 String key = names.next();
                 if (key.equals("at")) continue;
                 if (!ACTIONS.contains(key)) {
-                    throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new TreeMap<>(
-                        Map.ofEntries(Map.entry("buy", 1), Map.entry("sell", 1), Map.entry("cancel", 1), Map.entry("amend", 1),
-                            Map.entry("halt", 1), Map.entry("resume", 1), Map.entry("restrictShortSales", 1), Map.entry("marketWideHalt", 1), Map.entry("bust", 1), Map.entry("correct", 1), Map.entry("nextDay", 1),
-                            Map.entry("failNext", 1), Map.entry("cancelAll", 1), Map.entry("block", 1), Map.entry("unblock", 1),
-                            Map.entry("expect", 1))).keySet()));
+                    throw new ScenarioException(path + ": unknown key '" + key + "'; expected at, " + String.join(", ", new java.util.TreeSet<>(ACTIONS)));
                 }
                 if (action != null) throw new ScenarioException(path + ": one action per step ('" + action + "' and '" + key + "')");
                 action = key;
@@ -493,6 +489,39 @@ public final class ScenarioParser {
                     : parseEnum(limitforge.core.CancelReason.class, reason.asText(), path + ".reason"),
                     node.hasNonNull("symbol") ? node.get("symbol").asText() : null,
                     side.isMissingNode() ? null : parseEnum(limitforge.core.Side.class, side.asText(), path + ".side"));
+            }
+            case "quote" -> {
+                // quote: {by: MM, id: Q1, entries: [{symbol: DEMO, id: E1, bid: "99.90", bidSize: 100, offer: ..., offerSize: ...}]}
+                // or one entry inline: {by: MM, symbol: DEMO, bid: ..., bidSize: ..., offer: ..., offerSize: ...}
+                if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {by: MM, entries: [...]}");
+                String by = required(node, "by", path).asText();
+                List<limitforge.core.QuoteEntry> entries = new ArrayList<>();
+                if (node.has("entries")) {
+                    checkKeys(node, path, Set.of("by", "id", "entries"));
+                    JsonNode list = node.get("entries");
+                    if (!list.isArray() || list.isEmpty()) throw new ScenarioException(path + ".entries: expected a list of entries");
+                    for (int i = 0; i < list.size(); i++) {
+                        String at = path + ".entries[" + i + "]";
+                        checkKeys(list.get(i), at, Set.of("symbol", "id", "bid", "bidSize", "offer", "offerSize"));
+                        entries.add(quoteEntry(list.get(i), at, onlySymbol, list.get(i).path("id")));
+                    }
+                } else {
+                    checkKeys(node, path, Set.of("by", "id", "entry", "symbol", "bid", "bidSize", "offer", "offerSize"));
+                    entries.add(quoteEntry(node, path, onlySymbol, node.path("entry")));
+                }
+                // Without 'id', quotes are numbered Q1, Q2, … per participant.
+                int number = amendments.merge("\u0001quote\u0000" + by, 1, Integer::sum);
+                return new Command.Quote(by, node.path("id").asText("Q" + number), entries);
+            }
+            case "cancelQuotes" -> {
+                // cancelQuotes: MM (all), or {by: MM, symbols: [DEMO]}
+                if (node.isTextual()) return new Command.CancelQuotes(node.asText(), List.of(), null);
+                checkKeys(node, path, Set.of("by", "symbols", "reason"));
+                List<String> symbols = new ArrayList<>();
+                for (JsonNode symbol : node.path("symbols")) symbols.add(symbol.asText());
+                JsonNode reason = node.path("reason");
+                return new Command.CancelQuotes(required(node, "by", path).asText(), symbols, reason.isMissingNode() ? null
+                    : parseEnum(limitforge.core.CancelReason.class, reason.asText(), path + ".reason"));
             }
             case "block" -> {
                 // block: ALGO (the kill switch, orders stay), or block: {by: ALGO, cancel: true}
@@ -652,6 +681,22 @@ public final class ScenarioParser {
         if (node.isMissingNode() || node.isNull()) return false;
         if (!node.isBoolean()) throw new ScenarioException(path + ": expected true or false, got " + node);
         return node.asBoolean();
+    }
+
+    /** One quote entry; its id defaults to the symbol. Sizes may be negative here: the venue rejects them. */
+    private static limitforge.core.QuoteEntry quoteEntry(JsonNode node, String path, String onlySymbol, JsonNode id) {
+        String symbol = node.hasNonNull("symbol") ? node.get("symbol").asText() : onlySymbol;
+        if (symbol == null) throw new ScenarioException(path + ": 'symbol' is required");
+        return new limitforge.core.QuoteEntry(symbol, id.isMissingNode() || id.isNull() ? symbol : id.asText(),
+            decimal(node.path("bid"), path + ".bid"), signedQuantity(node.path("bidSize"), path + ".bidSize"),
+            decimal(node.path("offer"), path + ".offer"), signedQuantity(node.path("offerSize"), path + ".offerSize"));
+    }
+
+    private static Long signedQuantity(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (node.isIntegralNumber()) return node.asLong();
+        if (node.isTextual() && node.asText().matches("-?\\d+")) return Long.parseLong(node.asText());
+        throw new ScenarioException(path + ": expected a whole number, got " + node);
     }
 
     private static long quantity(JsonNode node, String path) {

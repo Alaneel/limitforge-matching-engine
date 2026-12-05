@@ -12,6 +12,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.LinkedHashMap;
+import limitforge.core.QuoteResult;
+import limitforge.core.QuoteEntry;
 import limitforge.core.CancelReason;
 import limitforge.core.Event;
 import limitforge.core.NewOrder;
@@ -327,6 +330,14 @@ final class FixGateway implements Application {
             case MsgType.ORDER_STATUS_REQUEST -> orderStatus(message, participant, sessionId);
             case MsgType.ORDER_MASS_CANCEL_REQUEST -> massCancel(message, participant, sessionId);
             case MsgType.ORDER_MASS_STATUS_REQUEST -> massStatus(message, participant, sessionId);
+            case MsgType.MASS_QUOTE -> {
+                if (Fix42.BEGIN_STRING.equals(sessionId.getBeginString())) throw new UnsupportedMessageType();
+                massQuote(message, participant, sessionId);
+            }
+            case MsgType.QUOTE_CANCEL -> {
+                if (Fix42.BEGIN_STRING.equals(sessionId.getBeginString())) throw new UnsupportedMessageType();
+                quoteCancel(message, participant, sessionId);
+            }
             case MsgType.MARKET_DATA_REQUEST -> live.query(venue -> {
                 try {
                     marketData.request(message, participant, sessionId, venue);
@@ -879,9 +890,174 @@ final class FixGateway implements Application {
                 send(order.participant(), pendingNewReport(order, event));
             }
         }
+        // A mass quote or quote cancel is answered as a whole (MassQuoteAcknowledgement), not order by order.
+        String quoting = venue.quoting();
+        if (quoting != null && quoting.equals(participantOf(event)) && answeredByQuoteAck(event)) return;
         Message message = toFix(event, venue);
         if (message == null) return;
         send(participantOf(event), message);
+    }
+
+    private static boolean answeredByQuoteAck(Event event) {
+        return event instanceof Event.OrderAccepted || event instanceof Event.OrderReplaced
+            || event instanceof Event.OrderRejected || event instanceof Event.CancelRejected
+            || event instanceof Event.OrderCancelled c && (c.reason() == CancelReason.REQUESTED
+                || c.reason() == CancelReason.MASS_CANCEL || c.reason() == CancelReason.CANCEL_ON_DISCONNECT);
+    }
+
+    // ------------------------------------------------------------------ quotes
+
+    /**
+     * MassQuote (i), FIX 4.4: QuoteID (117), QuoteResponseLevel (301, default 0), and quote sets
+     * (296: QuoteSetID 302) of entries (295: QuoteEntryID 299, Symbol, BidPx 132, BidSize 134,
+     * OfferPx 133, OfferSize 135). Each entry sets the participant's quote in its instrument; see
+     * {@link Venue#quote}. Answered by MassQuoteAcknowledgement (b) as QuoteResponseLevel asks: 0 none,
+     * 1 only if an entry was rejected (listing those), 2 always (every entry). Fills are
+     * ExecutionReports for orders whose ClOrdID is {@code <QuoteID>:<QuoteEntryID>:B} (or {@code :S}).
+     */
+    private void massQuote(Message message, String participant, SessionID sessionId) throws FieldNotFound {
+        String quoteId = message.getString(117);
+        int level = message.isSetField(301) ? message.getInt(301) : 0;
+        List<QuoteEntry> entries = new ArrayList<>();
+        List<String> setIds = new ArrayList<>();
+        for (int s = 1; s <= message.getGroupCount(296); s++) {
+            Group set = message.getGroup(s, 296);
+            String setId = set.getString(302);
+            for (int e = 1; e <= set.getGroupCount(295); e++) {
+                Group entry = set.getGroup(e, 295);
+                entries.add(new QuoteEntry(entry.isSetField(55) ? entry.getString(55) : null, entry.getString(299),
+                    entry.isSetField(132) ? new BigDecimal(entry.getString(132)) : null, quoteSize(entry, 134),
+                    entry.isSetField(133) ? new BigDecimal(entry.getString(133)) : null, quoteSize(entry, 135)));
+                setIds.add(setId);
+            }
+        }
+        live.applyFromFix(new Command.Quote(participant, quoteId, entries), (venue, events) -> {
+            for (Event event : events) {
+                if (!(event instanceof Event.QuoteAcknowledged ack) || !ack.participant().equals(participant)) continue;
+                Message reply = massQuoteAck(ack, entries, setIds, level);
+                if (reply != null) deliver(participant, sessionId, reply);
+            }
+        });
+    }
+
+    /** A size that is not a whole number goes to the venue as -1, which rejects the entry. */
+    private static Long quoteSize(Group entry, int tag) throws FieldNotFound {
+        if (!entry.isSetField(tag)) return null;
+        Long size = wholeQuantity(entry.getString(tag));
+        return size == null ? Long.valueOf(-1) : size;
+    }
+
+    private Message massQuoteAck(Event.QuoteAcknowledged ack, List<QuoteEntry> entries, List<String> setIds, int level) {
+        List<QuoteResult> results = ack.entries();
+        boolean anyRejected = results.stream().anyMatch(result -> !result.accepted());
+        if (level != 1 && level != 2 || level == 1 && !anyRejected) return null;
+        boolean allRejected = !results.isEmpty() && results.stream().noneMatch(QuoteResult::accepted);
+        quickfix.fix44.MassQuoteAcknowledgement reply = new quickfix.fix44.MassQuoteAcknowledgement();
+        reply.setString(117, ack.quoteId());
+        reply.setInt(297, allRejected ? 5 : 0); // QuoteStatus: accepted (entries may still be rejected) or rejected
+        if (allRejected) reply.setInt(300, quoteRejectReason(results.get(0).code()));
+        reply.setInt(301, level);
+        Map<String, List<Integer>> bySet = new LinkedHashMap<>();
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < results.size(); i++) {
+            QuoteResult result = results.get(i);
+            if (!result.accepted()) {
+                if (text.length() > 0) text.append("; ");
+                text.append(result.entryId()).append(": ").append(result.text());
+            }
+            if (level == 2 || !result.accepted()) bySet.computeIfAbsent(setIds.get(i), id -> new ArrayList<>()).add(i);
+        }
+        for (Map.Entry<String, List<Integer>> set : bySet.entrySet()) {
+            quickfix.fix44.MassQuoteAcknowledgement.NoQuoteSets group = new quickfix.fix44.MassQuoteAcknowledgement.NoQuoteSets();
+            group.setString(302, set.getKey());
+            group.setInt(304, set.getValue().size());
+            for (int i : set.getValue()) {
+                QuoteEntry entry = entries.get(i);
+                QuoteResult result = results.get(i);
+                quickfix.fix44.MassQuoteAcknowledgement.NoQuoteSets.NoQuoteEntries e =
+                    new quickfix.fix44.MassQuoteAcknowledgement.NoQuoteSets.NoQuoteEntries();
+                e.setString(299, entry.entryId());
+                if (entry.symbol() != null) e.setString(55, entry.symbol());
+                if (entry.bidPrice() != null) e.setString(132, entry.bidPrice().toPlainString());
+                if (entry.offerPrice() != null) e.setString(133, entry.offerPrice().toPlainString());
+                if (entry.bidSize() != null) e.setString(134, Long.toString(entry.bidSize()));
+                if (entry.offerSize() != null) e.setString(135, Long.toString(entry.offerSize()));
+                if (!result.accepted()) e.setInt(368, quoteRejectReason(result.code()));
+                group.addGroup(e);
+            }
+            reply.addGroup(group);
+        }
+        if (text.length() > 0) reply.setString(58, text.toString());
+        return reply;
+    }
+
+    /**
+     * QuoteRejectReason (300) / QuoteEntryRejectReason (368). FIX 4.4 has no "other" for entries, so
+     * anything without a closer value is 8 (invalid price); Text (58) says what it was.
+     */
+    static int quoteRejectReason(RejectCode code) {
+        return switch (code) {
+            case UNKNOWN_SYMBOL -> 1;
+            case MARKET_CLOSED, TIF_NOT_ALLOWED_IN_PHASE -> 2;
+            case EXCEEDS_MAX_QUANTITY, EXCEEDS_MAX_NOTIONAL, CREDIT_LIMIT, THROTTLED -> 3;
+            case TOO_LATE -> 4;
+            case UNKNOWN_ORDER -> 5;
+            case DUPLICATE_CLORDID, DUPLICATE_ORDER -> 6;
+            case CROSSED_QUOTE -> 7;
+            case UNKNOWN_PARTICIPANT, RESTRICTED_SYMBOL, BLOCKED, CURRENCY_NOT_PERMITTED, INSUFFICIENT_POSITION -> 9;
+            default -> 8;
+        };
+    }
+
+    /**
+     * QuoteCancel (Z), FIX 4.4: QuoteCancelType (298) 1 withdraws the participant's quotes in the
+     * instruments listed (NoQuoteEntries 295, Symbol), 4 all of them. Always acknowledged with a
+     * MassQuoteAcknowledgement: QuoteStatus 1 (cancelled for symbol) or 4 (cancelled all) with the
+     * number of quote sides withdrawn in Text, or 5 (rejected) with QuoteRejectReason.
+     */
+    private void quoteCancel(Message message, String participant, SessionID sessionId) throws FieldNotFound {
+        String quoteId = message.getString(117);
+        int type = message.getInt(298);
+        List<String> symbols = new ArrayList<>();
+        String problem = null;
+        int reason = 99;
+        if (type == 1) {
+            for (int i = 1; i <= message.getGroupCount(295); i++) symbols.add(message.getGroup(i, 295).getString(55));
+            List<String> known = live.symbols();
+            String unknown = symbols.stream().filter(symbol -> !known.contains(symbol)).findFirst().orElse(null);
+            if (symbols.isEmpty()) {
+                problem = "QuoteCancelType(298)=1 needs the instruments in NoQuoteEntries(295)";
+            } else if (unknown != null) {
+                problem = "Unknown symbol " + unknown;
+                reason = 1;
+            }
+        } else if (type != 4) {
+            problem = "QuoteCancelType(298) must be 1 (by symbol) or 4 (all quotes)";
+        }
+        if (problem != null) {
+            deliver(participant, sessionId, quoteCancelAck(quoteId, 5, reason, problem));
+            return;
+        }
+        live.applyFromFix(new Command.CancelQuotes(participant, symbols, null), (venue, events) -> {
+            int withdrawn = 0;
+            for (Event event : events) {
+                if (event instanceof Event.OrderCancelled c && c.reason() == CancelReason.MASS_CANCEL
+                    && c.participant().equals(participant) && venue.isQuote(c.orderId())) {
+                    withdrawn++;
+                }
+            }
+            deliver(participant, sessionId, quoteCancelAck(quoteId, type == 4 ? 4 : 1, null,
+                withdrawn + (withdrawn == 1 ? " quote side" : " quote sides") + " cancelled"));
+        });
+    }
+
+    private static Message quoteCancelAck(String quoteId, int status, Integer reason, String text) {
+        quickfix.fix44.MassQuoteAcknowledgement ack = new quickfix.fix44.MassQuoteAcknowledgement();
+        ack.setString(117, quoteId);
+        ack.setInt(297, status);
+        if (reason != null) ack.setInt(300, reason);
+        ack.setString(58, text);
+        return ack;
     }
 
     /** Event-loop thread: the venue-wide session or the trading day changed. */

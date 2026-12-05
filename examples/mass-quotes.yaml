@@ -1,0 +1,54 @@
+name: Mass quotes
+description: >
+  A market maker keeps one quote per instrument and side, set with mass quotes (FIX MassQuote). An
+  update replaces the quote: it keeps its place in the queue if the price is the same and the new
+  size is not more than what is left (T7's rule), and the size is the new open quantity whatever has
+  traded. Size 0 withdraws a side; a side not named stays. A rejected entry (here a crossed one)
+  withdraws the quotes it names. Quote sides are day limit orders, shown and filled like any other.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+  - {symbol: ABC, tick: "0.01", reference: "20.00"}
+steps:
+  - quote:
+      by: MM
+      id: Q1
+      entries:
+        - {symbol: XYZ, id: X, bid: "49.90", bidSize: 100, offer: "50.10", offerSize: 100}
+        - {symbol: ABC, id: A, bid: "19.95", bidSize: 200, offer: "20.05", offerSize: 200}
+  - buy: {id: B1, by: FUND, symbol: XYZ, qty: 50, price: "49.90"}
+  - expect:
+      book: {XYZ: {bids: [["49.90", 150]], asks: [["50.10", 100]]}}
+      orders: {"MM/Q1:X:B": {status: NEW, leaves: 100}, B1: {ahead: 100}}
+
+  # Smaller at the same price: still first. The offer is not named, so it stays.
+  - quote: {by: MM, id: Q2, entries: [{symbol: XYZ, id: X, bid: "49.90", bidSize: 60}]}
+  - expect:
+      orders: {"MM/Q2:X:B": {leaves: 60, ahead: 0}, B1: {ahead: 60}, "MM/Q1:X:S": {leaves: 100}}
+
+  # A seller takes 80: the quote's 60, then 20 of FUND's bid.
+  - sell: {id: S1, by: SELLER, symbol: XYZ, qty: 80, price: "49.90"}
+  - expect:
+      trades: [{price: "49.90", qty: 60, buyer: MM}, {price: "49.90", qty: 20, buyer: FUND}]
+      orders: {"MM/Q2:X:B": FILLED}
+
+  # Requoting after a fill places a new bid; size 0 withdraws ABC's offer.
+  - quote:
+      by: MM
+      id: Q3
+      entries:
+        - {symbol: XYZ, id: X, bid: "49.85", bidSize: 100}
+        - {symbol: ABC, id: A, offer: "20.05", offerSize: 0}
+  - expect:
+      book: {XYZ: {bids: [["49.90", 30], ["49.85", 100]]}, ABC: {asks: []}}
+
+  # A crossed entry is rejected and withdraws the XYZ quotes it names; ABC's bid is untouched.
+  - quote: {by: MM, id: Q4, entries: [{symbol: XYZ, id: X, bid: "50.20", bidSize: 10, offer: "50.15", offerSize: 10}]}
+  - expect:
+      events: [{type: QuoteAcknowledged, by: MM, quoteId: Q4}]
+      book: {XYZ: {bids: [["49.90", 30]], asks: []}, ABC: {bids: [["19.95", 200]]}}
+
+  # Withdraw everything (FIX QuoteCancel with QuoteCancelType 4).
+  - cancelQuotes: MM
+  - expect:
+      book: {ABC: {bids: []}}

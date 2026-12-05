@@ -23,6 +23,14 @@ public final class EventText {
             return e.participant() + " order entry blocked: " + (e.exposure() == null ? "kill switch"
                 : "exposure " + e.exposure().toPlainString() + " is over the credit limit " + e.limit().toPlainString());
         }
+        if (event instanceof Event.QuoteAcknowledged e) {
+            StringBuilder text = new StringBuilder(e.participant() + " quote " + e.quoteId() + ":");
+            for (limitforge.core.QuoteResult result : e.entries()) {
+                text.append(' ').append(result.entryId()).append(' ').append(result.symbol())
+                    .append(result.accepted() ? " accepted" : " rejected " + result.code() + " (" + result.text() + ")").append(';');
+            }
+            return text.substring(0, text.length() - 1);
+        }
         if (event instanceof Event.ParticipantUnblocked e) {
             return e.participant() + " order entry unblocked";
         }

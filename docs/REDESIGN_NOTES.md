@@ -359,6 +359,8 @@
 
 简化：不做 FIX 5.0 的 MDBookType（1021）和 MDPriceLevel（1023）；不发布参与者归属（ITCH F 消息那样的 MPID）；HTTP 和场景文件里没有逐笔视图。
 
+**批量报价（mass quotes）**：做市商用批量报价同时维护许多合约的双边报价，此前场地完全不支持。由后台调研代理读原文核对：FIX 4.4（QuickFIX/J 数据字典）MassQuote（i）必填 QuoteID、NoQuoteSets（QuoteSetID、TotNoQuoteEntries 必填）、NoQuoteEntries（QuoteEntryID 必填）；MassQuoteAcknowledgement（b）只有 QuoteStatus 必填，4.4 没有逐条状态字段，只能用 QuoteEntryRejectReason（368，取值 1–9，没有 99）；QuoteCancel（Z）的条目组以 Symbol 开头；ExecutionReport 没有 QuoteID。QuoteResponseLevel 0 不确认、1 只确认出错、2 全部确认（FIX 报价场景附录）。Eurex T7 功能参考 5.1–5.6：每个会话每个合约每边一个报价，新报价替换旧报价，两边独立，单边报价不删除另一边；价格不变且新数量不超过剩余数量时保留时间优先级（报价录入模式下新数量为新的未成交数量）；交叉的双边报价被拒绝；与自己另一边旧报价可成交时先删除旧报价；会话断开时删除报价；做市商保护按时间窗口统计成交并停用报价。Cboe BOE：报价单边、减量保留优先级、修改被拒时撤销原报价、报价端口必须撤单断连。CME：QuoteEntryID 转为成交回报的 ClOrdID，条目被拒时撤销原报价，增量或改价失去优先级。实现：每个报价边是一张当日限价单（客户订单号 `<QuoteID>:<QuoteEntryID>:B/S`），按参与者、合约、方向记录；更新时按"已成交 + 新数量"改单，于是沿用引擎的优先级规则正好等于 T7 规则；数量 0 撤销该边；交叉、缺价、缺量、负数量拒绝；可与自己另一边报价成交时先撤销那一边（T7）；场地拒绝（未知代码、价位、价格带、风控、QuoteID 重复等）时拒绝该条目并撤销它涉及的报价边（CME/Cboe）。每次批量报价以 `QuoteAcknowledged` 事件结束；请求本身引起的接受、替换、撤销不逐笔发 ExecutionReport（网关在处理报价期间按参与者抑制），成交以及其他原因的撤销照常发。QuoteCancel 按合约或全部撤销，总是确认。关闭订单的断线撤单时，报价仍随会话断开而撤销。场景文件新增 `quote` 和 `cancelQuotes` 步骤，日志可重放。测试：场景测试逐步检查保留/失去优先级、按新未成交数量改单、数量 0、交叉、自成交撤销、价位拒绝撤销、未知代码、全部撤销；端到端测试检查确认级别 0/1/2、逐条拒绝原因、无 ER、成交 ClOrdID、QuoteCancel 计数、日志重放事件一致、断线撤报价而保留订单；模糊测试随机加入批量报价（含交叉、零股、数量 0、留空一边，普通撤单改单也会打到报价边），每步检查每个参与者每合约每边至多一个有效报价。两个变异（不抑制 ER；改单数量不加已成交）都被测试发现。简化：条目逐个处理、每边设置时即撮合（T7 先放入全部报价再撮合）；不做做市商保护、报价停用、最小数量和最大价差义务；报价在任何允许下单的阶段都可以（含集合竞价）；FIX 4.2 不支持。
+
 ## 8. 仍未验证
 
 - 没有真实用户试用过；"用户愿意用场景文件写交易所侧测试"仍是假设。
@@ -376,6 +378,10 @@
 - Cboe Titanium U.S. Equities/Options Multicast PITCH 规范：<https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-equitiesoptions-multicast-pitch-specification.md>
 - NYSE Pillar Integrated Feed 客户端规范：<https://www.nyse.com/publicdocs/nyse/data/NYSE_Pillar_Integrated_Feed_Client_Specification.pdf>
 - CME MDP 3.0 Market by Order：<https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457575222>
+- Eurex T7 Release 11.1 功能参考（报价，5.1–5.6）：<https://www.eurexchange.com/resource/blob/3470806/362c351541e687c629c5cdd4ce862fec/data/T7_Release_11.1_-_Functional_Reference_v.11.1.2.pdf>
+- Cboe U.S. Options BOE 规范：<https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-options-boe-specification.md>
+- CME iLink Mass Quote：<https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/715620483/iLink+Mass+Quote>
+- FIX 4.4 MassQuote / MassQuoteAcknowledgement / QuoteCancel：<https://www.onixs.biz/fix-dictionary/4.4/msgType_i_105.html>、<https://www.onixs.biz/fix-dictionary/4.4/msgType_b_98.html>、<https://www.onixs.biz/fix-dictionary/4.4/msgType_Z_90.html>
 - Binance STP FAQ：<https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance 保留优先级改单：<https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange 撮合引擎：<https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>

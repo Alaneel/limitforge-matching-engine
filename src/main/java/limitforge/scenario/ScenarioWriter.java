@@ -221,6 +221,28 @@ public final class ScenarioWriter {
             if (all.reason() != limitforge.core.CancelReason.ADMIN) body.put("reason", all.reason().name());
             if (all.symbol() != null) body.put("symbol", all.symbol());
             if (all.side() != null) body.put("side", all.side().name());
+        } else if (command instanceof Command.Quote quote) {
+            ObjectNode body = node.putObject("quote");
+            body.put("by", quote.participant());
+            body.put("id", quote.quoteId());
+            com.fasterxml.jackson.databind.node.ArrayNode entries = body.putArray("entries");
+            for (limitforge.core.QuoteEntry entry : quote.entries()) {
+                ObjectNode e = entries.addObject();
+                e.put("symbol", entry.symbol());
+                e.put("id", entry.entryId());
+                if (entry.bidPrice() != null) e.put("bid", entry.bidPrice().toPlainString());
+                if (entry.bidSize() != null) e.put("bidSize", entry.bidSize());
+                if (entry.offerPrice() != null) e.put("offer", entry.offerPrice().toPlainString());
+                if (entry.offerSize() != null) e.put("offerSize", entry.offerSize());
+            }
+        } else if (command instanceof Command.CancelQuotes cancel) {
+            ObjectNode body = node.putObject("cancelQuotes");
+            body.put("by", cancel.participant());
+            if (!cancel.symbols().isEmpty()) {
+                com.fasterxml.jackson.databind.node.ArrayNode symbols = body.putArray("symbols");
+                cancel.symbols().forEach(symbols::add);
+            }
+            if (cancel.reason() != limitforge.core.CancelReason.MASS_CANCEL) body.put("reason", cancel.reason().name());
         } else if (command instanceof Command.Expect expect) {
             node.set("expect", expect.spec());
         }

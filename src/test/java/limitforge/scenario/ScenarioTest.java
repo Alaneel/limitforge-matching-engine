@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalTime;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import limitforge.core.CancelReason;
 import limitforge.core.Event;
@@ -2099,6 +2101,69 @@ class ScenarioTest {
             assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
                 "instruments: [{symbol: XYZ, tick: \"0.01\", " + bad + "}]\nsteps: []\n", null), bad);
         }
+    }
+
+    @Test
+    void aMassQuoteSetsEachSideAndAnUpdateKeepsPriorityOnlyIfItDoesNotGrow() {
+        ScenarioRunner.Result result = ScenarioRunner.run(ScenarioParser.parse("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - quote: {by: MM, id: Q1, entries: [{symbol: XYZ, id: E1, bid: "49.90", bidSize: 100, offer: "50.10", offerSize: 100}]}
+              - buy: {id: B1, by: OTHER, qty: 50, price: "49.90"}
+              - expect:
+                  events: [{type: QuoteAcknowledged, by: MM, quoteId: Q1}]
+                  orders: {"MM/Q1:E1:B": {status: NEW, leaves: 100, price: "49.90"}, "MM/Q1:E1:S": NEW, B1: {ahead: 100}}
+              # Same price, less size: the same order keeps its place; the offer, not named, stays.
+              - quote: {by: MM, id: Q2, entry: E1, symbol: XYZ, bid: "49.90", bidSize: 60}
+              - expect:
+                  orders: {"MM/Q2:E1:B": {leaves: 60, ahead: 0}, B1: {ahead: 60}, "MM/Q1:E1:S": {status: NEW, leaves: 100}}
+              # More size: to the back of the queue.
+              - quote: {by: MM, id: Q3, entry: E1, symbol: XYZ, bid: "49.90", bidSize: 80}
+              - expect:
+                  orders: {B1: {ahead: 0}, "MM/Q3:E1:B": {leaves: 80, ahead: 50}}
+              - sell: {id: T1, by: TAKER, qty: 60, price: "49.90"}
+              # The size is the new open quantity, whatever has traded: 40 more, as T7's quote entry.
+              - quote: {by: MM, id: Q4, entry: E1, symbol: XYZ, bid: "49.90", bidSize: 40}
+              - expect:
+                  orders: {"MM/Q4:E1:B": {status: PARTIALLY_FILLED, cum: 10, leaves: 40}}
+              # Size 0 withdraws a side.
+              - quote: {by: MM, id: Q5, entry: E1, symbol: XYZ, bid: "49.90", bidSize: 0}
+              - expect:
+                  orders: {"MM/Q4:E1:B": CANCELLED, "MM/Q1:E1:S": NEW}
+              # A crossed entry is rejected and withdraws the quotes it names.
+              - quote: {by: MM, id: Q6, entry: E1, symbol: XYZ, bid: "50.20", bidSize: 10, offer: "50.20", offerSize: 10}
+              - expect:
+                  orders: {"MM/Q1:E1:S": CANCELLED}
+              # A side that would trade with the participant's own quote withdraws that quote first.
+              - quote: {by: MM, id: Q7, entry: E1, symbol: XYZ, bid: "49.80", bidSize: 10, offer: "50.00", offerSize: 10}
+              - quote: {by: MM, id: Q8, entry: E1, symbol: XYZ, bid: "50.00", bidSize: 10}
+              - expect:
+                  noTrades: true
+                  events: [{type: OrderCancelled, by: MM, reason: SELF_TRADE}]
+                  orders: {"MM/Q7:E1:S": CANCELLED, "MM/Q8:E1:B": {status: NEW, price: "50.00"}}
+              # A side the venue refuses (off the tick) rejects the entry and withdraws that side.
+              - quote: {by: MM, id: Q9, entry: E1, symbol: XYZ, bid: "50.005", bidSize: 10}
+              - expect:
+                  orders: {"MM/Q8:E1:B": CANCELLED}
+              - quote: {by: MM, id: Q10, entries: [{symbol: XYZ, id: E1, bid: "49.50", bidSize: 10, offer: "50.50", offerSize: 10},
+                                                     {symbol: NOPE, id: E2, bid: "1.00", bidSize: 1}]}
+              - cancelQuotes: MM
+              - expect:
+                  orders: {"MM/Q10:E1:B": CANCELLED, "MM/Q10:E1:S": CANCELLED}
+            """, null));
+        assertTrue(result.passed(), result.failures() + " " + result.error());
+        Map<String, List<String>> acks = new LinkedHashMap<>();
+        for (Event event : result.venue().eventsAfter(0)) {
+            if (event instanceof Event.QuoteAcknowledged ack) {
+                acks.put(ack.quoteId(), ack.entries().stream()
+                    .map(r -> r.entryId() + " " + (r.accepted() ? "accepted" : r.code().name())).toList());
+            }
+        }
+        assertEquals(List.of("E1 CROSSED_QUOTE"), acks.get("Q6"));
+        assertEquals(List.of("E1 INVALID_TICK"), acks.get("Q9"));
+        assertEquals(List.of("E1 accepted", "E2 UNKNOWN_SYMBOL"), acks.get("Q10"));
+        assertEquals(List.of("E1 accepted"), acks.get("Q8"));
     }
 
     @Test

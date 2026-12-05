@@ -42,5 +42,7 @@ public enum RejectCode {
     RESTRICTED_SYMBOL,
     /** The participant's order entry is blocked (credit limit breached, or the kill switch). */
     BLOCKED,
+    /** A two-sided quote whose bid is at or above its offer (FIX QuoteEntryRejectReason 7). */
+    CROSSED_QUOTE,
     INJECTED
 }

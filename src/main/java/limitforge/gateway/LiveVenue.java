@@ -201,8 +201,12 @@ public final class LiveVenue implements AutoCloseable {
             if (fix != null) fix.marketDataDisconnected(participant);
             return null;
         });
-        if (!options.cancelOnDisconnect) return;
-        applyFromFix(new Command.CancelAll(participant, CancelReason.CANCEL_ON_DISCONNECT));
+        if (options.cancelOnDisconnect) {
+            applyFromFix(new Command.CancelAll(participant, CancelReason.CANCEL_ON_DISCONNECT));
+        } else if (query(venue -> venue.hasWorkingQuotes(participant))) {
+            // Quotes always go with their session (T7, and Cboe requires it on quoting ports).
+            applyFromFix(new Command.CancelQuotes(participant, List.of(), CancelReason.CANCEL_ON_DISCONNECT));
+        }
     }
 
     public <T> T query(Function<Venue, T> reader) {
