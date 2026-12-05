@@ -891,8 +891,13 @@ final class FixGateway implements Application {
             }
         }
         // A mass quote or quote cancel is answered as a whole (MassQuoteAcknowledgement), not order by order.
+        // Drop copy sessions still get these reports: they follow every order, quote sides included.
         String quoting = venue.quoting();
-        if (quoting != null && quoting.equals(participantOf(event)) && answeredByQuoteAck(event)) return;
+        if (quoting != null && quoting.equals(participantOf(event)) && answeredByQuoteAck(event)) {
+            Message copy = options.dropCopies.isEmpty() ? null : toFix(event, venue);
+            if (copy != null) dropCopies(quoting, copy);
+            return;
+        }
         Message message = toFix(event, venue);
         if (message == null) return;
         send(participantOf(event), message);
@@ -913,28 +918,38 @@ final class FixGateway implements Application {
      * OfferPx 133, OfferSize 135). Each entry sets the participant's quote in its instrument; see
      * {@link Venue#quote}. Answered by MassQuoteAcknowledgement (b) as QuoteResponseLevel asks: 0 none,
      * 1 only if an entry was rejected (listing those), 2 always (every entry). Fills are
-     * ExecutionReports for orders whose ClOrdID is {@code <QuoteID>:<QuoteEntryID>:B} (or {@code :S}).
+     * ExecutionReports for orders whose ClOrdID is {@code <QuoteID>:<QuoteSetID>:<QuoteEntryID>:B} (or
+     * {@code :S}): QuoteEntryIDs need only be unique within their set. An entry without BidSize or
+     * OfferSize takes DefBidSize (293) or DefOfferSize (294) if given.
      */
     private void massQuote(Message message, String participant, SessionID sessionId) throws FieldNotFound {
         String quoteId = message.getString(117);
         int level = message.isSetField(301) ? message.getInt(301) : 0;
+        String defBid = message.isSetField(293) ? message.getString(293) : null;
+        String defOffer = message.isSetField(294) ? message.getString(294) : null;
         List<QuoteEntry> entries = new ArrayList<>();
+        List<Group> sent = new ArrayList<>();
         List<String> setIds = new ArrayList<>();
+        List<String> entryIds = new ArrayList<>();
         for (int s = 1; s <= message.getGroupCount(296); s++) {
             Group set = message.getGroup(s, 296);
             String setId = set.getString(302);
             for (int e = 1; e <= set.getGroupCount(295); e++) {
                 Group entry = set.getGroup(e, 295);
-                entries.add(new QuoteEntry(entry.isSetField(55) ? entry.getString(55) : null, entry.getString(299),
+                if (!entry.isSetField(134) && defBid != null && entry.isSetField(132)) entry.setString(134, defBid);
+                if (!entry.isSetField(135) && defOffer != null && entry.isSetField(133)) entry.setString(135, defOffer);
+                entries.add(new QuoteEntry(entry.isSetField(55) ? entry.getString(55) : null, setId + ":" + entry.getString(299),
                     entry.isSetField(132) ? new BigDecimal(entry.getString(132)) : null, quoteSize(entry, 134),
                     entry.isSetField(133) ? new BigDecimal(entry.getString(133)) : null, quoteSize(entry, 135)));
+                sent.add(entry);
                 setIds.add(setId);
+                entryIds.add(entry.getString(299));
             }
         }
         live.applyFromFix(new Command.Quote(participant, quoteId, entries), (venue, events) -> {
             for (Event event : events) {
                 if (!(event instanceof Event.QuoteAcknowledged ack) || !ack.participant().equals(participant)) continue;
-                Message reply = massQuoteAck(ack, entries, setIds, level);
+                Message reply = massQuoteAck(ack, sent, setIds, entryIds, level);
                 if (reply != null) deliver(participant, sessionId, reply);
             }
         });
@@ -947,7 +962,9 @@ final class FixGateway implements Application {
         return size == null ? Long.valueOf(-1) : size;
     }
 
-    private Message massQuoteAck(Event.QuoteAcknowledged ack, List<QuoteEntry> entries, List<String> setIds, int level) {
+    /** Echoes each entry as sent (sizes as written, even if not whole numbers). */
+    private Message massQuoteAck(Event.QuoteAcknowledged ack, List<Group> sent, List<String> setIds, List<String> entryIds,
+                                 int level) {
         List<QuoteResult> results = ack.entries();
         boolean anyRejected = results.stream().anyMatch(result -> !result.accepted());
         if (level != 1 && level != 2 || level == 1 && !anyRejected) return null;
@@ -963,7 +980,7 @@ final class FixGateway implements Application {
             QuoteResult result = results.get(i);
             if (!result.accepted()) {
                 if (text.length() > 0) text.append("; ");
-                text.append(result.entryId()).append(": ").append(result.text());
+                text.append(entryIds.get(i)).append(": ").append(result.text());
             }
             if (level == 2 || !result.accepted()) bySet.computeIfAbsent(setIds.get(i), id -> new ArrayList<>()).add(i);
         }
@@ -972,16 +989,17 @@ final class FixGateway implements Application {
             group.setString(302, set.getKey());
             group.setInt(304, set.getValue().size());
             for (int i : set.getValue()) {
-                QuoteEntry entry = entries.get(i);
+                Group entry = sent.get(i);
                 QuoteResult result = results.get(i);
                 quickfix.fix44.MassQuoteAcknowledgement.NoQuoteSets.NoQuoteEntries e =
                     new quickfix.fix44.MassQuoteAcknowledgement.NoQuoteSets.NoQuoteEntries();
-                e.setString(299, entry.entryId());
-                if (entry.symbol() != null) e.setString(55, entry.symbol());
-                if (entry.bidPrice() != null) e.setString(132, entry.bidPrice().toPlainString());
-                if (entry.offerPrice() != null) e.setString(133, entry.offerPrice().toPlainString());
-                if (entry.bidSize() != null) e.setString(134, Long.toString(entry.bidSize()));
-                if (entry.offerSize() != null) e.setString(135, Long.toString(entry.offerSize()));
+                for (int tag : new int[] {299, 55, 132, 133, 134, 135}) {
+                    try {
+                        if (entry.isSetField(tag)) e.setString(tag, entry.getString(tag));
+                    } catch (FieldNotFound impossible) {
+                        throw new IllegalStateException(impossible);
+                    }
+                }
                 if (!result.accepted()) e.setInt(368, quoteRejectReason(result.code()));
                 group.addGroup(e);
             }
