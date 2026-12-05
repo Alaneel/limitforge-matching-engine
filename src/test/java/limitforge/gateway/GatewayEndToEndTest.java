@@ -1688,6 +1688,67 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void lateOnCloseOrdersAndCancelsAreRejectedAsTooLate() throws Exception {
+        ServerOptions options = new ServerOptions();
+        java.time.Duration m10 = java.time.Duration.ofMinutes(10);
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(15, 45))
+            .schedule(new limitforge.core.Schedule(java.time.LocalTime.of(9, 30), java.time.LocalTime.of(16, 0),
+                java.time.LocalTime.of(16, 0)))
+            .auctionCutoffs(new limitforge.core.AuctionCutoffs(null, null, null, java.time.Duration.ofMinutes(5), m10, m10))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        LiveVenue started = LiveVenue.start(options);
+        try {
+            FixClient client = new FixClient("LATE", started.fixPort(), "FIX.4.4");
+            FixClient old = new FixClient("LATE-42", started.fixPort(), "FIX.4.2");
+            clients.add(client);
+            clients.add(old);
+            Message moc = newOrder("C1", '1', 10, "100.00");
+            moc.setChar(40, '1');
+            moc.removeField(44);
+            moc.setChar(59, '7');
+            client.send(moc);
+            assertEquals('0', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+            post(started, "/clock", "{\"to\": \"15:50:00\"}");
+            JsonNode state = Json.JSON.readTree(http.send(HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + started.httpPort() + "/state")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).body());
+            assertEquals("15:55:00", state.path("cutoffs").path("marketOnClose").asText(), state.toString());
+            assertEquals("15:50:00", state.path("cutoffs").path("cancelOnClose").asText(), state.toString());
+
+            // A limit-on-close order (OrdType B, the FIX 4.2 way) after its cutoff: too late to enter.
+            Message loc = newOrder("C2", '1', 10, "100.00");
+            loc.setChar(40, 'B');
+            loc.setChar(21, '1');
+            old.send(loc);
+            Message rejected = old.next(MsgType.EXECUTION_REPORT);  // arrives only if valid FIX 4.2
+            assertEquals('8', rejected.getChar(150));
+            assertEquals(4, rejected.getInt(103), "too late to enter");
+            assertTrue(rejected.getString(58).startsWith("TOO_LATE: Limit-on-close orders are not accepted from 15:50:00"),
+                rejected.getString(58));
+
+            // The market-on-close order can no longer be cancelled: too late to cancel.
+            quickfix.fix44.OrderCancelRequest cancel = new quickfix.fix44.OrderCancelRequest();
+            cancel.setString(41, "C1");
+            cancel.setString(11, "C1X");
+            cancel.setString(55, "DEMO");
+            cancel.setChar(54, '1');
+            cancel.setUtcTimeStamp(60, java.time.LocalDateTime.now(), true);
+            client.send(cancel);
+            Message refused = client.next(MsgType.ORDER_CANCEL_REJECT);
+            assertEquals(0, refused.getInt(102), "too late to cancel");
+            assertEquals('0', refused.getChar(39), "still new");
+        } finally {
+            started.close();
+        }
+    }
+
+    @Test
     void extendedHoursOrdersTradeInThePreMarketSession() throws Exception {
         ServerOptions options = new ServerOptions();
         options.venue = limitforge.core.VenueConfig.builder()

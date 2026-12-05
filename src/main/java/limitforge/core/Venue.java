@@ -407,6 +407,8 @@ public final class Venue {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
             return reject(request, code, tifProblem);
         }
+        String late = entryCutoff(request);
+        if (late != null) return reject(request, RejectCode.TOO_LATE, late);
         if (request.postOnly()) {
             BigDecimal contra = state.book.bestPrice(request.side().opposite());
             if (contra != null && crosses(request.side(), price, contra)) {
@@ -643,6 +645,12 @@ public final class Venue {
                 Event.RequestType.CANCEL, RejectCode.TOO_LATE, order.status, "Order is already " + order.status));
             return;
         }
+        String locked = cancelCutoff(order);
+        if (locked != null) {
+            emit(new Event.CancelRejected(seq(), now, participant, requestClOrdId, origClOrdId, order.symbol,
+                Event.RequestType.CANCEL, RejectCode.TOO_LATE, order.status, locked));
+            return;
+        }
         String previous = order.clOrdId;
         if (requestClOrdId != null) adoptClOrdId(order, requestClOrdId);
         terminate(order, CancelReason.REQUESTED, previous);
@@ -689,6 +697,11 @@ public final class Venue {
         }
         if (!order.isWorking()) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.TOO_LATE, "Order is already " + order.status);
+            return;
+        }
+        String locked = cancelCutoff(order);
+        if (locked != null) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.TOO_LATE, locked);
             return;
         }
         if (order.isMarket() && !order.waiting) {
@@ -1304,7 +1317,9 @@ public final class Venue {
         List<Order> working = new ArrayList<>();
         for (Order order : ordersById.values()) {
             if (order.participant.equals(participant) && order.isWorking()
-                && (symbol == null || order.symbol.equals(symbol)) && (side == null || order.side == side)) {
+                && (symbol == null || order.symbol.equals(symbol)) && (side == null || order.side == side)
+                // The owner's mass cancel is a cancel request: auction-only orders past their cutoff stay.
+                && !(reason == CancelReason.MASS_CANCEL && cancelCutoff(order) != null)) {
                 working.add(order);
             }
         }
@@ -2833,6 +2848,48 @@ public final class Venue {
 
     private static String throttleText(Participant participant) {
         return "Message rate exceeds " + participant.maxMessagesPerSecond() + " per second";
+    }
+
+    /** Why a new at-the-open or at-the-close order comes too late for its auction (the venue's cutoffs); null if it does not. */
+    private String entryCutoff(NewOrder request) {
+        AuctionCutoffs cutoffs = config.auctionCutoffs();
+        boolean market = request.orderType() == OrderType.MARKET;
+        return switch (request.timeInForce()) {
+            case AT_THE_OPEN -> late(market ? "Market-on-open" : "Limit-on-open",
+                market ? cutoffs.marketOnOpen() : cutoffs.limitOnOpen(), schedule().open(), "opening", "accepted");
+            case AT_THE_CLOSE -> late(market ? "Market-on-close" : "Limit-on-close",
+                market ? cutoffs.marketOnClose() : cutoffs.limitOnClose(), schedule().close(), "closing", "accepted");
+            default -> null;
+        };
+    }
+
+    /** Why an at-the-open or at-the-close order can no longer be cancelled or replaced (the venue's cutoffs); null if it can. */
+    private String cancelCutoff(Order order) {
+        AuctionCutoffs cutoffs = config.auctionCutoffs();
+        return switch (order.tif) {
+            case AT_THE_OPEN -> late("At-the-open", cutoffs.cancelOnOpen(), schedule().open(), "opening", "cancelled or replaced");
+            case AT_THE_CLOSE -> late("At-the-close", cutoffs.cancelOnClose(), schedule().close(), "closing", "cancelled or replaced");
+            default -> null;
+        };
+    }
+
+    private String late(String what, java.time.Duration before, LocalTime auction, String which, String done) {
+        LocalTime cutoff = AuctionCutoffs.at(before, auction);
+        if (cutoff == null || now.isBefore(cutoff)) return null;
+        return what + " orders are not " + done + " from " + clock(cutoff) + ", "
+            + minutes(before) + " before the " + which + " auction at " + clock(auction);
+    }
+
+    /** 15:50:00, or 15:59:59.500 with a fraction of a second. */
+    private static String clock(LocalTime time) {
+        String text = time.withNano(0).format(java.time.format.DateTimeFormatter.ISO_LOCAL_TIME);
+        return time.getNano() == 0 ? text : text + String.format(".%03d", time.getNano() / 1_000_000);
+    }
+
+    private static String minutes(java.time.Duration duration) {
+        long seconds = duration.toSeconds();
+        if (seconds % 60 == 0) return seconds / 60 + (seconds == 60 ? " minute" : " minutes");
+        return seconds + (seconds == 1 ? " second" : " seconds");
     }
 
     private OrderView reject(NewOrder request, RejectCode code, String text) {

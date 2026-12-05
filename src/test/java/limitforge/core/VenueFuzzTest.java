@@ -34,6 +34,9 @@ class VenueFuzzTest {
     // IDX is the circuit breaker index, outside the random stream: it trades only at fixed steps.
     private static final Instrument IDX = new Instrument("IDX", new BigDecimal("0.01"), 1, null, new BigDecimal("100.00"), null);
     private static final List<String> PEOPLE = List.of("p1", "p2", "p3", "p4", "p5");
+    /** Nasdaq's: MOO/LOO 2 minutes before the open, their cancels 5; MOC 5 minutes before the close, LOC 2, cancels 10. */
+    private static final AuctionCutoffs CUTOFFS = new AuctionCutoffs(java.time.Duration.ofMinutes(2), java.time.Duration.ofMinutes(2),
+        java.time.Duration.ofMinutes(5), java.time.Duration.ofMinutes(5), java.time.Duration.ofMinutes(2), java.time.Duration.ofMinutes(10));
 
     @Test
     void invariantsHoldForManySeeds() {
@@ -52,7 +55,11 @@ class VenueFuzzTest {
                 }
                 if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
                 if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
-                if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED
+                if (event instanceof Event.CancelRejected rejected && rejected.code() == RejectCode.TOO_LATE
+                    && rejected.text().contains("before the")) {
+                    key += ":CUTOFF";
+                }
+                if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED || rejected.code() == RejectCode.TOO_LATE
                     || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY || rejected.code() == RejectCode.SHORT_SALE_PRICE_TEST)) {
                     key += ":" + rejected.code();
                 }
@@ -79,7 +86,8 @@ class VenueFuzzTest {
             "PriceBand", "LimitStateChanged:LIMIT_UP", "LimitStateChanged:LIMIT_DOWN", "LimitStateChanged:NORMAL",
             "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED",
             "MarketWideHalt:1", "MarketWideHalt:2:INDEX", "MarketWideHalt:3",
-            "PhaseChanged:PRE_MARKET", "PhaseChanged:POST_MARKET", "Trade:EXTENDED_HOURS")) {
+            "PhaseChanged:PRE_MARKET", "PhaseChanged:POST_MARKET", "Trade:EXTENDED_HOURS",
+            "OrderRejected:TOO_LATE", "CancelRejected:CUTOFF")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -100,6 +108,7 @@ class VenueFuzzTest {
     private static VenueConfig config(long seed) {
         // IDX stands in for the market index: a decline from its previous close halts every instrument.
         VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0)).circuitBreakerIndex("IDX");
+        if (seed % 4 == 1) builder.auctionCutoffs(CUTOFFS); // and every fourth other one has Nasdaq's auction cutoffs
         if (seed % 4 == 0) {
             builder.schedule(new Schedule(LocalTime.of(9, 30), LocalTime.of(16, 0), LocalTime.of(16, 5),
                 LocalTime.of(9, 0), LocalTime.of(16, 20)));
@@ -158,6 +167,25 @@ class VenueFuzzTest {
                 if (!venue.order(trade.buyOrderId()).extendedHours() || !venue.order(trade.sellOrderId()).extendedHours()) {
                     breaches.add("regular-hours order traded in " + venue.phase(trade.symbol()) + ": " + trade);
                 }
+            }
+            // No auction-only order is accepted after its entry cutoff, or cancelled by its owner after the cancel cutoff.
+            AuctionCutoffs cutoffs = venue.config().auctionCutoffs();
+            if (event instanceof Event.OrderAccepted accepted && accepted.timeInForce() == TimeInForce.AT_THE_CLOSE) {
+                LocalTime cutoff = AuctionCutoffs.at(accepted.orderType() == OrderType.MARKET ? cutoffs.marketOnClose()
+                    : cutoffs.limitOnClose(), venue.schedule().close());
+                if (cutoff != null && !accepted.time().isBefore(cutoff)) breaches.add("on-close order after its cutoff: " + accepted);
+            }
+            if (event instanceof Event.OrderAccepted accepted && accepted.timeInForce() == TimeInForce.AT_THE_OPEN) {
+                LocalTime cutoff = AuctionCutoffs.at(accepted.orderType() == OrderType.MARKET ? cutoffs.marketOnOpen()
+                    : cutoffs.limitOnOpen(), venue.schedule().open());
+                if (cutoff != null && !accepted.time().isBefore(cutoff)) breaches.add("on-open order after its cutoff: " + accepted);
+            }
+            if (event instanceof Event.OrderCancelled cancelled
+                && (cancelled.reason() == CancelReason.REQUESTED || cancelled.reason() == CancelReason.MASS_CANCEL)) {
+                TimeInForce tif = venue.order(cancelled.orderId()).timeInForce();
+                LocalTime cutoff = tif == TimeInForce.AT_THE_OPEN ? AuctionCutoffs.at(cutoffs.cancelOnOpen(), venue.schedule().open())
+                    : tif == TimeInForce.AT_THE_CLOSE ? AuctionCutoffs.at(cutoffs.cancelOnClose(), venue.schedule().close()) : null;
+                if (cutoff != null && !cancelled.time().isBefore(cutoff)) breaches.add("auction-only order cancelled after the cutoff: " + cancelled);
             }
             // Nothing trades during a market-wide halt; after a Level 3 halt nothing trades again that day.
             if (event instanceof Event.Trade trade && (venue.marketHalted(trade.symbol()) || venue.marketWideHalt() == 3)) {

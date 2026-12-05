@@ -1997,6 +1997,75 @@ class ScenarioTest {
     }
 
     @Test
+    void auctionOnlyOrdersHaveEntryAndCancelCutoffs() {
+        // Nasdaq: MOO/LOO until 9:28, cancels until 9:25; MOC until 3:55, LOC until 3:58, cancels until 3:50.
+        passes("""
+            venue: {start: "09:20:00", closingCall: "16:00:00", close: "16:00:00", cutoffs: NASDAQ}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: MOO1, by: A, qty: 100, tif: OPG}
+              - buy: {id: LOO1, by: A, qty: 100, price: "50.00", tif: OPG}
+              - {at: "09:24:59.999", amend: {id: LOO1, by: A, qty: 90}}
+              - {at: "09:25:00", cancel: {id: MOO1, by: A}}
+              - amend: {id: LOO1, by: A, qty: 80}
+              - {at: "09:28:00", buy: {id: MOO2, by: A, qty: 100, tif: OPG}}
+              - buy: {id: LIM, by: A, qty: 10, price: "49.00"}
+              - expect:
+                  rejects: [{id: MOO2, code: TOO_LATE, text: "Market-on-open orders are not accepted from 09:28:00, 2 minutes before the opening auction at 09:30:00"}]
+                  events:
+                    - {type: CancelRejected, code: TOO_LATE, text: "At-the-open orders are not cancelled or replaced from 09:25:00, 5 minutes before the opening auction at 09:30:00"}
+                    - {type: CancelRejected, responseTo: REPLACE, code: TOO_LATE}
+                  orders: {MOO1: NEW, LOO1: {status: NEW, qty: 90}, LIM: NEW}
+              - sell: {id: S1, by: B, qty: 190, price: "50.00"}
+              - at: "09:30:00"
+              - expect: {phase: CONTINUOUS, auction: {auction: OPENING, volume: 190}}
+              # Other orders are not affected; at-the-close orders can be cancelled until 15:50.
+              - {at: "15:49:00", buy: {id: MOC1, by: A, qty: 100, tif: ATC}}
+              - buy: {id: MOC0, by: A, qty: 10, tif: ATC}
+              - cancel: {id: MOC0, by: A}
+              - {at: "15:50:00", cancel: {id: MOC1, by: A}}
+              - cancel: {id: LIM, by: A}
+              # The owner's mass cancel leaves them working too.
+              - cancelAll: {by: A, reason: MASS_CANCEL}
+              - {at: "15:55:00", buy: {id: MOC2, by: A, qty: 100, tif: ATC}}
+              - buy: {id: LOC1, by: A, qty: 100, price: "50.00", tif: ATC}
+              - {at: "15:58:00", buy: {id: LOC2, by: A, qty: 100, price: "50.00", tif: ATC}}
+              - sell: {id: S2, by: B, qty: 200, price: "50.00"}
+              - expect:
+                  rejects: [{id: MOC2, code: TOO_LATE}, {id: LOC2, code: TOO_LATE}]
+                  orders: {MOC0: CANCELLED, MOC1: NEW, LIM: CANCELLED, LOC1: NEW}
+              - at: "16:00:00"
+              - expect: {phase: CLOSED, auction: {auction: CLOSING, volume: 200}, orders: {MOC1: FILLED, LOC1: FILLED}}
+            """);
+        // NYSE: every closing cutoff 10 minutes before the close, so 12:50 on a 1:00 p.m. early close day.
+        passes("""
+            venue:
+              start: "09:30:00"
+              closingCall: "16:00:00"
+              close: "16:00:00"
+              date: "2027-12-23"
+              earlyCloses: {"2027-12-24": "13:00"}
+              cutoffs: {marketOnClose: 10m, limitOnClose: 10m, cancelOnClose: 10m}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - {at: "12:55:00", buy: {id: D1, by: A, qty: 100, tif: ATC}}
+              - nextDay: true
+              - {at: "12:49:00", buy: {id: D2, by: A, qty: 100, tif: ATC}}
+              - {at: "12:50:00", buy: {id: D3, by: A, qty: 100, tif: ATC}}
+              - cancel: {id: D2, by: A}
+              - expect:
+                  rejects: [{id: D3, code: TOO_LATE, text: "Market-on-close orders are not accepted from 12:50:00, 10 minutes before the closing auction at 13:00:00"}]
+                  events: [{type: CancelRejected, code: TOO_LATE}]
+                  orders: {D2: NEW}
+            """);
+        assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
+            venue: {cutoffs: LSE}
+            instruments: [XYZ]
+            steps: []
+            """, null));
+    }
+
+    @Test
     void heldOrdersAndExtendedHoursEdgesBehaveAsWithoutExtendedHours() {
         // A short sale re-priced by the price test goes back to its own limit when the test ends,
         // even while held off the book for the pre-market session.

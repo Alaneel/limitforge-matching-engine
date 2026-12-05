@@ -200,13 +200,30 @@ final class HttpApi {
         return node;
     }
 
-    private static ObjectNode state(Venue venue) {
+    private static void putCutoff(ObjectNode node, String key, java.time.Duration before, java.time.LocalTime auction) {
+        if (before != null) node.put(key, Json.time(limitforge.core.AuctionCutoffs.at(before, auction)));
+    }
+
+        private static ObjectNode state(Venue venue) {
         ObjectNode node = Json.object();
         node.put("day", venue.day());
         node.put("time", Json.time(venue.now()));
         // Today's closing call and close: earlier on an early close day.
         node.put("closingCall", Json.time(venue.schedule().closingCall()));
         node.put("close", Json.time(venue.schedule().close()));
+        // Today's auction-only order cutoffs, if the venue has any (they move with an early close).
+        limitforge.core.AuctionCutoffs c = venue.config().auctionCutoffs();
+        if (c.any()) {
+            ObjectNode cutoffs = node.putObject("cutoffs");
+            java.time.LocalTime open = venue.schedule().open();
+            java.time.LocalTime close = venue.schedule().close();
+            putCutoff(cutoffs, "marketOnOpen", c.marketOnOpen(), open);
+            putCutoff(cutoffs, "limitOnOpen", c.limitOnOpen(), open);
+            putCutoff(cutoffs, "cancelOnOpen", c.cancelOnOpen(), open);
+            putCutoff(cutoffs, "marketOnClose", c.marketOnClose(), close);
+            putCutoff(cutoffs, "limitOnClose", c.limitOnClose(), close);
+            putCutoff(cutoffs, "cancelOnClose", c.cancelOnClose(), close);
+        }
         node.put("lastSeq", venue.lastSeq());
         // A market-wide circuit breaker halt in effect (a Level 3 halt ends with the close).
         if (venue.marketWideHalt() != 0 && venue.sessionPhase() != limitforge.core.Phase.CLOSED) {
