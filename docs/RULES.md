@@ -1047,6 +1047,29 @@ number of quote sides withdrawn in Text, or 5 (rejected) with QuoteRejectReason 
 symbol and 99 for other types. Mass quotes and quote cancels are journaled as `quote` and
 `cancelQuotes` steps; FIX 4.2 sessions get a BusinessMessageReject for both.
 
+TradeCaptureReportRequest (AD) reconciles trades: the venue answers from its history (every
+trading day since it started or was reset) with one TradeCaptureReportRequestAck (AQ) and then a
+TradeCaptureReport (AE) for each fill, bust and correction, in the order they happened (as LSEG's
+own trade book download and CME's STP snapshot do). A session sees its own trades; a drop copy
+session also those of the participants it covers. The AQ has TradeRequestResult (749) 0,
+TradeRequestStatus (750) 0 and TotNumTradeReports (748), or 750=1 with 748=0 when nothing
+matches. Each AE echoes TradeRequestID (568) and 748, has LastRptRequested (912) Y on the last
+one, a TradeReportID (571) built from the event (the same on every replay), TrdMatchID (880) equal
+to the fill's SecondaryExecID (527), LastQty, LastPx, TradeDate, TransactTime, PreviouslyReported
+N, and one NoSides entry (Side, OrderID, ClOrdID, the owner in Parties with PartyRole 1). A fill
+is TradeReportTransType (487) 0, TradeReportType (856) 0, ExecType F, with its ExecID (17) as on
+its ExecutionReport; a bust is 487=1, 856=7 (trade break), 150=H with the busted quantity and
+price; a correction is 487=2, 856=5 (no/was), 150=G with the new price. A bust or correction
+gives the TradeReportID it replaces in TradeReportRefID (572).
+TradeRequestType (569) 0 and 1 are supported and mean the same (every trade here is matched);
+others get 750=2 with 749=8. Only snapshots: SubscriptionRequestType (263) other than 0 gets
+749=99, ResponseTransportType (725) 1 gets 749=4. Filters, all of which must match: Symbol (an
+unknown one gets 749=1), OrderID, ClOrdID, ExecID (a fill's whole history: the fill and its bust
+or corrections), TrdMatchID, TradeReportID, Side, ExecType (F, G or H) and NoDates (580: one entry
+for "since", two for an inclusive range; TradeDate, with TransactTime if given). Any other filter
+gets 749=99 rather than being ignored. Requests are not journaled. FIX 4.2 has none of these
+messages.
+
 ### FIX 4.2
 
 A session that logs on with BeginString `FIX.4.2` is validated against the FIX 4.2 dictionary and
@@ -1081,6 +1104,8 @@ only to its own orders' reports, never to copies; `ackDelayMs` delays everything
 Quote sides are copied like orders, including the reports the owner does not get because a
 MassQuoteAcknowledgement answers for them (a quote placed, replaced or withdrawn on request), so a
 drop copy can follow every quote side from start to end.
+A drop copy session that missed reports (it connected late, say) can recover the trades of the
+participants it covers with a TradeCaptureReportRequest (see the FIX 4.4 mapping above).
 
 ### Instrument list
 
@@ -1311,6 +1336,13 @@ checks that equal seeds produce identical event logs.
 - CME iLink Mass Quote (QuoteEntryID in ClOrdID; rejected entries cancel the resting quote):
   <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/715620483/iLink+Mass+Quote>,
   <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457703610>
+- FIX 4.4 TradeCaptureReportRequest, TradeCaptureReportRequestAck, TradeCaptureReport (OnixS mirror):
+  <https://www.onixs.biz/fix-dictionary/4.4/msgType_AD_6568.html>, <https://www.onixs.biz/fix-dictionary/4.4/msgtype_aq_6581.html>,
+  <https://www.onixs.biz/fix-dictionary/4.4/msgType_AE_6569.html>; LSEG Millennium Post Trade Gateway
+  (own trade book download): <https://www.lseg.com/content/dam/lseg/en_us/documents/londonstockexchange-backup/mit204-post-trade-gateway-fix5.0-issue17.pdf>;
+  CME STP FIX snapshot: <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/599621634>;
+  Eurex T7 FIX LF manual (trade reports, no/was and reversals):
+  <https://www.cashmarket.deutsche-boerse.com/resource/blob/5409202/963e6606bcb85b642e0265d6baa4907c/data/T7_R.15.0_FIX_LF_Manual_Version_1.pdf>
 - FIX 4.4 MassQuote, MassQuoteAcknowledgement, QuoteCancel (OnixS mirror):
   <https://www.onixs.biz/fix-dictionary/4.4/msgType_i_105.html>, <https://www.onixs.biz/fix-dictionary/4.4/msgType_b_98.html>,
   <https://www.onixs.biz/fix-dictionary/4.4/msgType_Z_90.html>; QuoteResponseLevel in the quoting

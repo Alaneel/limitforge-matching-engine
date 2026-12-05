@@ -2491,6 +2491,143 @@ public class GatewayEndToEndTest {
         assertTrue(text("/journal").contains("CANCEL_ON_DISCONNECT"));
     }
 
+    // Trade reconciliation: a TradeCaptureReportRequest replays the requester's fills, busts and
+    // corrections in order, each correction or bust referring to the version before it.
+    @Test
+    void tradeCaptureReportsReplayFillsBustsAndCorrections() throws Exception {
+        post("/steps", "{\"sell\": {\"id\": \"A1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.10\"}}");
+        post("/steps", "{\"sell\": {\"id\": \"A2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 30, \"price\": \"100.20\"}}");
+        FixClient client = connect("RECON");
+        client.send(newOrder("R1", '1', 10, "100.10"));
+        client.next(MsgType.EXECUTION_REPORT);
+        Message fill1 = client.next(MsgType.EXECUTION_REPORT);
+        client.send(newOrder("R2", '1', 10, "100.20"));
+        client.next(MsgType.EXECUTION_REPORT);
+        Message fill2 = client.next(MsgType.EXECUTION_REPORT);
+        post("/steps", "{\"bust\": " + fill1.getString(527).substring(1) + "}");
+        assertEquals('H', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+        post("/steps", "{\"correct\": {\"trade\": " + fill2.getString(527).substring(1) + ", \"price\": \"100.15\"}}");
+        assertEquals('G', client.next(MsgType.EXECUTION_REPORT).getChar(150));
+
+        client.send(tradeCaptureRequest("TC1", "1"));
+        Message ack = client.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK);
+        assertEquals("TC1", ack.getString(568));
+        assertEquals(0, ack.getInt(749));
+        assertEquals(0, ack.getInt(750), "accepted");
+        assertEquals(4, ack.getInt(748));
+        List<Message> reports = new ArrayList<>();
+        for (int i = 0; i < 4; i++) reports.add(client.next(MsgType.TRADE_CAPTURE_REPORT));
+        String date = DAY_ONE.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        for (int i = 0; i < 4; i++) {
+            Message report = reports.get(i);
+            assertEquals("TC1", report.getString(568));
+            assertEquals(4, report.getInt(748));
+            assertEquals(i == 3, report.getBoolean(912), "LastRptRequested on the last one");
+            assertFalse(report.getBoolean(570));
+            assertEquals(date, report.getString(75));
+            assertEquals("DEMO", report.getString(55));
+            Group side = report.getGroup(1, 552);
+            assertEquals('1', side.getChar(54));
+            assertEquals("RECON", side.getGroup(1, 453).getString(448));
+        }
+        Message trade1 = reports.get(0);
+        assertEquals('0', trade1.getChar(487));
+        assertEquals('0', trade1.getChar(856));
+        assertEquals('F', trade1.getChar(150));
+        assertEquals(fill1.getString(17), trade1.getString(17), "the fill's ExecID");
+        assertEquals(fill1.getString(527), trade1.getString(880), "TrdMatchID as the fill's SecondaryExecID");
+        assertEquals(fill1.getString(37), trade1.getGroup(1, 552).getString(37));
+        assertEquals("R1", trade1.getGroup(1, 552).getString(11));
+        assertEquals("10", trade1.getString(32));
+        assertEquals("100.10", trade1.getString(31));
+        assertFalse(trade1.isSetField(572));
+        Message trade2 = reports.get(1);
+        assertEquals(fill2.getString(17), trade2.getString(17));
+        assertEquals("100.20", trade2.getString(31));
+        Message bust = reports.get(2);
+        assertEquals('1', bust.getChar(487));
+        assertEquals('7', bust.getChar(856));
+        assertEquals('H', bust.getChar(150));
+        assertEquals(trade1.getString(571), bust.getString(572), "refers to the trade it cancels");
+        assertEquals(fill1.getString(527), bust.getString(880));
+        assertEquals("100.10", bust.getString(31));
+        Message correction = reports.get(3);
+        assertEquals('2', correction.getChar(487));
+        assertEquals('5', correction.getChar(856));
+        assertEquals('G', correction.getChar(150));
+        assertEquals(trade2.getString(571), correction.getString(572));
+        assertEquals("100.15", correction.getString(31));
+        assertEquals("10", correction.getString(32));
+        assertEquals(4, reports.stream().map(r -> {
+            try {
+                return r.getString(571);
+            } catch (quickfix.FieldNotFound e) {
+                throw new AssertionError(e);
+            }
+        }).distinct().count(), "TradeReportIDs are unique");
+
+        // Filters: a fill's ExecID gives its whole history; ExecType G only corrections.
+        Message byExecId = tradeCaptureRequest("TC2", "1");
+        byExecId.setString(17, fill1.getString(17));
+        client.send(byExecId);
+        assertEquals(2, client.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK).getInt(748));
+        assertEquals('F', client.next(MsgType.TRADE_CAPTURE_REPORT).getChar(150));
+        assertEquals('H', client.next(MsgType.TRADE_CAPTURE_REPORT).getChar(150));
+        Message corrections = tradeCaptureRequest("TC3", "0");
+        corrections.setChar(150, 'G');
+        client.send(corrections);
+        assertEquals(1, client.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK).getInt(748));
+        assertEquals(correction.getString(571), client.next(MsgType.TRADE_CAPTURE_REPORT).getString(571));
+
+        // Nothing since tomorrow: completed with none.
+        Message tomorrow = tradeCaptureRequest("TC4", "1");
+        quickfix.fix44.TradeCaptureReportRequest.NoDates since = new quickfix.fix44.TradeCaptureReportRequest.NoDates();
+        since.setString(75, DAY_ONE.plusDays(1).format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE));
+        tomorrow.addGroup(since);
+        client.send(tomorrow);
+        Message none = client.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK);
+        assertEquals(1, none.getInt(750), "completed");
+        assertEquals(0, none.getInt(748));
+        assertNull(client.inbox.poll(300, TimeUnit.MILLISECONDS), "no reports");
+
+        // Refused: unknown symbol (1), request type (8), subscriptions and filters not supported (99).
+        Message unknown = tradeCaptureRequest("TC5", "1");
+        unknown.setString(55, "NOPE");
+        Message unmatched = tradeCaptureRequest("TC6", "2");
+        Message subscribe = tradeCaptureRequest("TC7", "1");
+        subscribe.setChar(263, '1');
+        Message byTrdType = tradeCaptureRequest("TC8", "1");
+        byTrdType.setInt(828, 0);
+        int[] expected = {1, 8, 99, 99};
+        Message[] requests = {unknown, unmatched, subscribe, byTrdType};
+        for (int i = 0; i < requests.length; i++) {
+            client.send(requests[i]);
+            Message refused = client.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK);
+            assertEquals(2, refused.getInt(750), "rejected");
+            assertEquals(expected[i], refused.getInt(749), refused.getString(58));
+        }
+        assertNull(client.inbox.poll(300, TimeUnit.MILLISECONDS), "no reports");
+
+        // A drop copy session sees the trades of the participants it covers: both sides here.
+        FixClient risk = connect("RISK");
+        risk.send(tradeCaptureRequest("TC9", "1"));
+        assertEquals(8, risk.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK).getInt(748));
+        java.util.Set<String> owners = new java.util.TreeSet<>();
+        for (int i = 0; i < 8; i++) owners.add(risk.next(MsgType.TRADE_CAPTURE_REPORT).getGroup(1, 552).getGroup(1, 453).getString(448));
+        assertEquals(java.util.Set.of("MM", "RECON"), owners);
+        // DESK only covers TRADER1.
+        FixClient desk = connect("DESK");
+        desk.send(tradeCaptureRequest("TC10", "1"));
+        assertEquals(0, desk.next(MsgType.TRADE_CAPTURE_REPORT_REQUEST_ACK).getInt(748));
+    }
+
+    private static Message tradeCaptureRequest(String reqId, String type) {
+        quickfix.fix44.TradeCaptureReportRequest request = new quickfix.fix44.TradeCaptureReportRequest();
+        request.setString(568, reqId);
+        request.setString(569, type);
+        return request;
+    }
+
     // Market maker protection: the pulled quotes are reported, later quotes are refused (368=3), and a
     // MassQuote with MMProtectionReset (9773) Y quotes again.
     @Test
