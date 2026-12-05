@@ -1,5 +1,6 @@
 package limitforge.core;
 
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -37,7 +38,7 @@ public record Participant(
         Objects.requireNonNull(id, "id");
         if (id.isBlank()) throw new IllegalArgumentException("participant id must not be blank");
         stpGroup = stpGroup == null || stpGroup.isBlank() ? id : stpGroup;
-        currencies = currencies == null ? Set.of() : Set.copyOf(new TreeSet<>(currencies));
+        currencies = currencies == null ? Collections.emptySortedSet() : Collections.unmodifiableSortedSet(new TreeSet<>(currencies));
         positions = positions == null ? Map.of() : Map.copyOf(new TreeMap<>(positions));
         if (maxOrderQty < 0) throw new IllegalArgumentException(id + ": maxOrderQty must not be negative");
         if (maxMessagesPerSecond < 0) {

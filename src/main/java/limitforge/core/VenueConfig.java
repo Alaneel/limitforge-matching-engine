@@ -111,6 +111,11 @@ public record VenueConfig(
             if (people.put(participant.id(), participant) != null) {
                 throw new IllegalArgumentException("duplicate participant " + participant.id());
             }
+            for (String symbol : participant.risk().restrictedSymbols()) {
+                if (!seen.containsKey(symbol)) {
+                    throw new IllegalArgumentException("participant " + participant.id() + " restricts unknown instrument " + symbol);
+                }
+            }
         }
     }
 

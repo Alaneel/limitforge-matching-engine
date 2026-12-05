@@ -38,18 +38,11 @@ public sealed interface Event {
     }
 
     /**
-     * A market-wide circuit breaker halted trading in every instrument (US MWCB, NYSE Rule 7.12):
-     * Level 1 or 2 for 15 minutes, until {@code endsAt}; Level 3 for the rest of the day
-     * ({@code endsAt} null). {@code price} is the index instrument's low that reached the level and
-     * {@code previousClose} the close it declined from; both null when the operator halted the
-     * market (as are they and {@code index} without a configured index). Belongs to no
-     * instrument: {@link #symbol()} is null. The instruments' own phase changes follow.
-     */
-    /**
      * The participant's order entry is blocked: new orders and replaces are rejected (cancels are
      * not) until it is unblocked. {@code reason} is CREDIT_LIMIT (its exposure went over its credit
      * limit; {@code exposure} and {@code limit} say by how much) or KILL_SWITCH (the operator, on the
-     * participant's or its clearing firm's request).
+     * participant's or its clearing firm's request). A participant blocked by the kill switch whose
+     * exposure then goes over its credit limit is reported again, with reason CREDIT_LIMIT.
      */
     record ParticipantBlocked(
         long seq, LocalTime time, String participant, String reason, BigDecimal exposure, BigDecimal limit
@@ -68,6 +61,14 @@ public sealed interface Event {
         }
     }
 
+    /**
+     * A market-wide circuit breaker halted trading in every instrument (US MWCB, NYSE Rule 7.12):
+     * Level 1 or 2 for 15 minutes, until {@code endsAt}; Level 3 for the rest of the day
+     * ({@code endsAt} null). {@code price} is the index instrument's low that reached the level and
+     * {@code previousClose} the close it declined from; both null when the operator halted the
+     * market (as are they and {@code index} without a configured index). Belongs to no
+     * instrument: {@link #symbol()} is null. The instruments' own phase changes follow.
+     */
     record MarketWideHalt(
         long seq, LocalTime time, int level, String index, BigDecimal price, BigDecimal previousClose, LocalTime endsAt
     ) implements Event {

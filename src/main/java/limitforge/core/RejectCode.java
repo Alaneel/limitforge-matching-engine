@@ -36,7 +36,7 @@ public enum RejectCode {
     EXCEEDS_MAX_NOTIONAL,
     /** The order would take the participant's exposure over its credit limit (FIX OrdRejReason 3). */
     CREDIT_LIMIT,
-    /** One duplicate too many: the same symbol, side, price and quantity as the previous orders. */
+    /** One duplicate too many: the same symbol, side, order type, prices and quantity as the previous orders. */
     DUPLICATE_ORDER,
     /** The symbol is on the participant's restricted list. */
     RESTRICTED_SYMBOL,

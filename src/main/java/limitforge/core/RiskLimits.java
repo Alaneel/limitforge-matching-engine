@@ -2,6 +2,7 @@ package limitforge.core;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -21,14 +22,14 @@ import java.util.TreeSet;
  * @param cancelOnBreach    when the credit limit is breached, also cancel the participant's open
  *                          orders (except auction-only orders past their cancel cutoff)
  * @param maxDuplicates     most duplicates in a row accepted: an order with the same symbol, side,
- *                          price and quantity as the participant's previous order on that side,
+ *                          order type, limit and stop prices and quantity as the participant's previous order on that side,
  *                          within {@code duplicateWindow} of it, is a duplicate; 0 for no check
  * @param duplicateWindow   how close a duplicate must follow the previous order; one second if not set
  * @param restrictedSymbols symbols the participant may not trade
  */
 public record RiskLimits(BigDecimal maxOrderNotional, BigDecimal creditLimit, boolean cancelOnBreach,
                          int maxDuplicates, Duration duplicateWindow, Set<String> restrictedSymbols) {
-    public static final RiskLimits NONE = new RiskLimits(null, null, false, 0, null, Set.of());
+    public static final RiskLimits NONE = new RiskLimits(null, null, false, 0, null, null);
 
     public RiskLimits {
         if (maxOrderNotional != null && maxOrderNotional.signum() <= 0) {
@@ -40,7 +41,9 @@ public record RiskLimits(BigDecimal maxOrderNotional, BigDecimal creditLimit, bo
         if (duplicateWindow.isNegative() || duplicateWindow.isZero()) {
             throw new IllegalArgumentException("duplicateWindow must be positive");
         }
-        restrictedSymbols = restrictedSymbols == null ? Set.of() : Set.copyOf(new TreeSet<>(restrictedSymbols));
+        // Sorted, so that written scenarios and reports list them in the same order every run.
+        restrictedSymbols = restrictedSymbols == null ? Collections.emptySortedSet()
+            : Collections.unmodifiableSortedSet(new TreeSet<>(restrictedSymbols));
     }
 
     /** Whether any setting is made. */
