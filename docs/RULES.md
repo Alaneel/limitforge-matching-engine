@@ -492,8 +492,11 @@ amended in 2026): a large fall of the S&P 500 halts trading in every stock. Off 
   change to the index instrument's book, so a trade that reaches a level halts the market as soon
   as the order or auction that made it is done (the SIP checks each one-second index value).
 - **Level 1 and 2** halt for 15 minutes, but only up to and including 3:25 p.m.: 35 minutes
-  before the closing call on this venue's schedule, so an early close day moves the cutoff too
-  (12:25 p.m. for a 1:00 p.m. close, as the rules say). Reached after the cutoff they halt nothing.
+  before the closing call on this venue's schedule, the end of continuous trading. An early close
+  day moves the cutoff with the closing call: the rules give 12:25 p.m. when regular trading ends
+  at 1:00 p.m., and here `earlyCloses` sets the closing auction, so an early close at `"13:05"`
+  (closing call from 13:00) has the cutoff at 12:25, and one at `"13:00"` at 12:20. Reached after
+  the cutoff they halt nothing.
   The rule text says "up to and including"; the SEC's orders and the exchanges' FAQs say "before
   3:25 p.m.", so a client should not depend on the exact instant. Each level halts at most once a
   day, and every level is measured from the previous close: after a Level 1 halt, only a fall to
@@ -503,27 +506,34 @@ amended in 2026): a large fall of the S&P 500 halts trading in every stock. Off 
   session, so the next day starts as usual). There is no closing auction: the instruments close as
   they are, and the last trade of the day is the next day's previous close (the official closing
   price after a Level 3 halt is the last consolidated sale, per the NYSE and Cboe FAQs). Day orders expire at the close as usual; orders that crossed during the
-  halt (GTC ones) stay crossed until the next opening auction.
+  halt (GTC ones) stay crossed until the next opening auction, which also runs when the next day
+  starts after the open (the instrument opens through it at the start instead of going straight
+  into continuous trading). No indicative price is published during a Level 3 halt, since no
+  auction follows.
 - **The halt.** A `MarketWideHalt` event (level, index, price, previous close, end; no symbol)
   comes first, then each trading instrument's phase changes to `HALTED`: in continuous trading,
   in a volatility interruption or a Limit Up-Limit Down pause (whose auction gives way to the
   re-opening after the halt), or before its opening auction if the opening print itself
-  triggered the halt. Orders are accepted and collect for the re-opening, as in any halt;
+  triggered the halt (it still accepts at-the-open orders then, as NYSE accepts MOO and LOO
+  orders during a halt). Orders are accepted and collect for the re-opening, as in any halt;
   midpoint pegs and post-only orders are cancelled as at any call phase. The operator cannot
   resume an instrument during the halt; one the operator had halted before stays halted
   afterwards, until resumed.
 - **Resuming.** After 15 minutes every instrument the halt stopped re-opens through an auction
   (the opening auction for one that had not opened), with price ranges and Limit Up-Limit Down
   bands working as after any re-opening. If a re-opening trade of the index reaches the next
-  level, the instruments not yet re-opened stay halted. A Level 1 or 2 halt still running at the
-  closing call (possible only with a short custom schedule) ends there, and the closing call
-  takes over.
+  level, the instruments not yet re-opened stay halted, while those listed before the index have
+  re-opened already (and halt again). A Level 1 or 2 halt starts by the cutoff and so always ends
+  before the closing call. A Limit Up-Limit Down pause the halt interrupted leaves its band as the
+  reference if the re-opening does not trade, as the pause's own reopening would.
 - **Operator.** `marketWideHalt: 1|2|3` halts the market as that level would, without the index
   falling, under the same rules: only in continuous trading hours, Level 1 and 2 only up to the
   cutoff, and not for a level already reached today (a scenario error otherwise).
-- **Status.** SecurityStatus Text names the circuit breaker and the end of the halt;
+- **Status.** SecurityStatus Text names the circuit breaker and the end of the halt (and says
+  "the opening auction" for an instrument that has not opened); a halt that escalates (Level 2
+  during Level 1, or Level 3) sends instruments already halted a new status with the new text.
   TradingSessionStatus becomes TradSesStatus 1 (halted) until trading resumes (Level 3: until the
-  close); `GET /state` shows `marketWideHalt` with the level and end.
+  close); `GET /state` shows `marketWideHalt` with the level and end until then.
 
 Simplifications: the index is one instrument of this venue, where the real trigger is the S&P 500
 as calculated by S&P DJI and monitored by the SIP; a halt can follow the opening print itself
@@ -534,7 +544,8 @@ exactly 15 minutes later, with no collars: at Nasdaq (Rule 4121(d)) the re-openi
 auctions may start later, and other venues wait for the primary listing market. Orders are
 handled as in any halt here; NYSE (Rule 7.18) also cancels resting non-displayed orders and
 rejects incoming IOCs during a regulatory halt. After the halt Limit Up-Limit Down bands start
-from the re-opening price, as Plan V(C)(2) says; without one, from the reference before.
+from the re-opening price, as Plan V(C)(2) says; without one, from the reference before (the Plan
+takes the mean of the last five minutes' trades).
 
 ## Trade busts
 

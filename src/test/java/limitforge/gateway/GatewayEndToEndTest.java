@@ -1665,10 +1665,26 @@ public class GatewayEndToEndTest {
         JsonNode refused = post("/steps", "{\"resume\": \"DEMO\"}");
         assertFalse(refused.path("ok").asBoolean(true), refused.toString());
 
-        post("/clock", "{\"to\": \"09:46:00\"}");
+        // Escalating changes no phase, but subscribers learn the new level.
+        post("/clock", "{\"to\": \"09:35:00\"}");
+        post("/steps", "{\"marketWideHalt\": 2}");
+        Message level2 = client.next(MsgType.SECURITY_STATUS);
+        assertEquals(2, level2.getInt(326));
+        assertTrue(level2.getString(58).contains("(Level 2): orders collect for a re-opening auction at 09:50:00"), level2.getString(58));
+        assertEquals(1, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340));
+
+        post("/clock", "{\"to\": \"09:50:00\"}");
         assertEquals(3, client.next(MsgType.SECURITY_STATUS).getInt(326), "trading resumes");
         assertEquals(2, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340), "open again");
         assertTrue(get("/state").path("marketWideHalt").isMissingNode());
+
+        post("/steps", "{\"marketWideHalt\": 3}");
+        assertEquals("Halted by the market-wide circuit breaker (Level 3) for the rest of the day",
+            client.next(MsgType.SECURITY_STATUS).getString(58));
+        assertEquals(1, client.next(MsgType.TRADING_SESSION_STATUS).getInt(340));
+        post("/clock", "{\"to\": \"16:06:00\"}");
+        assertEquals(18, client.next(MsgType.SECURITY_STATUS).getInt(326));
+        assertTrue(get("/state").path("marketWideHalt").isMissingNode(), "a Level 3 halt ends with the close");
     }
 
     @Test
