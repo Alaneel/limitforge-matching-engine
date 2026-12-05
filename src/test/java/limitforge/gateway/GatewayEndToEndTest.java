@@ -2458,6 +2458,20 @@ public class GatewayEndToEndTest {
         assertEquals(List.of("2 1 100.50 " + iceberg, "0 1 100.50x10 @1 " + iceberg),
             updates(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH)));
 
+        // An auction refills an iceberg's peak in place: it keeps its priority, so a change with more quantity.
+        post("/steps", "{\"buy\": {\"id\": \"T2\", \"by\": \"TAKER\", \"symbol\": \"DEMO\", \"qty\": 4, \"price\": \"100.50\"}}");
+        assertEquals(List.of("1 1 100.50x6 " + iceberg), updates(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH)));
+        post("/steps", """
+            [{"halt": "DEMO"},
+             {"buy": {"id": "B9", "by": "TAKER", "symbol": "DEMO", "qty": 1, "price": "100.50"}},
+             {"resume": "DEMO"}]""");
+        List<String> icebergUpdates = new ArrayList<>();
+        for (Message message; (message = watcher.inbox.poll(700, TimeUnit.MILLISECONDS)) != null; ) {
+            for (String update : updates(message)) if (update.endsWith(" " + iceberg)) icebergUpdates.add(update);
+        }
+        assertEquals("1 1 100.50x10 " + iceberg, icebergUpdates.get(icebergUpdates.size() - 1), icebergUpdates.toString());
+        assertTrue(icebergUpdates.stream().allMatch(u -> u.startsWith("1 ")), icebergUpdates.toString());
+
         // A snapshot lists the orders in queue order, by OrderID, with their place in the level.
         FixClient late = connect("LATE");
         Message snapshotRequest = marketDataRequest("S", '0', 1, "0");
