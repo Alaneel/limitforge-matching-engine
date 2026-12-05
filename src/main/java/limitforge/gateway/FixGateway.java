@@ -741,7 +741,8 @@ final class FixGateway implements Application {
             return;
         }
         Expiry expires = (Expiry) expiry;
-        Object sessions = extendedHours(message, onClose ? null : tifCode);
+        // GTX on an on-close order (OrdType 5 or B) is an extended-hours at-the-close order: the venue rejects it.
+        Object sessions = extendedHours(message, tifCode);
         if (sessions instanceof String problem) {
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
             return;
@@ -818,7 +819,6 @@ final class FixGateway implements Application {
         if (message.isSetField(386)) {
             for (Group group : message.getGroups(386)) if (group.isSetField(336)) ids.add(group.getString(336));
         }
-        if (message.isSetField(336)) ids.add(message.getString(336));
         if (ids.size() > 1) {
             return "Only one TradingSessionID(336) may be given: 2 (core) or 6 (early, core and late)";
         }

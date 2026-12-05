@@ -241,7 +241,8 @@ public final class Explainer {
         } else if (order.timeInForce().name().equals("AT_THE_CLOSE") && !closingReleased) {
             lines.add("  why: at-the-close orders wait, hidden, for the closing call (" + AuctionType.CLOSING + " auction)");
         } else if (order.held()) {
-            lines.add("  why: a regular-hours order, waiting off the book until " + (phase == Phase.PRE_MARKET
+            // Before the open (pre-market, or closed before it) regular hours are later today.
+            lines.add("  why: a regular-hours order, waiting off the book until " + (venue.now().isBefore(venue.schedule().open())
                 ? "the opening auction" : "regular hours on the next trading day")
                 + "; only orders eligible for extended hours trade in the pre-market and post-market sessions");
         } else if (order.orderType() == OrderType.MIDPOINT_PEG) {

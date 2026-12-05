@@ -215,7 +215,8 @@ public final class Venue {
                     schedulePhase = Phase.CLOSING_CALL;
                     startClosingCall();
                 } else if (schedulePhase == Phase.CLOSING_CALL) {
-                    schedulePhase = schedule.postMarket() != null ? Phase.POST_MARKET : Phase.CLOSED;
+                    // After a Level 3 halt the market stays closed: no post-market session.
+                    schedulePhase = schedule.postMarket() != null && marketHalt != 3 ? Phase.POST_MARKET : Phase.CLOSED;
                     closeMarket();
                 } else {
                     schedulePhase = Phase.CLOSED;
@@ -401,7 +402,7 @@ public final class Venue {
                 ? "At-the-open and at-the-close orders trade only in their auction, not in extended hours" : null;
             if (problem != null) return reject(request, RejectCode.INVALID_TIME_IN_FORCE, problem);
         }
-        String tifProblem = tifProblem(state, request);
+        String tifProblem = tifProblem(state, request, expireDay);
         if (tifProblem != null) {
             RejectCode code = state.phase == Phase.CLOSED ? RejectCode.MARKET_CLOSED : RejectCode.TIF_NOT_ALLOWED_IN_PHASE;
             return reject(request, code, tifProblem);
@@ -800,6 +801,7 @@ public final class Venue {
         order.price = newPrice;
         order.ownLimit = newOwnLimit;
         if (newQuantity <= order.usedQty()) {
+            order.held = false; // done: off the held list above, and no longer waiting for anything
             endByAmend(order, newQuantity);
             emit(new Event.OrderReplaced(seq(), now, order.orderId, participant, order.clOrdId, previous, order.symbol,
                 order.side, order.price, order.quantity, order.cumQty, 0, keepsPriority, order.status, order.stopPrice));
@@ -1684,7 +1686,9 @@ public final class Venue {
             result.explanation(), result.candidates());
         state.lastAuction = completed;
         state.lastIndication = null;
-        state.uncrossPrice = price;
+        // A cross in an extended-hours session (after a Level 3 halt) sets no reference, like its trades.
+        boolean extended = state.phase.isExtended();
+        state.uncrossPrice = extended ? null : price;
         emit(completed);
         if (price != null) {
             List<Order> eligibleBuys = new ArrayList<>();
@@ -1715,7 +1719,7 @@ public final class Venue {
                 order.showPeak();
                 state.book.add(order);
             }
-            state.staticReference = price;
+            if (!extended) state.staticReference = price;
             if (type == AuctionType.OPENING) state.openPrice = price;
             if (type == AuctionType.CLOSING) state.closePrice = price;
         }
@@ -1786,6 +1790,20 @@ public final class Venue {
      */
     private void restoreShortSales(InstrumentState state) {
         if (restricted(state)) return;
+        // One held off the book (a regular-hours order during an extended-hours session) goes back off the book.
+        for (Order order : new ArrayList<>(state.held.values())) {
+            if (order.ownLimit == null || !order.isWorking()) continue;
+            state.held.remove(order.prioritySeq);
+            BigDecimal old = order.price;
+            BigDecimal limit = order.ownLimit;
+            order.price = limit;
+            order.ownLimit = null;
+            order.prioritySeq = priority(order);
+            order.showPeak();
+            state.held.put(order.prioritySeq, order);
+            emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
+                order.side, old, limit, limit));
+        }
         boolean traded = false;
         for (Order order : state.book.limitOrders(Side.SELL)) {
             if (order.ownLimit == null || !order.isWorking() || !state.book.contains(order)) continue;
@@ -2766,7 +2784,7 @@ public final class Venue {
         };
     }
 
-    private String tifProblem(InstrumentState state, NewOrder request) {
+    private String tifProblem(InstrumentState state, NewOrder request, int expireDay) {
         Phase phase = state.phase;
         if (phase == Phase.CLOSED) return "The market is closed";
         // In an extended-hours session only extended-hours orders trade; regular-hours ones wait for regular hours.
@@ -2779,9 +2797,9 @@ public final class Venue {
                 ? ", in extended hours only if eligible for them" : "") + " (now " + phase + ")";
         }
         if (phase == Phase.POST_MARKET && !request.extendedHours() && (request.timeInForce() == TimeInForce.DAY
-            || request.orderType() == OrderType.MARKET || request.orderType() == OrderType.STOP)) {
-            return "Regular trading hours are over for today: only extended-hours orders, and GTC or GTD limit orders"
-                + " for a later day, are accepted in the post-market session";
+            || request.timeInForce() == TimeInForce.GTD && expireDay == day || request.orderType() == OrderType.MARKET)) {
+            return "Regular trading hours are over for today: only extended-hours orders, and GTC or GTD limit and stop"
+                + " orders for a later day, are accepted in the post-market session";
         }
         return switch (request.timeInForce()) {
             case IOC, FOK -> trades ? null

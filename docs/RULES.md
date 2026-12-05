@@ -570,16 +570,18 @@ them on; either may be left out. With them the day is:
   for regular hours only. Only limit orders can be eligible, and not at-the-open or at-the-close
   ones (`INVALID_TIME_IN_FORCE`). An eligible order trades in both sessions and in regular
   hours: NYSE Pillar can also name one session alone (early, late), LimitForge cannot.
-- **Pre-market**: eligible orders trade with each other, IOC, FOK and post-only included.
+- **Pre-market**: eligible orders trade with each other, IOC, FOK and post-only included
+  (post-only orders, as always, are cancelled when a call phase starts: here the opening call at the open).
   Regular-hours orders, market orders among them, are accepted and held off the book with their
   time priority, invisible, until the opening auction (Nasdaq treats them as on-open orders,
   Cboe queues them for the open, Pillar accepts them "but not eligible to trade until the
   designated trading session begins"). A regular IOC, FOK or post-only order cannot trade now
   and is rejected (`TIF_NOT_ALLOWED_IN_PHASE`); at-the-open orders are accepted.
-- **Post-market**: regular DAY orders have expired at the close, and new ones, market and stop
-  orders included, are rejected: regular trading is over for the day. Eligible orders that did
-  not fill in the closing auction trade on. GTC and GTD limit orders for regular hours (and
-  stops) wait off the book until the next day's regular hours; at-the-close orders are rejected.
+- **Post-market**: regular DAY orders have expired at the close, and new ones are rejected, as
+  are regular market orders and GTD orders due today: regular trading is over for the day.
+  Eligible orders that did not fill in the closing auction trade on. GTC orders and GTD orders
+  for a later day, limit or stop, wait off the book until the next day's regular hours;
+  at-the-close orders are rejected.
 - **The end of the post-market session**: eligible DAY orders, and GTD orders due that day,
   expire; GTC orders carry over to the next day. The next day's pre-market session takes the
   extended-hours ones; regular-hours ones wait for the open.
@@ -599,7 +601,10 @@ them on; either may be left out. With them the day is:
   low, and it is not the open or the close. It does not set the reference price of auctions and
   price ranges either: the next day starts from the closing auction price.
 - **Crossed books**: extended-hours orders that crossed during a Level 3 halt (there is no closing
-  auction) meet in a re-opening auction when the next pre-market session starts.
+  auction) meet in a re-opening auction when the next pre-market session starts. Like the
+  session's trades, it sets no reference price for the static price range or the price bands.
+- **Level 3**: the venue-wide session closes at the close too (TradingSessionStatus 3 closed),
+  with no post-market session.
 
 Simplifications: no order entry before the pre-market session (Cboe accepts orders from 2:30
 a.m. and queues them); no indicative prices for the opening auction during the pre-market
@@ -810,7 +815,7 @@ day, TradingSessionID (336) `1`; TradSesReqID (335) is echoed.
 Each message carries today's TradSesStartTime (341, the venue's start, or the open for a venue
 started after it), TradSesOpenTime (342),
 TradSesPreCloseTime (343, the closing call) and TradSesCloseTime (344), so an early close day
-shows; with extended hours 341 is the pre-market start and TradSesEndTime (345) the post-market
+shows; with extended hours 341 is the pre-market start (whenever the venue started) and TradSesEndTime (345) the post-market
 end. TradingSessionID here names the venue's one session (`1`), not the order eligibility values
 of execution reports; a new trading day sends a new status. Another TradingSessionID gets TradSesStatus 6
 (request rejected) with TradSesStatusRejReason 567 = 1 (unknown or invalid TradingSessionID).
