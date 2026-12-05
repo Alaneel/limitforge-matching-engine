@@ -486,6 +486,7 @@ public final class Venue {
             }
         }
 
+        withdrawQuoteContra();
         StpMode stp = request.stpMode() != null ? request.stpMode()
             : participant.stpMode() != null ? participant.stpMode() : config.defaultStpMode();
         Order order = new Order(nextOrderId++, who, request.clOrdId(), request.symbol(), request.side(),
@@ -907,6 +908,7 @@ public final class Venue {
                 "Increase of " + extra + " exceeds available position " + available(participant, order.symbol));
             return;
         }
+        withdrawQuoteContra();
 
         if (order.isPeg()) {
             amendPeg(state, order, newClOrdId, newQuantity, newLeaves, extra, newPrice);
@@ -1533,6 +1535,16 @@ public final class Venue {
     private String quoting;
     /** A quote side is being replaced: quantity limits apply to its new open size. */
     private boolean quoteReplace;
+    /** The participant's own quote the side being set would meet: withdrawn once that side is accepted. */
+    private Order quoteContra;
+
+    private void withdrawQuoteContra() {
+        Order contra = quoteContra;
+        quoteContra = null;
+        if (contra == null || !contra.isWorking()) return;
+        terminate(contra, CancelReason.SELF_TRADE, null);
+        publishMarketData(states.get(contra.symbol));
+    }
 
     /**
      * While a mass quote or quote cancel is applied, the participant it is for: the order events it
@@ -1609,6 +1621,7 @@ public final class Venue {
             code = RejectCode.CROSSED_QUOTE;
             problem = "The bid " + entry.bidPrice().toPlainString() + " is not below the offer " + entry.offerPrice().toPlainString();
         }
+        java.util.Set<Side> placed = java.util.EnumSet.noneOf(Side.class);
         if (problem == null) {
             // Bid first, unless the new bid would meet the current offer, which this entry moves too:
             // then the offer moves away first (it cannot meet the new bid, as the entry is not crossed).
@@ -1617,7 +1630,10 @@ public final class Venue {
                 && offer.price != null && entry.bidPrice().compareTo(offer.price) >= 0;
             for (Side side : offerFirst ? new Side[] {Side.SELL, Side.BUY} : Side.values()) {
                 if (!(side == Side.BUY ? entry.namesBid() : entry.namesOffer())) continue;
+                Order before = workingQuote(participant, symbol, side);
                 Event.OrderRejected refused = quoteSide(participant, quoteId, entry, side);
+                Order after = workingQuote(participant, symbol, side);
+                if (refused == null && after != null && after != before) placed.add(side);
                 if (refused != null) {
                     code = refused.code();
                     problem = (side == Side.BUY ? "bid: " : "offer: ") + refused.text();
@@ -1626,8 +1642,9 @@ public final class Venue {
             }
         }
         if (problem == null) return new QuoteResult(entry.entryId(), symbol, null, null);
-        if (entry.namesBid()) withdrawQuote(participant, symbol, Side.BUY, CancelReason.REQUESTED);
-        if (entry.namesOffer()) withdrawQuote(participant, symbol, Side.SELL, CancelReason.REQUESTED);
+        // A side this entry has just placed goes whatever the cutoff: the entry as a whole is rejected.
+        if (entry.namesBid()) withdrawQuote(participant, symbol, Side.BUY, CancelReason.REQUESTED, placed.contains(Side.BUY));
+        if (entry.namesOffer()) withdrawQuote(participant, symbol, Side.SELL, CancelReason.REQUESTED, placed.contains(Side.SELL));
         return new QuoteResult(entry.entryId(), symbol, code, problem);
     }
 
@@ -1642,13 +1659,11 @@ public final class Venue {
         if (size == 0) {
             if (current != null) cancel(participant, current.clOrdId, clOrdId);
         } else {
-            // Only a quote in the book could meet this side, and only if the venue takes the new price.
+            // The own quote this side would meet (now, or held for the open) is withdrawn once the venue
+            // has accepted this side, never for a side it refuses.
             Order contra = workingQuote(participant, symbol, side.opposite());
-            InstrumentState state = states.get(symbol);
-            if (contra != null && contra.price != null && state.book.contains(contra) && checkPrice(state, price) == null
-                && (side == Side.BUY ? price.compareTo(contra.price) >= 0 : price.compareTo(contra.price) <= 0)) {
-                withdrawQuote(participant, symbol, side.opposite(), CancelReason.SELF_TRADE);
-            }
+            quoteContra = contra != null && contra.price != null
+                && (side == Side.BUY ? price.compareTo(contra.price) >= 0 : price.compareTo(contra.price) <= 0) ? contra : null;
             if (current != null) {
                 // The size is the new open quantity: what is used (traded, or traded and busted) plus it.
                 quoteReplace = true;
@@ -1656,10 +1671,16 @@ public final class Venue {
                     replace(participant, current.clOrdId, clOrdId, current.usedQty() + size, price, null);
                 } finally {
                     quoteReplace = false;
+                    quoteContra = null;
                 }
             } else {
-                OrderView placed = submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY,
-                    size, price, null, 0, null, null, null, 0, false, null, false));
+                OrderView placed;
+                try {
+                    placed = submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY,
+                        size, price, null, 0, null, null, null, 0, false, null, false));
+                } finally {
+                    quoteContra = null;
+                }
                 Order added = placed == null ? null : ordersById.get(placed.orderId());
                 if (added != null) {
                     quoteSides.put(quoteKey(participant, symbol, side), added.orderId);
@@ -1687,10 +1708,10 @@ public final class Venue {
         return order != null && order.isWorking() ? order : null;
     }
 
-    private void withdrawQuote(String participant, String symbol, Side side, CancelReason reason) {
+    private void withdrawQuote(String participant, String symbol, Side side, CancelReason reason, boolean evenPastCutoff) {
         Order order = workingQuote(participant, symbol, side);
         // Past its cancel cutoff a quote cannot be withdrawn on request, as an order cannot be cancelled.
-        if (order == null || reason == CancelReason.REQUESTED && cancelCutoff(order) != null) return;
+        if (order == null || !evenPastCutoff && reason == CancelReason.REQUESTED && cancelCutoff(order) != null) return;
         terminate(order, reason, null);
         publishMarketData(states.get(symbol));
     }
@@ -1714,7 +1735,8 @@ public final class Venue {
                 Order order = ordersById.get(id);
                 if (order == null || !order.isWorking() || !order.participant.equals(participant)) continue;
                 if (!symbols.isEmpty() && !symbols.contains(order.symbol)) continue;
-                if (reason == CancelReason.MASS_CANCEL && cancelCutoff(order) != null) continue; // as for cancelAll
+                if ((reason == CancelReason.MASS_CANCEL || reason == CancelReason.RISK_LIMIT || reason == CancelReason.KILL_SWITCH)
+                    && cancelCutoff(order) != null) continue; // as for cancelAll
                 working.add(order);
             }
             working.sort(java.util.Comparator.comparingLong(order -> order.orderId)); // oldest first

@@ -595,16 +595,17 @@ Reference 5.1–5.4), with the reject handling of CME and Cboe:
 - When an entry moves both sides, the side moving away goes first: a bid raised to or above the
   current offer waits until the offer has moved, so the common "move the whole quote up" is not a
   self-trade. A side that would still trade with the participant's own quote on the other side
-  (in the book, at a price the venue accepts) withdraws that quote first, as a self-trade
-  (T7 5.4.8). Trading with the participant's other orders follows its self-trade prevention.
+  (now, or in the opening auction when both wait for it) withdraws that quote first, as a
+  self-trade (T7 5.4.8), once the venue has accepted the side: a side it refuses leaves the other
+  alone. Trading with the participant's other orders follows its self-trade prevention.
 - An entry the venue refuses (an unknown symbol, off the tick, outside a price band, over a risk
   limit, a reused quote id …) is rejected with the order reject's code, and the participant's
   quotes in that instrument on the sides the entry named are withdrawn, so a client never keeps a
   quote it thinks it replaced (CME rejects the entry and cancels the resting quote; Cboe cancels a
   quote whose modification is rejected). The other entries go ahead. A quote past its cancel
   cutoff (an auction-only cutoff, or a regular-hours quote held before the open past the opening
-  cutoff) is not withdrawn, as an order could not be cancelled then; nor does `cancelQuotes`
-  withdraw it.
+  cutoff) is not withdrawn, as an order could not be cancelled then, unless the rejected entry
+  has just placed it; nor does `cancelQuotes` withdraw it.
 - Each mass quote ends with a `QuoteAcknowledged` event listing every entry's result. The
   acceptance, replacement and withdrawal of the quote sides it asked for are not reported order by
   order (no ExecutionReports); fills, and quotes removed for any other reason (self-trade
@@ -1001,7 +1002,8 @@ not permitted, not enough position to sell); anything else is 8 (invalid
 price), as FIX 4.4 has no "other" for entries. Text (58) gives each rejected entry's reason. Quote
 fills are ExecutionReports for orders with ClOrdID `<QuoteID>:<QuoteSetID>:<QuoteEntryID>:B` or
 `:S` (FIX 4.4 ExecutionReports have no QuoteID; CME likewise puts the QuoteEntryID in ClOrdID).
-QuoteEntryIDs need only be unique within their quote set. A QuoteID should be new for every
+QuoteEntryIDs need only be unique within their quote set; none of the three ids should contain
+`:`, or two different entries could build the same ClOrdID. A QuoteID should be new for every
 MassQuote: the venue gives each quote side the client order id built from it, so a reused QuoteID
 is a duplicate (and, like any rejected entry, withdraws that instrument's quote on the sides
 named). An entry without BidSize or OfferSize takes DefBidSize (293) or DefOfferSize (294); one
