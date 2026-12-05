@@ -1997,6 +1997,117 @@ class ScenarioTest {
     }
 
     @Test
+    void extendedHoursTradesCountInVolumeOnlyAndTheShortSaleTestStillApplies() {
+        passes("""
+            venue: {start: "08:00:00", preMarket: "04:00:00", postMarket: "20:00:00"}
+            instruments: [{symbol: XYZ, reference: "50.00"}]
+            steps:
+              # A pre-market trade 10% below the previous close does not start the short sale price
+              # test (measured in regular hours only), and like a Form T trade it counts in volume only.
+              - buy: {id: B1, by: MM, qty: 100, price: "45.00", extendedHours: true}
+              - sell: {id: S1, by: FUND, qty: 100, price: "45.00", extendedHours: true}
+              - expect: {trades: [{price: "45.00", qty: 100}], stats: {XYZ: {open: null, high: null, low: null, last: null, volume: 100}}}
+              - at: "09:30:00"
+              - buy: {id: B2, by: MM, qty: 10, price: "46.00"}
+              - sell: {id: SS1, by: FUND, qty: 10, price: "46.00", short: true}
+              - expect: {trades: [{price: "46.00", qty: 10}]}
+              # In regular hours the same fall starts it, through the next day.
+              - buy: {id: B3, by: MM, qty: 10, price: "45.00"}
+              - sell: {id: S3, by: FUND, qty: 10, price: "45.00"}
+              - expect: {events: [{type: ShortSaleRestricted, price: "45.00", previousClose: "50.00"}]}
+              # It applies in the post-market session too: a short sale keeps above the best bid.
+              - at: "16:05:00"
+              - buy: {id: B4, by: MM, qty: 10, price: "44.00", extendedHours: true}
+              - sell: {id: SS2, by: FUND, qty: 10, price: "43.00", short: true, extendedHours: true}
+              - expect: {noTrades: true, orders: {SS2: {status: NEW, price: "44.01"}}}
+              - sell: {id: S4, by: FUND, qty: 10, price: "44.00", extendedHours: true}
+              - expect:
+                  phase: POST_MARKET
+                  trades: [{price: "44.00", qty: 10}]
+                  stats: {XYZ: {high: "46.00", low: "45.00", last: "45.00", volume: 130}}
+            """);
+    }
+
+    @Test
+    void extendedHoursSessionsTradeOnlyExtendedHoursOrders() {
+        passes("""
+            venue: {start: "03:30:00", preMarket: "04:00:00", postMarket: "20:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              # Before the pre-market session the market is closed.
+              - buy: {id: EARLY, by: FUND, qty: 100, price: "50.00", extendedHours: true}
+              - expect: {phase: CLOSED, rejects: [{id: EARLY, code: MARKET_CLOSED}]}
+              - at: "04:00:00"
+              - expect: {phase: PRE_MARKET}
+              # Extended-hours orders trade continuously.
+              - buy: {id: EB, by: FUND, qty: 100, price: "50.00", extendedHours: true}
+              - sell: {id: ES, by: MM, qty: 50, price: "50.00", extendedHours: true}
+              - expect: {trades: [{price: "50.00", qty: 50}]}
+              # A regular-hours order waits off the book for the opening auction, even though it crosses.
+              - sell: {id: R1, by: MM2, qty: 100, price: "49.90"}
+              - buy: {id: MKT, by: FUND2, qty: 10}
+              - expect:
+                  noTrades: true
+                  orders: {R1: {status: NEW, held: true}, MKT: {held: true}, EB: {held: false, extendedHours: true}}
+                  book: {XYZ: {bids: [["50.00", 50]], asks: []}}
+              # Market orders cannot be extended-hours orders; regular IOCs cannot trade now.
+              - buy: {id: XM, by: FUND, qty: 10, extendedHours: true}
+              - buy: {id: XI, by: FUND, qty: 10, price: "50.00", tif: IOC}
+              - expect:
+                  rejects:
+                    - {id: XM, code: INVALID_TIME_IN_FORCE}
+                    - {id: XI, code: TIF_NOT_ALLOWED_IN_PHASE}
+              # At the open the held orders join the opening auction with the resting extended-hours ones.
+              - at: "09:30:00"
+              - expect:
+                  phase: CONTINUOUS
+                  events:
+                    - {type: PhaseChanged, phase: OPENING_CALL}
+                    - {type: AuctionCompleted, auction: OPENING, volume: 60}
+                    - {type: PhaseChanged, phase: CONTINUOUS}
+                  orders: {R1: {cum: 60, held: false}, MKT: FILLED, EB: FILLED}
+                  stats: {XYZ: {volume: 110}}
+            """);
+        passes("""
+            venue: {start: "15:59:00", postMarket: "20:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - buy: {id: DAY, by: FUND, qty: 100, price: "49.00"}
+              - buy: {id: EXT, by: FUND, qty: 100, price: "49.50", extendedHours: true}
+              - sell: {id: GTC, by: MM, qty: 100, price: "52.00", tif: GTC}
+              - buy: {id: C1, by: A, qty: 100, price: "50.00", tif: ATC}
+              - sell: {id: C2, by: B, qty: 100, price: "50.00", tif: ATC}
+              # After the closing auction the post-market session starts: regular DAY orders expire,
+              # extended-hours ones keep trading, and regular GTC orders wait off the book.
+              - at: "16:05:00"
+              - expect:
+                  phase: POST_MARKET
+                  trades: [{price: "50.00", qty: 100}]
+                  stats: {XYZ: {close: "50.00"}}
+                  orders: {DAY: EXPIRED, EXT: NEW, GTC: {status: NEW, held: true}}
+                  book: {XYZ: {bids: [["49.50", 100]], asks: []}}
+              - sell: {id: PS, by: MM, qty: 40, price: "49.50", extendedHours: true}
+              - buy: {id: LATE, by: FUND, qty: 10, price: "49.00"}
+              - buy: {id: GTC2, by: FUND, qty: 10, price: "48.00", tif: GTC}
+              - expect:
+                  trades: [{price: "49.50", qty: 40}]
+                  rejects: [{id: LATE, code: TIF_NOT_ALLOWED_IN_PHASE}]
+                  orders: {GTC2: {held: true}}
+              # At the end of the post-market session extended-hours DAY orders expire.
+              - at: "20:00:00"
+              - expect:
+                  phase: CLOSED
+                  orders: {EXT: EXPIRED, GTC: NEW, GTC2: NEW}
+              # The next day starts from the closing auction price, not the post-market trade.
+              - nextDay: true
+              - expect:
+                  phase: CONTINUOUS
+                  orders: {GTC: {held: false}}
+                  book: {XYZ: {bids: [["48.00", 10]], asks: [["52.00", 100]]}}
+            """);
+    }
+
+    @Test
     void operatorMarketWideHaltsFollowTheSameRules() {
         String head = """
             venue: {start: "10:00:00"}

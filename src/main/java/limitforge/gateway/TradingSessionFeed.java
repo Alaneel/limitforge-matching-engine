@@ -15,9 +15,10 @@ import quickfix.SessionID;
  * opposed to one instrument's phase (SecurityStatus). The venue has one session a day,
  * TradingSessionID (336) {@value #SESSION_ID}. A subscription gets the current status and then one
  * message each time the session moves on: TradSesStatus (340) 4 pre-open (opening call), 2 open
- * (continuous trading), 5 pre-close (closing call), 3 closed, 1 halted (a market-wide circuit breaker
- * halt); TradingSessionSubID (625) as in market data. Each message carries today's times (start, open, closing call, close), so an early close
- * shows. Only touched on the venue's event-loop thread.
+ * (continuous trading, or a pre-market or post-market session for extended-hours orders), 5
+ * pre-close (closing call), 3 closed, 1 halted (a market-wide circuit breaker halt);
+ * TradingSessionSubID (625) as in market data. Each message carries today's times (start, open,
+ * closing call, close, and the post-market end if there is one), so an early close shows. Only touched on the venue's event-loop thread.
  */
 final class TradingSessionFeed {
     static final String SESSION_ID = "1";
@@ -97,24 +98,28 @@ final class TradingSessionFeed {
         status.setString(625, MarketDataFeed.sessionSubId(halted ? Phase.HALTED : phase));
         status.setInt(340, halted ? 1 : switch (phase) {
             case OPENING_CALL -> 4;
-            case CONTINUOUS -> 2;
+            case CONTINUOUS, PRE_MARKET, POST_MARKET -> 2; // extended hours: open, for orders eligible for them
             case CLOSING_CALL -> 5;
             default -> 3;
         });
         status.setBoolean(325, false); // UnsolicitedIndicator N: sent because of the request
         // A venue started after the open (or reset in realtime) still had its session start by the open.
         LocalTime start = venue.config().startTime();
-        if (start.isAfter(venue.schedule().open())) start = venue.schedule().open();
+        LocalTime opens = venue.schedule().preMarket() != null ? venue.schedule().preMarket() : venue.schedule().open();
+        if (start.isAfter(opens)) start = opens;
         status.setUtcTimeStamp(341, at(start), true);
         status.setUtcTimeStamp(342, at(venue.schedule().open()), true);
         status.setUtcTimeStamp(343, at(venue.schedule().closingCall()), true);
         status.setUtcTimeStamp(344, at(venue.schedule().close()), true);
+        if (venue.schedule().postMarket() != null) status.setUtcTimeStamp(345, at(venue.schedule().postMarket()), true);
         status.setString(58, halted ? "Halted: market-wide circuit breaker Level " + venue.marketWideHalt()
             + (venue.marketWideHaltEnds() == null ? " for the rest of the day" : " until " + limitforge.scenario.Json.time(venue.marketWideHaltEnds()))
             + ", day " + venue.day() : switch (phase) {
             case OPENING_CALL -> "Pre-open: opening call, day " + venue.day();
             case CONTINUOUS -> "Open: continuous trading, day " + venue.day();
             case CLOSING_CALL -> "Pre-close: closing call, day " + venue.day();
+            case PRE_MARKET -> "Open: pre-market session, extended-hours orders only, day " + venue.day();
+            case POST_MARKET -> "Open: post-market session, extended-hours orders only, day " + venue.day();
             default -> "Closed, day " + venue.day();
         });
         return status;

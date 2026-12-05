@@ -38,8 +38,13 @@ final class Order {
     BigDecimal notional = BigDecimal.ZERO;
     long prioritySeq;
     OrderStatus status = OrderStatus.NEW;
-    /** At-the-close order waiting for the closing call; not in the book. */
+    /**
+     * Accepted but not in the book: an at-the-close order waiting for the closing call, or a
+     * regular-hours order waiting out an extended-hours session.
+     */
     boolean held;
+    /** Eligible for the pre-market and post-market sessions (US extended hours). */
+    boolean extendedHours;
     /** Iceberg peak size (FIX MaxFloor), or 0 for a fully visible order. */
     final long displayQty;
     /** What is left of the current iceberg peak. */
@@ -155,6 +160,6 @@ final class Order {
             price, quantity, cumQty, leavesQty, avgPrice(priceScale), status, acceptedAt, queueAhead,
             isIceberg() ? displayQty : null, expireAt, stopPrice,
             type.isStop() ? !waiting : null, bustedQty, expireDay == 0 ? null : expireDay,
-            minQty == 0 ? null : minQty, postOnly, shortSale, pegLimit, hidden);
+            minQty == 0 ? null : minQty, postOnly, shortSale, pegLimit, hidden, extendedHours, held);
     }
 }

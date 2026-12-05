@@ -30,6 +30,7 @@ import quickfix.Application;
 import quickfix.ConfigError;
 import quickfix.DefaultMessageFactory;
 import quickfix.FieldNotFound;
+import quickfix.Group;
 import quickfix.MemoryStoreFactory;
 import quickfix.Message;
 import quickfix.RejectLogon;
@@ -50,6 +51,8 @@ import quickfix.mina.acceptor.DynamicAcceptorSessionProvider;
  */
 final class FixGateway implements Application {
     private static final Logger log = LoggerFactory.getLogger(FixGateway.class);
+    /** TradingSessionID (336) on reports of an extended-hours order: NYSE Pillar's 6, early, core and late. */
+    static final String EXTENDED_SESSIONS = "6";
 
     private final LiveVenue live;
     private final ServerOptions options;
@@ -450,6 +453,11 @@ final class FixGateway implements Application {
             return;
         }
         Expiry expires = (Expiry) expiry;
+        Object sessions = extendedHours(message, tif);
+        if (sessions instanceof String problem) {
+            sendReplaceReject(sessionId, participant, orig, clOrdId, problem);
+            return;
+        }
         OrderView current = live.query(venue -> venue.order(participant, orig));
         if (current != null) {
             boolean currentOnClose = current.timeInForce() == TimeInForce.AT_THE_CLOSE;
@@ -458,7 +466,10 @@ final class FixGateway implements Application {
             boolean sameType = ordType == null || ordType == currentType
                 || (currentOnClose && ordType == (currentType == '1' ? '5' : 'B'));
             String problem = !sameType ? "OrdType(40) cannot be changed by a replace"
-                : tif != null && tif(tif) != current.timeInForce() ? "TimeInForce(59) cannot be changed by a replace"
+                : tif != null && (tif == '5' ? TimeInForce.DAY : tif(tif)) != current.timeInForce()
+                    ? "TimeInForce(59) cannot be changed by a replace"
+                : sessions != null && (Boolean) sessions != current.extendedHours()
+                    ? "Extended-hours eligibility (TradingSessionID(336), or TimeInForce(59) 5) cannot be changed by a replace"
                 : maxFloor != null && !java.util.Objects.equals(wholeQuantity(maxFloor),
                     current.displayQty() == null ? 0L : current.displayQty()) ? "MaxFloor(111) cannot be changed by a replace"
                 : postOnly != null && (postOnly != current.postOnly()
@@ -665,14 +676,16 @@ final class FixGateway implements Application {
             : ordType == '2' || ordType == 'B' ? OrderType.LIMIT
             : ordType == '3' ? OrderType.STOP : ordType == '4' ? OrderType.STOP_LIMIT
             : ordType == 'P' ? OrderType.MIDPOINT_PEG : null; // pegged: ExecInst must say midpoint
+        Character tifCode = message.isSetField(59) ? message.getChar(59) : null;
+        // TimeInForce 5 (GTX) is a DAY order eligible for extended hours, as at Nasdaq and Cboe.
         TimeInForce tif = onClose ? TimeInForce.AT_THE_CLOSE
-            : message.isSetField(59) ? tif(message.getChar(59)) : TimeInForce.DAY;
+            : tifCode == null || tifCode == '5' ? TimeInForce.DAY : tif(tifCode);
         Long quantity = wholeQuantity(message.getString(38));
         if (side == null || type == null || tif == null || quantity == null) {
             String problem = side == null ? "Side(54) must be 1 (buy), 2 (sell), 5 (sell short) or 6 (sell short exempt)"
                 : type == null ? "OrdType(40) must be 1 (market), 2 (limit), 3 (stop), 4 (stop limit), 5 (market on close), "
                     + "B (limit on close) or P (pegged, with ExecInst M)"
-                : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4, 6 or 7"
+                : tif == null ? "TimeInForce(59) must be 0, 1, 2, 3, 4, 5, 6 or 7"
                 : "OrderQty(38) must be a whole number";
             sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
             return;
@@ -728,9 +741,15 @@ final class FixGateway implements Application {
             return;
         }
         Expiry expires = (Expiry) expiry;
+        Object sessions = extendedHours(message, onClose ? null : tifCode);
+        if (sessions instanceof String problem) {
+            sendGatewayReject(sessionId, participant, clOrdId, symbol, sideCode, problem);
+            return;
+        }
         NewOrder order = new NewOrder(participant, clOrdId, symbol, side, type, tif, quantity, price, null,
             maxFloor, expires == null ? null : expires.time(), stopPrice, expires == null ? null : expires.day(), minQty,
-            postOnly, shortSale, nonDisplayed && !midpoint); // a midpoint peg is never displayed anyway
+            postOnly, shortSale, nonDisplayed && !midpoint) // a midpoint peg is never displayed anyway
+            .withExtendedHours(Boolean.TRUE.equals(sessions));
         live.applyFromFix(new Command.Submit(order), venue -> {
             submitting = order;
             pendingNew = pendingStates.contains(participant) ? order : null;
@@ -786,6 +805,42 @@ final class FixGateway implements Application {
         } catch (NumberFormatException | ArithmeticException e) {
             return null;
         }
+    }
+
+    /**
+     * Whether an order is eligible for the extended-hours sessions: TimeInForce (59) 5 (GTX, as at
+     * Nasdaq and Cboe), or TradingSessionID (336) in NoTradingSessions (386), with NYSE Pillar's
+     * values: 2 core (regular hours only) or 6 early, core and late. Returns TRUE or FALSE, null if
+     * the order says nothing (regular hours only), or the problem as a String.
+     */
+    private static Object extendedHours(Message message, Character tifCode) throws FieldNotFound {
+        List<String> ids = new ArrayList<>();
+        if (message.isSetField(386)) {
+            for (Group group : message.getGroups(386)) if (group.isSetField(336)) ids.add(group.getString(336));
+        }
+        if (message.isSetField(336)) ids.add(message.getString(336));
+        if (ids.size() > 1) {
+            return "Only one TradingSessionID(336) may be given: 2 (core) or 6 (early, core and late)";
+        }
+        Boolean extended = null;
+        if (!ids.isEmpty()) {
+            extended = switch (ids.get(0)) {
+                case "2" -> false;
+                case "6" -> true;
+                default -> null;
+            };
+            if (extended == null) {
+                return "TradingSessionID(336) must be 2 (core) or 6 (early, core and late): an order trades in both the"
+                    + " pre-market and post-market sessions, or in neither";
+            }
+        }
+        if (tifCode != null && tifCode == '5') {
+            if (Boolean.FALSE.equals(extended)) {
+                return "TimeInForce(59) 5 (GTX) is eligible for extended hours, but TradingSessionID(336) 2 says core only";
+            }
+            return true;
+        }
+        return extended;
     }
 
     private static TimeInForce tif(char code) {
@@ -867,6 +922,7 @@ final class FixGateway implements Application {
         String execInst = execInst(order.postOnly(), order.orderType() == OrderType.MIDPOINT_PEG, order.hidden());
         if (execInst != null) er.setString(18, execInst);
         if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
+        if (order.extendedHours()) er.setString(336, EXTENDED_SESSIONS);
         return er;
     }
 
@@ -1201,6 +1257,7 @@ final class FixGateway implements Application {
         if (execInst != null) er.setString(18, execInst);
         if (peg && order.price() != null) er.setString(839, order.price().toPlainString());
         if (order.shortSale() != null) er.setChar(54, sideCode(order.shortSale()));
+        if (order.extendedHours()) er.setString(336, EXTENDED_SESSIONS);
         return er;
     }
 

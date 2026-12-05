@@ -9,9 +9,11 @@ import java.math.BigDecimal;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -37,8 +39,17 @@ class VenueFuzzTest {
     void invariantsHoldForManySeeds() {
         Map<String, Integer> seen = new HashMap<>();
         for (long seed = 1; seed <= 40; seed++) {
+            Map<String, Phase> phases = new HashMap<>();
             for (Event event : run(seed, true)) {
                 String key = event.getClass().getSimpleName();
+                if (event instanceof Event.PhaseChanged changed) {
+                    phases.put(changed.symbol(), changed.phase());
+                    if (changed.phase().isExtended()) key += ":" + changed.phase();
+                }
+                if (event instanceof Event.Trade trade && trade.auction() == null
+                    && phases.getOrDefault(trade.symbol(), Phase.CLOSED).isExtended()) {
+                    key += ":EXTENDED_HOURS";
+                }
                 if (event instanceof Event.OrderCancelled cancelled) key += ":" + cancelled.reason();
                 if (event instanceof Event.AuctionCompleted auction && auction.volume() > 0) key += ":" + auction.auction();
                 if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED
@@ -67,7 +78,8 @@ class VenueFuzzTest {
             "OrderCancelled:PEG_OUTSIDE_CONTINUOUS", "OrderCancelled:NO_MIDPOINT", "OrderRepriced:OFF_BOOK",
             "PriceBand", "LimitStateChanged:LIMIT_UP", "LimitStateChanged:LIMIT_DOWN", "LimitStateChanged:NORMAL",
             "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED",
-            "MarketWideHalt:1", "MarketWideHalt:2:INDEX", "MarketWideHalt:3")) {
+            "MarketWideHalt:1", "MarketWideHalt:2:INDEX", "MarketWideHalt:3",
+            "PhaseChanged:PRE_MARKET", "PhaseChanged:POST_MARKET", "Trade:EXTENDED_HOURS")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -81,9 +93,17 @@ class VenueFuzzTest {
         }
     }
 
-    private static VenueConfig config() {
+    /**
+     * The venue for one seed. Every fourth seed has US extended hours: closed from the 8:00 start, a
+     * pre-market session from 9:00 to the 9:30 open, and a post-market session from the 16:05 close to 16:20.
+     */
+    private static VenueConfig config(long seed) {
         // IDX stands in for the market index: a decline from its previous close halts every instrument.
         VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0)).circuitBreakerIndex("IDX");
+        if (seed % 4 == 0) {
+            builder.schedule(new Schedule(LocalTime.of(9, 30), LocalTime.of(16, 0), LocalTime.of(16, 5),
+                LocalTime.of(9, 0), LocalTime.of(16, 20)));
+        }
         builder.instrument(AAA);
         builder.instrument(BBB);
         builder.instrument(CCC);
@@ -101,11 +121,12 @@ class VenueFuzzTest {
     private static List<Event> run(long seed, boolean check) {
         Random random = new Random(seed);
         Random corrections = new Random(~seed); // apart, so corrections leave the order stream as it was
-        Venue venue = new Venue(config());
+        Venue venue = new Venue(config(seed));
         Map<String, List<String>> ids = new HashMap<>();
         // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB, today's trade quantity, p4's of CCC
         long[] tally = new long[7];
         Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
+        Set<Long> extendedTrades = new HashSet<>(); // trades in an extended-hours session: they trigger no stops
         List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
         Map<Long, TradeAt> standing = new HashMap<>(); // every trade not busted, at its current price
         int[] today = {1};
@@ -129,6 +150,13 @@ class VenueFuzzTest {
                 Event.PriceBand band = venue.priceBand(trade.symbol());
                 if (trade.price().compareTo(band.lower()) < 0 || trade.price().compareTo(band.upper()) > 0) {
                     breaches.add("trade outside the price band " + band + ": " + trade);
+                }
+            }
+            // In an extended-hours session only orders eligible for it trade (and no stop is triggered).
+            if (event instanceof Event.Trade trade && trade.auction() == null && venue.phase(trade.symbol()).isExtended()) {
+                extendedTrades.add(trade.tradeId());
+                if (!venue.order(trade.buyOrderId()).extendedHours() || !venue.order(trade.sellOrderId()).extendedHours()) {
+                    breaches.add("regular-hours order traded in " + venue.phase(trade.symbol()) + ": " + trade);
                 }
             }
             // Nothing trades during a market-wide halt; after a Level 3 halt nothing trades again that day.
@@ -160,7 +188,7 @@ class VenueFuzzTest {
                 for (String symbol : SYMBOLS) { // an extended closing interruption only ends when resumed
                     if (venue.phase(symbol) == Phase.VOLATILITY_INTERRUPTION) venue.resume(symbol);
                 }
-                if (check) checkInvariants(venue, seed, step, tally, stops);
+                if (check) checkInvariants(venue, seed, step, tally, stops, extendedTrades);
                 venue.nextDay();
                 time = LocalTime.of(8, 0);
             }
@@ -229,13 +257,13 @@ class VenueFuzzTest {
             }
             if (check) {
                 assertTrue(breaches.isEmpty(), "seed " + seed + " step " + step + ": " + breaches);
-                checkInvariants(venue, seed, step, tally, stops);
+                checkInvariants(venue, seed, step, tally, stops, extendedTrades);
                 if (step % 100 == 0) checkPrices(venue, standing, today[0], "seed " + seed + " step " + step);
             }
         }
         venue.advanceTo(LocalTime.of(17, 0));
         if (check) {
-            checkInvariants(venue, seed, -1, tally, stops);
+            checkInvariants(venue, seed, -1, tally, stops, extendedTrades);
             checkPrices(venue, standing, today[0], "seed " + seed + " at the end");
         }
         return venue.events();
@@ -290,8 +318,11 @@ class VenueFuzzTest {
         }
         // Some other limit orders are hidden (no random draw); IOC, FOK and auction-only ones are rejected.
         boolean hidden = type == OrderType.LIMIT && display == 0 && Math.floorMod(id.hashCode() / 11, 7) == 0;
-        return new NewOrder(who, id, symbol, side, type, tif, qty, price, null, display, expire, stopPrice, expireDay, minQty,
+        NewOrder order = new NewOrder(who, id, symbol, side, type, tif, qty, price, null, display, expire, stopPrice, expireDay, minQty,
             postOnly, mark, hidden);
+        // Half the other limit orders are eligible for extended hours (no random draw), but not auction-only ones.
+        return type == OrderType.LIMIT && tif != TimeInForce.AT_THE_OPEN && tif != TimeInForce.AT_THE_CLOSE
+            && Math.floorMod(id.hashCode() / 13, 2) == 0 ? order.withExtendedHours() : order;
     }
 
     private static Instrument instrument(String symbol) {
@@ -357,11 +388,12 @@ class VenueFuzzTest {
         });
     }
 
-    private static void checkInvariants(Venue venue, long seed, int step, long[] tally, Map<Long, BigDecimal[]> stops) {
+    private static void checkInvariants(Venue venue, long seed, int step, long[] tally, Map<Long, BigDecimal[]> stops,
+                                        Set<Long> extendedTrades) {
         String where = "seed " + seed + " step " + step;
         venue.verifyBooks();
         for (String symbol : SYMBOLS) {
-            if (venue.phase(symbol) == Phase.CONTINUOUS || venue.phase(symbol) == Phase.CLOSED) {
+            if (venue.phase(symbol).isContinuous() || venue.phase(symbol) == Phase.CLOSED) {
                 List<BookLevel> bids = venue.depth(symbol, Side.BUY);
                 List<BookLevel> asks = venue.depth(symbol, Side.SELL);
                 // After a Level 3 halt there is no closing auction: orders that crossed during the halt
@@ -401,8 +433,8 @@ class VenueFuzzTest {
         }
         for (OrderView order : fullCheck ? venue.orders() : List.<OrderView>of()) {
             if (order.shortSale() == ShortSale.SHORT && !order.status().isDone() && order.price() != null
-                && venue.shortSalesRestricted(order.symbol()) && venue.phase(order.symbol()) == Phase.CONTINUOUS
-                && order.triggered() != Boolean.FALSE && order.timeInForce() != TimeInForce.AT_THE_CLOSE) { // not held off the book
+                && venue.shortSalesRestricted(order.symbol()) && venue.phase(order.symbol()).isContinuous()
+                && order.triggered() != Boolean.FALSE && !order.held()) { // not off the book
                 BookLevel bid = venue.depth(order.symbol(), Side.BUY).stream().findFirst().orElse(null);
                 assertTrue(bid == null || order.price().compareTo(bid.price()) > 0,
                     where + ": short sale resting at or below the bid " + bid + " under the price test " + order);
@@ -437,6 +469,16 @@ class VenueFuzzTest {
                 assertTrue(order.side() == Side.BUY ? order.price().compareTo(band.upper()) <= 0
                     : order.price().compareTo(band.lower()) >= 0, where + ": order outside the price band " + band + " " + order);
             }
+            // In an extended-hours session regular-hours orders wait off the book; otherwise only
+            // at-the-close orders do (and, while closed, orders held from the last extended session).
+            Phase phase = venue.phase(order.symbol());
+            if (!order.status().isDone() && order.triggered() != Boolean.FALSE) {
+                if (phase.isExtended()) {
+                    assertEquals(!order.extendedHours(), order.held(), where + ": in " + phase + " " + order);
+                } else if (phase != Phase.CLOSED && order.held()) {
+                    assertEquals(TimeInForce.AT_THE_CLOSE, order.timeInForce(), where + ": held in " + phase + " " + order);
+                }
+            }
             if (order.minQty() != null && order.bustedQty() == 0 && order.cumQty() > 0) {
                 assertTrue(order.cumQty() >= order.minQty(), where + ": traded less than its minimum " + order);
             }
@@ -449,6 +491,7 @@ class VenueFuzzTest {
             if (order.expireDay() != null && !order.status().isDone()) {
                 boolean due = order.expireDay() < venue.day() || order.expireDay() == venue.day()
                     && (order.expireTime() == null ? venue.phase(order.symbol()) == Phase.CLOSED
+                        && venue.now().isAfter(venue.schedule().open()) // closed for the day, not before a pre-market
                         : !venue.now().isBefore(order.expireTime()));
                 assertFalse(due, where + ": GTD order working past its expiry on day " + venue.day() + " " + order);
             }
@@ -493,7 +536,7 @@ class VenueFuzzTest {
                 // A new stop price counts trades from the amend on.
                 stops.put(replaced.orderId(), new BigDecimal[] {venue.order(replaced.orderId()).stopPrice(), null, null});
             }
-            if (event instanceof Event.Trade trade) {
+            if (event instanceof Event.Trade trade && !extendedTrades.contains(trade.tradeId())) {
                 for (Map.Entry<Long, BigDecimal[]> entry : stops.entrySet()) {
                     if (!venue.order(entry.getKey()).symbol().equals(trade.symbol())) continue;
                     BigDecimal[] range = entry.getValue();
