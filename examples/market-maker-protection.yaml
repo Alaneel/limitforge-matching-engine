@@ -1,0 +1,55 @@
+name: Market maker protection
+description: >
+  A market maker's quotes are pulled when they trade too much too fast. MM allows 150 traded in any
+  second of its XYZ quotes. Two takers hit both sides within the second: 200 traded, so the venue
+  withdraws what is left of MM's XYZ quotes (QUOTE_PROTECTION) and refuses its next XYZ quote until
+  MM resets the protection. Its ABC quote is not touched. Plain orders and auction fills never count.
+venue: {start: "10:00:00"}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+  - {symbol: ABC, tick: "0.01", reference: "20.00"}
+participants:
+  - {id: MM, quoteProtection: {window: 1s, volume: 150}}
+steps:
+  - quote:
+      by: MM
+      id: Q1
+      entries:
+        - {symbol: XYZ, id: X, bid: "49.90", bidSize: 300, offer: "50.10", offerSize: 300}
+        - {symbol: ABC, id: A, bid: "19.95", bidSize: 200, offer: "20.05", offerSize: 200}
+  - sell: {id: S1, by: FUND, symbol: XYZ, qty: 100, price: "49.90"}
+  - expect:
+      book: {XYZ: {bids: [["49.90", 200]], asks: [["50.10", 300]]}}
+
+  # Half a second later another 100 trades: 200 in the last second is over the limit of 150.
+  - at: "10:00:00.500"
+    buy: {id: B1, by: FUND, symbol: XYZ, qty: 100, price: "50.10"}
+  - expect:
+      events:
+        - {type: Trade, quantity: 100, price: "50.10"}
+        - {type: QuoteProtectionTriggered, participant: MM, symbol: XYZ, limit: "volume 200 > 150"}
+        - {type: OrderCancelled, clOrdId: "Q1:X:B", cancelledQty: 200, reason: QUOTE_PROTECTION}
+        - {type: OrderCancelled, clOrdId: "Q1:X:S", cancelledQty: 200, reason: QUOTE_PROTECTION}
+      book: {XYZ: {bids: [], asks: []}, ABC: {bids: [["19.95", 200]], asks: [["20.05", 200]]}}
+
+  # Refused until reset; ABC can still be quoted.
+  - quote:
+      by: MM
+      id: Q2
+      entries:
+        - {symbol: XYZ, id: X, bid: "49.85", bidSize: 300, offer: "50.15", offerSize: 300}
+        - {symbol: ABC, id: A, bid: "19.96", bidSize: 200, offer: "20.05", offerSize: 200}
+  - expect:
+      events:
+        - type: QuoteAcknowledged
+          entries:
+            - {entryId: X, code: QUOTE_PROTECTION}
+            - {entryId: A, code: null}
+      book: {XYZ: {bids: []}, ABC: {bids: [["19.96", 200]]}}
+
+  # A mass quote with reset: true lifts the protection, then sets its entries.
+  - quote: {by: MM, id: Q3, reset: true, entries: [{symbol: XYZ, id: X, bid: "49.85", bidSize: 300, offer: "50.15", offerSize: 300}]}
+  - expect:
+      events:
+        - {type: QuoteProtectionReset, participant: MM, tripped: true}
+      book: {XYZ: {bids: [["49.85", 300]], asks: [["50.15", 300]]}}

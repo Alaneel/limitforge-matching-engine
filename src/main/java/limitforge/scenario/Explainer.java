@@ -197,6 +197,8 @@ public final class Explainer {
                 case ADMIN -> "cancelled by the venue operator";
                 case CANCEL_ON_DISCONNECT -> "owner's session disconnected";
                 case MASS_CANCEL -> "owner's mass cancel request";
+                case QUOTE_PROTECTION -> "market maker protection: its owner's quotes in this symbol filled more"
+                    + " than its protection limits allow within the window, so the venue pulled them";
             };
         }
         if (event instanceof Event.CancelRejected e && e.participant().equals(order.participant())

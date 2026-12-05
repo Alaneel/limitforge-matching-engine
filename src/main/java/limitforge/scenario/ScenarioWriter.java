@@ -112,6 +112,14 @@ public final class ScenarioWriter {
                         risk.restrictedSymbols().forEach(symbols::add);
                     }
                 }
+                limitforge.core.QuoteProtection protection = participant.quoteProtection();
+                if (protection != null) {
+                    ObjectNode limits = node.putObject("quoteProtection");
+                    limits.put("window", protection.window().toMillis() + "ms");
+                    if (protection.volume() > 0) limits.put("volume", protection.volume());
+                    if (protection.fills() > 0) limits.put("fills", protection.fills());
+                    if (protection.percent() > 0) limits.put("percent", protection.percent());
+                }
             }
         }
         if (!config.flows().isEmpty()) {
@@ -225,6 +233,7 @@ public final class ScenarioWriter {
             ObjectNode body = node.putObject("quote");
             body.put("by", quote.participant());
             body.put("id", quote.quoteId());
+            if (quote.reset()) body.put("reset", true);
             com.fasterxml.jackson.databind.node.ArrayNode entries = body.putArray("entries");
             for (limitforge.core.QuoteEntry entry : quote.entries()) {
                 ObjectNode e = entries.addObject();

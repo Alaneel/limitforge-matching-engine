@@ -44,5 +44,7 @@ public enum RejectCode {
     BLOCKED,
     /** A two-sided quote whose bid is at or above its offer (FIX QuoteEntryRejectReason 7). */
     CROSSED_QUOTE,
+    /** The participant's market maker protection tripped in the instrument and was not reset yet. */
+    QUOTE_PROTECTION,
     INJECTED
 }

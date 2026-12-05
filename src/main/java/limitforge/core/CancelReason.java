@@ -61,5 +61,7 @@ public enum CancelReason {
     /** Cancelled because the owner's session disconnected. */
     CANCEL_ON_DISCONNECT,
     /** The owner asked to cancel all its orders, or all in one instrument (FIX OrderMassCancelRequest). */
-    MASS_CANCEL
+    MASS_CANCEL,
+    /** A quote side withdrawn because the owner's market maker protection tripped in its instrument. */
+    QUOTE_PROTECTION
 }

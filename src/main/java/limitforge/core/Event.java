@@ -66,6 +66,19 @@ public sealed interface Event {
         }
     }
 
+    /** The participant's market maker protection tripped: its quotes in the instrument are withdrawn. */
+    record QuoteProtectionTriggered(long seq, LocalTime time, String participant, String symbol, String limit)
+        implements Event {
+    }
+
+    /** The participant reset its market maker protection ({@code tripped}: whether any had tripped). */
+    record QuoteProtectionReset(long seq, LocalTime time, String participant, boolean tripped) implements Event {
+        @Override
+        public String symbol() {
+            return null;
+        }
+    }
+
     /** The participant's order entry is open again. */
     record ParticipantUnblocked(long seq, LocalTime time, String participant) implements Event {
         @Override

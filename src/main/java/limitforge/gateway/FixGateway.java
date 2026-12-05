@@ -920,7 +920,8 @@ final class FixGateway implements Application {
      * 1 only if an entry was rejected (listing those), 2 always (every entry). Fills are
      * ExecutionReports for orders whose ClOrdID is {@code <QuoteID>:<QuoteSetID>:<QuoteEntryID>:B} (or
      * {@code :S}): QuoteEntryIDs need only be unique within their set. An entry without BidSize or
-     * OfferSize takes DefBidSize (293) or DefOfferSize (294) if given.
+     * OfferSize takes DefBidSize (293) or DefOfferSize (294) if given. MMProtectionReset (9773) Y
+     * first lifts the participant's tripped market maker protection.
      */
     private void massQuote(Message message, String participant, SessionID sessionId) throws FieldNotFound {
         String quoteId = message.getString(117);
@@ -946,7 +947,9 @@ final class FixGateway implements Application {
                 entryIds.add(entry.getString(299));
             }
         }
-        live.applyFromFix(new Command.Quote(participant, quoteId, entries), (venue, events) -> {
+        // MMProtectionReset (9773, CME): Y lifts tripped market maker protection before the quotes.
+        boolean reset = message.isSetField(9773) && "Y".equals(message.getString(9773));
+        live.applyFromFix(new Command.Quote(participant, quoteId, entries, reset), (venue, events) -> {
             for (Event event : events) {
                 if (!(event instanceof Event.QuoteAcknowledged ack) || !ack.participant().equals(participant)) continue;
                 Message reply = massQuoteAck(ack, sent, setIds, entryIds, level);
@@ -1017,7 +1020,7 @@ final class FixGateway implements Application {
         return switch (code) {
             case UNKNOWN_SYMBOL -> 1;
             case MARKET_CLOSED, TIF_NOT_ALLOWED_IN_PHASE -> 2;
-            case EXCEEDS_MAX_QUANTITY, EXCEEDS_MAX_NOTIONAL, CREDIT_LIMIT, THROTTLED -> 3;
+            case EXCEEDS_MAX_QUANTITY, EXCEEDS_MAX_NOTIONAL, CREDIT_LIMIT, THROTTLED, QUOTE_PROTECTION -> 3;
             case TOO_LATE -> 4;
             case UNKNOWN_ORDER -> 5;
             case DUPLICATE_CLORDID, DUPLICATE_ORDER -> 6;

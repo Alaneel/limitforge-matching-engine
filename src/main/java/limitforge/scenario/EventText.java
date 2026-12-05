@@ -31,6 +31,13 @@ public final class EventText {
             }
             return text.substring(0, text.length() - 1);
         }
+        if (event instanceof Event.QuoteProtectionTriggered e) {
+            return e.participant() + " market maker protection tripped in " + e.symbol() + ": " + e.limit()
+                + "; quotes withdrawn until reset";
+        }
+        if (event instanceof Event.QuoteProtectionReset e) {
+            return e.participant() + " market maker protection reset" + (e.tripped() ? "" : " (it had not tripped)");
+        }
         if (event instanceof Event.ParticipantUnblocked e) {
             return e.participant() + " order entry unblocked";
         }
