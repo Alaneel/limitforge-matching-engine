@@ -229,8 +229,8 @@ its peak:
 - An incoming iceberg trades its full quantity; whatever rests shows a fresh peak.
 - An amend that keeps priority keeps the current peak (capped at the new remaining quantity);
   one that loses priority shows a fresh peak.
-- Auctions, including indicative prices, use the full quantity. After an auction a partly filled
-  iceberg shows a fresh peak and keeps its priority.
+- Auctions, including indicative prices, use the full quantity. After an auction that trades,
+  every resting iceberg (partly filled or not) shows a full peak and keeps its priority.
 
 This is the refresh model of LSE, CME and Binance. Xetra T7 differs in one respect not modelled
 here: an incoming order that exhausts a price level's visible quantity is matched against the
@@ -1079,7 +1079,7 @@ each order by MDEntryID (278) = OrderID:
 - A new order is 279=0 with MDEntryPositionNo, the place it takes in its level's queue.
 - A new displayed size that keeps the order's place is 279=1 with the new size and no
   MDEntryPositionNo; the orders around it keep their places. Usually it is smaller (a partial fill,
-  an amend down), but it can be larger: an auction that executes refills every resting iceberg's
+  an amend down), but it can be larger: an auction that trades refills every resting iceberg's
   peak in place, keeping its priority (see Iceberg orders).
 - An order that loses its place (a new price, more quantity, an iceberg's fresh peak in
   continuous trading) is deleted
