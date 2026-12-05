@@ -2647,7 +2647,9 @@ public class GatewayEndToEndTest {
         post("/clock", "{\"to\": \"09:31:00\"}");
         FixClient mm = connect("QMM");
         FixClient taker = connect("QTAKER");
-        mm.send(massQuote("Q1", 0, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
+        // Wait for the acknowledgement: the taker's order on its own session could otherwise arrive first.
+        mm.send(massQuote("Q1", 2, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
+        assertEquals(0, mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT).getInt(297));
         taker.send(newOrder("T1", '2', 60, "99.90"));
         Message fill = mm.next(MsgType.EXECUTION_REPORT);
         assertEquals('F', fill.getChar(150));
@@ -2678,6 +2680,38 @@ public class GatewayEndToEndTest {
         assertNull(replayed.error(), replayed.error());
         assertEquals(live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList()),
             replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList());
+    }
+
+    // A quote side that trades on arrival and so trips the protection: the fill is still reported, and
+    // the entry is refused (the offer side is never placed).
+    @Test
+    void aQuoteThatTripsProtectionOnArrivalStillReportsItsFill() throws Exception {
+        live.close();
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .participant(limitforge.core.Participant.of("QMM").withQuoteProtection(
+                new limitforge.core.QuoteProtection(java.time.Duration.ofSeconds(1), 50, 0, 0)))
+            .startTime(java.time.LocalTime.of(8, 0))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        live = LiveVenue.start(options);
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        FixClient mm = connect("QMM");
+        FixClient taker = connect("QTAKER");
+        taker.send(newOrder("T1", '2', 60, "99.90"));
+        assertEquals('0', taker.next(MsgType.EXECUTION_REPORT).getChar(150));
+        mm.send(massQuote("Q1", 2, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
+        List<String> seen = new ArrayList<>();
+        Message m;
+        while ((m = mm.inbox.poll(1000, TimeUnit.MILLISECONDS)) != null) {
+            String type = m.getHeader().getString(35);
+            seen.add(type.equals("8") ? "8 " + m.getString(11) + " 150=" + m.getChar(150) : type + " 297=" + m.getInt(297));
+        }
+        assertEquals(List.of("8 Q1:1:E1:B 150=F", "8 Q1:1:E1:B 150=4", "b 297=5"), seen.stream()
+            .map(s -> s.startsWith("b") ? "b 297=" + s.substring(6) : s).toList(), seen.toString());
     }
 
     // Drop copies follow quote sides from placement to withdrawal, though the owner only gets acknowledgements.
