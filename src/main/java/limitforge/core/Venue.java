@@ -377,7 +377,11 @@ public final class Venue {
         if (notional != null) return reject(request, RejectCode.EXCEEDS_MAX_NOTIONAL, notional);
         String duplicate = duplicateProblem(who, risk, request, price, stopPrice);
         if (duplicate != null) return reject(request, RejectCode.DUPLICATE_ORDER, duplicate);
-        BigDecimal creditPrice = creditPrice(state, request.side(), request.orderType(), price);
+        TimeInForce entryTif = request.timeInForce();
+        boolean tradesNow = state.phase.isContinuous() && (!state.phase.isExtended() || request.extendedHours())
+            && entryTif != TimeInForce.AT_THE_CLOSE && entryTif != TimeInForce.AT_THE_OPEN && !request.postOnly()
+            && !request.orderType().isStop();
+        BigDecimal creditPrice = creditPrice(state, request.side(), request.orderType(), request.shortSale(), tradesNow, price);
         String credit = creditProblem(who, risk, BigDecimal.ZERO,
             creditPrice == null ? BigDecimal.ZERO : creditPrice.multiply(BigDecimal.valueOf(request.quantity())));
         if (credit != null) return reject(request, RejectCode.CREDIT_LIMIT, credit);
@@ -876,7 +880,8 @@ public final class Venue {
             return;
         }
         BigDecimal openBefore = openNotional(order);
-        BigDecimal bookedAfter = creditPrice(state, order.side, order.type, newPrice);
+        boolean replacedTradesNow = state.phase.isContinuous() && state.book.contains(order) && !order.postOnly;
+        BigDecimal bookedAfter = creditPrice(state, order.side, order.type, order.shortSale, replacedTradesNow, newPrice);
         BigDecimal openAfter = bookedAfter == null ? BigDecimal.ZERO : bookedAfter.multiply(BigDecimal.valueOf(newLeaves));
         if (openAfter.compareTo(openBefore) > 0) {
             String credit = creditProblem(participant, owner.risk(), openBefore, openAfter);
@@ -1631,18 +1636,23 @@ public final class Venue {
     }
 
     /**
-     * The price an order is valued at for the credit check on entry: where a peg would be pegged
-     * (else its limit), and a sell in continuous trading at the best bid if that is higher than its
-     * limit, since it would trade there; otherwise the limit. Null for a market order.
+     * The price an order is valued at for the credit check, on entry or replace: where it would be
+     * booked (its limit, moved inside a Limit Up-Limit Down band or above the bid under the short sale
+     * price test; a midpoint peg where it would be pegged, else its limit), or for a sell that meets
+     * the book at once ({@code tradesNow}) the best bid if that is higher, since it would trade there.
+     * Null for a market order.
      */
-    private BigDecimal creditPrice(InstrumentState state, Side side, OrderType type, BigDecimal limit) {
+    private BigDecimal creditPrice(InstrumentState state, Side side, OrderType type, ShortSale shortSale, boolean tradesNow,
+                                   BigDecimal limit) {
         if (type == OrderType.MIDPOINT_PEG) {
             BigDecimal pegged = pegPrice(state, side, limit);
             return pegged != null ? pegged : limit;
         }
-        if (limit == null || side != Side.SELL || type.isStop() || !state.phase.isContinuous()) return limit;
+        if (limit == null) return null;
+        BigDecimal booked = workingPrice(state, side, shortSale, limit, null);
+        if (side != Side.SELL || !tradesNow) return booked;
         BigDecimal bid = state.book.bestPrice(Side.BUY);
-        return bid != null && bid.compareTo(limit) > 0 ? bid : limit;
+        return bid != null && bid.compareTo(booked) > 0 ? bid : booked;
     }
 
     /**
@@ -2303,10 +2313,14 @@ public final class Venue {
      * still follows the band.
      */
     private BigDecimal workingPrice(InstrumentState state, Order order, BigDecimal limit, BigDecimal current) {
+        return workingPrice(state, order.side, order.shortSale, limit, current);
+    }
+
+    private BigDecimal workingPrice(InstrumentState state, Side side, ShortSale shortSale, BigDecimal limit, BigDecimal current) {
         boolean bands = bandsActive(state);
-        if (order.side == Side.BUY) return bands ? limit.min(state.upperBand) : limit;
+        if (side == Side.BUY) return bands ? limit.min(state.upperBand) : limit;
         BigDecimal price = bands ? limit.max(state.lowerBand) : limit;
-        if (order.shortSale == ShortSale.SHORT && restricted(state)) {
+        if (shortSale == ShortSale.SHORT && restricted(state)) {
             BigDecimal floor = shortSaleFloor(state);
             BigDecimal least = floor != null ? floor
                 : current != null && state.lastShortFloor != null ? current.min(state.lastShortFloor) : null;
