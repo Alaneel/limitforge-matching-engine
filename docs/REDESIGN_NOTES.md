@@ -355,6 +355,8 @@
 
 **第二十九次独立审查**（零股成交只计成交量）：引擎代码没有发现错误（审查逐一核对了最新价的所有使用者、竞价成交量不会泄漏到之后的连续交易、默认整手不改变原有行为）。确认两处文档问题，已修：一次竞价按整场成交量算一笔，但按成交对拆成多条成交事件报告，文档却让客户端"按成交数量与整手比较"，按文档会把 150 股竞价拆出的三笔 50 股误判为零股；现在写明竞价成交要用 `AuctionCompleted` 的成交量判断。RULES.md 其他各节（参考价、止损触发、动态价格区间、NYSE 限价保护、名义金额、卖空价格测试、LULD 五分钟均价、三级熔断后的收盘价）仍写"最后成交"，现在统一为"可更新最新价的成交"并给出定义；补上来源。采纳疑问：开盘竞价不足一个整手时当天没有官方开盘价、部分撤销竞价成交后不会把剩余部分改判为零股，都写进文档；模糊测试把盘前盘后的竞价成交也算作只计成交量（原来只算连续交易，配置有盘前盘后时会误报）。
 
+**逐笔订单行情（market by order）**：重建订单簿的行情处理程序（Nasdaq TotalView-ITCH、Cboe PITCH、NYSE Pillar Integrated、CME MDP 3.0 MBO）最难测的是"订单什么时候失去排队位置"。由后台调研代理读原文核对：FIX 4.4 AggregatedBook（266）N 为"同一价位允许多个条目"；MDEntryID（278）在活动条目中唯一，删除后当天可以重用；X 消息的条目组含 OrderID（37）和 MDEntryPositionNo（290），W 消息有 37 和 290 但没有 278（QuickFIX/J 的 FIX44 数据字典核对过）；FIX 市场数据优化工作组建议 290 表示订单在价位内的位置。ITCH 的 Order Replace 换新的参考号，部分撤销（X）和成交（E）保留参考号；PITCH 的 Modify 带"保持优先级"标志，冰山单补充显示量时换新的 Order Id；Pillar 的 Modify 价格不变就保留位置、价格变了就失去位置；CME 增加数量、改价都失去时间优先级，减量不失去。实现：订阅时 266=N 得到逐笔订单簿，每个显示中的挂单一个条目（隐藏单和中间价挂钩单不显示，冰山单只显示峰值），OrderID = MDEntryID = 场地订单号（匿名，不带参与者），290 为价位内排队位置；市场深度仍按价位数计算。增量规则：缩量并保留位置（部分成交、减量改单）是修改（279=1）；失去位置（改价、加量、冰山单补充峰值，按引擎的时间优先级判断）是同一条消息里先删除再新增，沿用同一个 ID（FIX 允许删除后重用；ITCH/PITCH/Pillar 换新 ID，这里保留是为了让客户端能继续跟踪自己的订单，文档写明）；新增条目带 290，删除在前、新增按优先级顺序，客户端依次按 290 插入即可精确重建每个队列。冰山单补充峰值后数量和位置可能看起来没变，增量订阅者仍会收到删除加新增。端到端测试：逐步检查新增、成交缩量、加量改单、减量改单、隐藏单、冰山单补充；随机 200 步（含撤单、改价改量、冰山、隐藏单）后，按增量重建的每个价位队列与全量快照完全一致，各价位数量和订单数与按价位聚合的订阅一致。两个变异（不识别失去位置；冰山补充峰值时不发增量）都被测试发现。简化：不做 FIX 5.0 的 MDBookType（1021）和 MDPriceLevel（1023）；不发布参与者归属（ITCH F 消息那样的 MPID）；HTTP 和场景文件里没有逐笔视图。
+
 ## 8. 仍未验证
 
 - 没有真实用户试用过；"用户愿意用场景文件写交易所侧测试"仍是假设。
@@ -367,6 +369,11 @@
 
 - Deutsche Börse T7 Release 14.1 Xetra 市场模型：<https://www.cashmarket.deutsche-boerse.com/resource/blob/4942824/7f80f5406aab402eb2e5e2436ce0821a/data/T7_Release_14.1_-_Market_Model%20_Xetra.pdf>
 - Nasdaq TotalView-ITCH 5.0 规范：<https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/NQTVITCHspecification.pdf>
+- FIX 4.4 MarketDataIncrementalRefresh（MDEntryID、MDEntryRefID、OrderID 规则）：<https://www.onixs.biz/fix-dictionary/4.4/msgType_X_88.html>；AggregatedBook：<https://www.onixs.biz/fix-dictionary/4.4/tagNum_266.html>；MDEntryPositionNo：<https://www.onixs.biz/fix-dictionary/4.4/tagNum_290.html>
+- FIX 论坛，MDEntryPositionNo 是价位内位置还是全侧位置：<https://forum.fixtrading.org/t/is-mdentrypositionno-the-position-within-a-price-level-or-across-all-price-levels/546>
+- Cboe Titanium U.S. Equities/Options Multicast PITCH 规范：<https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-equitiesoptions-multicast-pitch-specification.md>
+- NYSE Pillar Integrated Feed 客户端规范：<https://www.nyse.com/publicdocs/nyse/data/NYSE_Pillar_Integrated_Feed_Client_Specification.pdf>
+- CME MDP 3.0 Market by Order：<https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457575222>
 - Binance STP FAQ：<https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance 保留优先级改单：<https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>
 - Coinbase Exchange 撮合引擎：<https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>
