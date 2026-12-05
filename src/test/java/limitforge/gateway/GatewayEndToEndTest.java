@@ -2412,6 +2412,202 @@ public class GatewayEndToEndTest {
         assertEquals('8', client.next(MsgType.MARKET_DATA_REQUEST_REJECT).getChar(281));
     }
 
+    @Test
+    void anOrderByOrderBookShowsEachDisplayedOrderAndWhenItLosesItsPlace() throws Exception {
+        FixClient watcher = connect("MBO");
+        Message request = marketDataRequest("O", '1', 0, "01");
+        request.setInt(265, 1);
+        request.setBoolean(266, false); // AggregatedBook=N: order by order
+        watcher.send(request);
+        assertEquals(0, watcher.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH).getInt(268));
+
+        post("/steps", "{\"buy\": {\"id\": \"B1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 100, \"price\": \"100.00\"}}");
+        Group added = only(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH));
+        String b1 = added.getString(278);
+        assertEquals(b1, added.getString(37), "MDEntryID is the venue order id");
+        assertEquals("0 0 100.00x100 @1", update(added), "a new bid, first in its queue");
+
+        post("/steps", "{\"buy\": {\"id\": \"B2\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 50, \"price\": \"100.00\"}}");
+        added = only(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH));
+        String b2 = added.getString(278);
+        assertEquals("0 0 100.00x50 @2", update(added), "behind B1");
+
+        post("/steps", """
+            [{"buy": {"id": "H", "by": "MM", "symbol": "DEMO", "qty": 30, "price": "100.00", "hidden": true}},
+             {"sell": {"id": "S1", "by": "TAKER", "symbol": "DEMO", "qty": 40, "price": "100.00"}}]""");
+        // The hidden order sends nothing; the fill shrinks B1, which keeps its place: a change.
+        Group changed = only(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH));
+        assertEquals("1 0 100.00x60", update(changed));
+        assertEquals(b1, changed.getString(278));
+
+        post("/steps", "{\"amend\": {\"id\": \"B1\", \"by\": \"MM\", \"qty\": 120}}");
+        // More quantity costs B1 its place: deleted, then added again behind B2 under the same id.
+        Message requeued = watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH);
+        assertEquals(List.of("2 0 100.00 " + b1, "0 0 100.00x80 @2 " + b1), updates(requeued));
+
+        post("/steps", "{\"amend\": {\"id\": \"B2\", \"by\": \"MM\", \"qty\": 30}}");
+        assertEquals(List.of("1 0 100.00x30 " + b2), updates(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH)),
+            "less quantity keeps the place");
+
+        post("/steps", "{\"sell\": {\"id\": \"I1\", \"by\": \"MM\", \"symbol\": \"DEMO\", \"qty\": 50, \"price\": \"100.50\", \"display\": 10}}");
+        added = only(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH));
+        String iceberg = added.getString(278);
+        assertEquals("0 1 100.50x10 @1", update(added), "an iceberg shows its peak");
+        post("/steps", "{\"buy\": {\"id\": \"T1\", \"by\": \"TAKER\", \"symbol\": \"DEMO\", \"qty\": 10, \"price\": \"100.50\"}}");
+        // A fresh peak goes to the back of the queue: deleted and added again, though it looks the same.
+        assertEquals(List.of("2 1 100.50 " + iceberg, "0 1 100.50x10 @1 " + iceberg),
+            updates(watcher.next(MsgType.MARKET_DATA_INCREMENTAL_REFRESH)));
+
+        // A snapshot lists the orders in queue order, by OrderID, with their place in the level.
+        FixClient late = connect("LATE");
+        Message snapshotRequest = marketDataRequest("S", '0', 1, "0");
+        snapshotRequest.setBoolean(266, false);
+        late.send(snapshotRequest);
+        Message snapshot = late.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+        List<String> orders = new ArrayList<>();
+        for (int i = 1; i <= snapshot.getGroupCount(268); i++) {
+            Group entry = snapshot.getGroup(i, 268);
+            assertFalse(entry.isSetField(278), "FIX 4.4 snapshots have no MDEntryID");
+            orders.add(entry.getString(37) + " " + entry.getString(270) + "x" + entry.getString(271) + " @" + entry.getString(290));
+        }
+        assertEquals(List.of(b2 + " 100.00x30 @1", b1 + " 100.00x80 @2"), orders);
+    }
+
+    @Test
+    void orderByOrderUpdatesRebuildTheSameQueuesAsSnapshotsAndAddUpToTheLevels() throws Exception {
+        FixClient full = connect("FULL");
+        FixClient inc = connect("INC");
+        FixClient levels = connect("LEVELS");
+        Message fullRequest = marketDataRequest("F", '1', 0, "01");
+        fullRequest.setBoolean(266, false);
+        full.send(fullRequest);
+        Message incRequest = marketDataRequest("I", '1', 0, "01");
+        incRequest.setInt(265, 1);
+        incRequest.setBoolean(266, false);
+        inc.send(incRequest);
+        levels.send(marketDataRequest("L", '1', 0, "01"));
+        Map<String, List<String>> fullQueues = queues(full.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH));
+        Map<String, List<String>> incQueues = queues(inc.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH));
+        Message levelBook = levels.next(MsgType.MARKET_DATA_SNAPSHOT_FULL_REFRESH);
+
+        java.util.Random random = new java.util.Random(11);
+        StringBuilder steps = new StringBuilder("[");
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            if (i > 0) steps.append(',');
+            String price = new BigDecimal("99.95").add(new BigDecimal(random.nextInt(11)).movePointLeft(2)).toPlainString();
+            int roll = random.nextInt(10);
+            if (!ids.isEmpty() && roll < 2) {
+                steps.append("{\"cancel\": {\"id\": \"").append(ids.remove(random.nextInt(ids.size()))).append("\", \"by\": \"R\"}}");
+            } else if (!ids.isEmpty() && roll < 4) {
+                steps.append("{\"amend\": {\"id\": \"").append(ids.get(random.nextInt(ids.size()))).append("\", \"by\": \"R\", ")
+                    .append(random.nextBoolean() ? "\"qty\": " + (1 + random.nextInt(60)) : "\"price\": \"" + price + "\"")
+                    .append("}}");
+            } else {
+                String id = "R" + i;
+                boolean resting = roll < 8;
+                if (resting) ids.add(id);
+                steps.append("{\"").append(random.nextBoolean() ? "buy" : "sell").append("\": {\"id\": \"").append(id)
+                    .append("\", \"by\": \"").append(resting ? "R" : "T").append("\", \"symbol\": \"DEMO\", \"qty\": ")
+                    .append(1 + random.nextInt(50)).append(", \"price\": \"").append(price).append('"');
+                if (resting && random.nextInt(4) == 0) steps.append(", \"display\": ").append(1 + random.nextInt(5));
+                if (resting && random.nextInt(8) == 0) steps.append(", \"hidden\": true");
+                steps.append("}}");
+            }
+        }
+        steps.append(']');
+        assertTrue(post("/steps", steps.toString()).get("ok").asBoolean());
+
+        int requeues = 0;
+        for (Message message; (message = full.inbox.poll(500, TimeUnit.MILLISECONDS)) != null; ) fullQueues = queues(message);
+        for (Message message; (message = levels.inbox.poll(500, TimeUnit.MILLISECONDS)) != null; ) levelBook = message;
+        for (Message message; (message = inc.inbox.poll(500, TimeUnit.MILLISECONDS)) != null; ) {
+            assertEquals(MsgType.MARKET_DATA_INCREMENTAL_REFRESH, message.getHeader().getString(MsgType.FIELD));
+            requeues += applyOrders(incQueues, message);
+        }
+        assertTrue(requeues > 5, "orders that lost their place: " + requeues);
+        assertFalse(fullQueues.isEmpty());
+        assertEquals(fullQueues, incQueues);
+        // Each level is the sum of its orders.
+        Map<String, String> fromOrders = new java.util.TreeMap<>();
+        fullQueues.forEach((level, queue) -> fromOrders.put(level, level.substring(1) + "x"
+            + queue.stream().mapToLong(o -> Long.parseLong(o.substring(o.indexOf('x') + 1))).sum() + "/" + queue.size()));
+        assertEquals(snapshot(levelBook), fromOrders);
+    }
+
+    /** Order-by-order snapshot: per side and price, the orders as "id x size" in queue (290) order. */
+    private static Map<String, List<String>> queues(Message snapshot) throws FieldNotFound {
+        Map<String, java.util.TreeMap<Integer, String>> byPosition = new java.util.TreeMap<>();
+        for (int i = 1; i <= snapshot.getGroupCount(268); i++) {
+            Group entry = snapshot.getGroup(i, 268);
+            String old = byPosition.computeIfAbsent(entry.getChar(269) + entry.getString(270), k -> new java.util.TreeMap<>())
+                .put(entry.getInt(290), entry.getString(37) + "x" + entry.getString(271));
+            assertNull(old, "two orders in one place");
+        }
+        Map<String, List<String>> out = new java.util.TreeMap<>();
+        byPosition.forEach((level, queue) -> {
+            assertEquals(queue.size(), queue.lastKey(), "places run 1.." + queue.size() + " in " + level);
+            out.put(level, new ArrayList<>(queue.values()));
+        });
+        return out;
+    }
+
+    /** Applies an order-by-order incremental refresh; returns how many orders were deleted and added again. */
+    private static int applyOrders(Map<String, List<String>> queues, Message message) throws FieldNotFound {
+        int requeues = 0;
+        java.util.Set<String> deleted = new java.util.HashSet<>();
+        for (int i = 1; i <= message.getGroupCount(268); i++) {
+            Group entry = message.getGroup(i, 268);
+            String id = entry.getString(278);
+            assertEquals(id, entry.getString(37));
+            String level = entry.getChar(269) + entry.getString(270);
+            List<String> queue = queues.computeIfAbsent(level, k -> new ArrayList<>());
+            int at = -1;
+            for (int j = 0; j < queue.size(); j++) if (queue.get(j).startsWith(id + "x")) at = j;
+            switch (entry.getChar(279)) {
+                case '2' -> {
+                    assertTrue(at >= 0, "delete of an order the client does not have: " + id);
+                    queue.remove(at);
+                    deleted.add(id);
+                }
+                case '1' -> {
+                    assertTrue(at >= 0, "change of an order the client does not have: " + id);
+                    assertFalse(entry.isSetField(290));
+                    queue.set(at, id + "x" + entry.getString(271));
+                }
+                default -> {
+                    assertEquals(-1, at, "new order the client already has: " + id);
+                    queue.add(entry.getInt(290) - 1, id + "x" + entry.getString(271));
+                    if (deleted.contains(id)) requeues++;
+                }
+            }
+            if (queue.isEmpty()) queues.remove(level);
+        }
+        return requeues;
+    }
+
+    /** The only entry of an incremental refresh. */
+    private static Group only(Message refresh) throws FieldNotFound {
+        assertEquals(1, refresh.getGroupCount(268), refresh.toString());
+        return refresh.getGroup(1, 268);
+    }
+
+    /** "action side price x size @position", without the id. */
+    private static String update(Group entry) throws FieldNotFound {
+        return entry.getChar(279) + " " + entry.getChar(269) + " " + entry.getString(270)
+            + (entry.isSetField(271) ? "x" + entry.getString(271) : "") + (entry.isSetField(290) ? " @" + entry.getString(290) : "");
+    }
+
+    /** Every entry of an incremental refresh as "action side price x size @position id". */
+    private static List<String> updates(Message refresh) throws FieldNotFound {
+        List<String> out = new ArrayList<>();
+        for (int i = 1; i <= refresh.getGroupCount(268); i++) {
+            Group entry = refresh.getGroup(i, 268);
+            out.add(update(entry) + " " + entry.getString(278));
+        }
+        return out;
+    }
+
     private static Message marketDataRequest(String id, char subscription, int depth, String types) {
         return marketDataRequest("DEMO", id, subscription, depth, types);
     }

@@ -158,6 +158,18 @@ final class OrderBook {
         return Collections.unmodifiableList(out);
     }
 
+    /** Displayed orders of a side in priority order: hidden orders and midpoint pegs are left out. */
+    List<BookOrder> displayedOrders(Side side) {
+        List<BookOrder> out = new ArrayList<>();
+        for (TreeMap<Long, Order> level : levels(side).values()) {
+            for (Order order : level.values()) {
+                long shown = order.displayed();
+                if (shown > 0) out.add(new BookOrder(order.orderId, order.price, shown, order.prioritySeq));
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+
     long marketQuantity(Side side) {
         return sum(markets(side).values());
     }

@@ -1842,6 +1842,11 @@ public final class Venue {
         return state(symbol).book.depth(side);
     }
 
+    /** Displayed resting orders of a side in priority order, for order-by-order market data. */
+    public List<BookOrder> displayedOrders(String symbol, Side side) {
+        return state(symbol).book.displayedOrders(side);
+    }
+
     /** Quantity of resting market orders (call phases only). */
     public long marketQuantity(String symbol, Side side) {
         return state(symbol).book.marketQuantity(side);

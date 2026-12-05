@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import limitforge.core.BookLevel;
+import limitforge.core.BookOrder;
 import limitforge.core.Event;
 import limitforge.core.InstrumentStats;
 import limitforge.core.Phase;
@@ -26,7 +27,8 @@ import quickfix.fix44.MarketDataSnapshotFullRefresh;
  * MarketDataIncrementalRefresh (X) and MarketDataRequestReject (Y) out. A subscription starts with a
  * full refresh; updates are full refreshes, or incremental ones if MDUpdateType(265)=1, sent once per
  * command that changed the instrument (not once per event) and only when its content changed.
- * Trades appear in the first update after they happen.
+ * Trades appear in the first update after they happen. AggregatedBook(266)=N asks for an
+ * order-by-order book (one entry per displayed resting order) instead of one entry per price level.
  *
  * <p>Subscriptions are only touched on the venue's event-loop thread.
  */
@@ -51,28 +53,52 @@ final class MarketDataFeed {
 
     /**
      * @param incremental MDUpdateType 1: one full refresh, then incremental refreshes (X)
+     * @param byOrder AggregatedBook(266)=N: one book entry per displayed order, not per price level
      * @param lastSent per symbol, the entries the subscriber has now, keyed by {@link Entry#key()}
      */
     private record Subscription(String participant, SessionID sessionId, String mdReqId, List<String> symbols,
-                                int depth, String types, boolean incremental, Map<String, Map<String, Entry>> lastSent,
-                                java.util.Set<String> tradesSent) {
+                                int depth, String types, boolean incremental, boolean byOrder,
+                                Map<String, Map<String, Entry>> lastSent, java.util.Set<String> tradesSent) {
         /** Incremental subscribers are told to delete only trades they were sent. */
         Subscription(String participant, SessionID sessionId, String mdReqId, List<String> symbols, int depth,
-                     String types, boolean incremental, Map<String, Map<String, Entry>> lastSent) {
-            this(participant, sessionId, mdReqId, symbols, depth, types, incremental, lastSent, new java.util.HashSet<>());
+                     String types, boolean incremental, boolean byOrder, Map<String, Map<String, Entry>> lastSent) {
+            this(participant, sessionId, mdReqId, symbols, depth, types, incremental, byOrder, lastSent,
+                new java.util.HashSet<>());
         }
     }
 
-    /** One market data entry. Book levels are keyed by side and price; everything else by type. */
+    /**
+     * One market data entry. Book levels are keyed by side and price, the orders of an order-by-order
+     * book by side and order id; everything else by type.
+     *
+     * @param id MDEntryID (278): a trade's id, or an order's
+     * @param orderId OrderID (37) of an order-by-order book entry
+     * @param priority the order's time priority (not sent): a new one means it lost its place in the queue
+     */
     private record Entry(char type, BigDecimal price, Long size, Integer orders, Integer position, String text,
-                         java.time.LocalTime time, String session, String id) {
+                         java.time.LocalTime time, String session, String id, String orderId, Long priority) {
         Entry(char type, BigDecimal price, Long size, Integer orders, Integer position, String text,
               java.time.LocalTime time, String session) {
             this(type, price, size, orders, position, text, time, session, null);
         }
 
+        Entry(char type, BigDecimal price, Long size, Integer orders, Integer position, String text,
+              java.time.LocalTime time, String session, String id) {
+            this(type, price, size, orders, position, text, time, session, id, null, null);
+        }
+
         String key() {
-            return type == '0' || type == '1' ? type + price.toPlainString() : String.valueOf(type);
+            if (type == '0' || type == '1') return orderId != null ? type + "#" + orderId : type + price.toPlainString();
+            return String.valueOf(type);
+        }
+
+        /**
+         * The same order, now at the back of a queue: a new price or a new time priority (a size
+         * increase, a fresh iceberg peak). Feeds delete it and add it again rather than change it.
+         */
+        boolean requeued(Entry before) {
+            return orderId != null && before != null
+                && (!java.util.Objects.equals(priority, before.priority) || price.compareTo(before.price) != 0);
         }
 
         /**
@@ -114,6 +140,11 @@ final class MarketDataFeed {
             reject(participant, sessionId, mdReqId, '6', "MDUpdateType(265) must be 0 (full refresh) or 1 (incremental)");
             return;
         }
+        String aggregated = request.isSetField(266) ? request.getString(266) : "Y";
+        if (!aggregated.equals("Y") && !aggregated.equals("N")) {
+            reject(participant, sessionId, mdReqId, '7', "AggregatedBook(266) must be Y (price levels) or N (order by order)");
+            return;
+        }
         StringBuilder types = new StringBuilder();
         for (int i = 1; i <= request.getGroupCount(267); i++) {
             char type = request.getGroup(i, 267).getChar(269);
@@ -135,7 +166,7 @@ final class MarketDataFeed {
             symbols.add(symbol);
         }
         Subscription sub = new Subscription(participant, sessionId, mdReqId, symbols, depth, types.toString(),
-            subscription == '1' && updateType == 1, new HashMap<>());
+            subscription == '1' && updateType == 1, aggregated.equals("N"), new HashMap<>());
         for (String symbol : symbols) send(sub, symbol, venue, List.of(), true);
         if (subscription == '1') subscriptions.put(key, sub);
     }
@@ -217,7 +248,7 @@ final class MarketDataFeed {
                 }
             }
         }
-        boolean changed = previous == null || !sameContent(previous, current);
+        boolean changed = previous == null || !sameContent(previous, current, sub.incremental());
         if (!always && !changed && tradeEntries.isEmpty() && withdrawn.isEmpty()) return;
         sub.lastSent().put(symbol, current);
         if (sub.incremental()) for (Entry trade : tradeEntries) sub.tradesSent().add(trade.id());
@@ -232,8 +263,12 @@ final class MarketDataFeed {
     private Map<String, Entry> entries(Subscription sub, String symbol, Venue venue, String session) {
         Map<String, Entry> entries = new LinkedHashMap<>();
         String types = sub.types();
-        if (types.indexOf('0') >= 0) levels(entries, venue.depth(symbol, Side.BUY), '0', sub.depth(), session);
-        if (types.indexOf('1') >= 0) levels(entries, venue.depth(symbol, Side.SELL), '1', sub.depth(), session);
+        for (Side side : Side.values()) {
+            char type = side == Side.BUY ? '0' : '1';
+            if (types.indexOf(type) < 0) continue;
+            if (sub.byOrder()) orders(entries, venue.displayedOrders(symbol, side), type, sub.depth(), session);
+            else levels(entries, venue.depth(symbol, side), type, sub.depth(), session);
+        }
         InstrumentStats stats = venue.stats(symbol);
         if (types.indexOf('4') >= 0) price(entries, '4', stats.openPrice(), session);
         if (types.indexOf('5') >= 0) price(entries, '5', stats.closePrice(), session);
@@ -249,11 +284,16 @@ final class MarketDataFeed {
         return entries;
     }
 
-    private static boolean sameContent(Map<String, Entry> a, Map<String, Entry> b) {
+    /**
+     * @param queues whether an order that lost its place counts as a change even if every field sent
+     *     is the same (incremental subscribers are told; a full refresh would look identical)
+     */
+    private static boolean sameContent(Map<String, Entry> a, Map<String, Entry> b, boolean queues) {
         if (!a.keySet().equals(b.keySet())) return false;
         for (Map.Entry<String, Entry> e : a.entrySet()) {
             Entry other = b.get(e.getKey());
             if (!e.getValue().sameAs(other) || !java.util.Objects.equals(e.getValue().position(), other.position())) return false;
+            if (queues && e.getValue().requeued(other)) return false;
         }
         return true;
     }
@@ -279,6 +319,12 @@ final class MarketDataFeed {
      * (no MDEntryPositionNo), other entries by type. Trades are new entries with their trade id as
      * MDEntryID (278); a busted trade is deleted by that id with DeleteReason (285) 0, and a corrected
      * one changed (279=1) to its new price.
+     *
+     * <p>Orders of an order-by-order book are identified by MDEntryID = OrderID (37) = the venue
+     * order id. A smaller displayed size that keeps its place is a change; an order that loses its
+     * place is deleted and added again under the same id (FIX allows reuse of a deleted MDEntryID).
+     * Deletes come first; new orders follow in priority order with MDEntryPositionNo (290) giving
+     * their place in their price level's queue (1 is first), so inserting them in turn rebuilds it.
      */
     private Message incrementalRefresh(Subscription sub, String symbol, Map<String, Entry> previous,
                                        Map<String, Entry> current, List<Entry> trades, List<Amendment> withdrawn,
@@ -287,14 +333,18 @@ final class MarketDataFeed {
         refresh.setString(262, sub.mdReqId());
         int count = 0;
         for (Entry old : previous.values()) {
-            if (current.containsKey(old.key())) continue;
+            Entry now = current.get(old.key());
+            if (now != null && !now.requeued(old)) continue;
             refresh.addGroup(incremental(symbol, old, '2', session));
             count++;
         }
         for (Entry entry : current.values()) {
             Entry old = previous.get(entry.key());
+            if (entry.requeued(old)) old = null; // deleted above: added again at its new place
             if (entry.sameAs(old)) continue;
-            refresh.addGroup(incremental(symbol, entry, old == null ? '0' : '1', session));
+            Group group = incremental(symbol, entry, old == null ? '0' : '1', session);
+            if (old == null && entry.orderId() != null) group.setInt(290, entry.position());
+            refresh.addGroup(group);
             count++;
         }
         for (Entry trade : trades) {
@@ -315,7 +365,8 @@ final class MarketDataFeed {
         group.setChar(279, action);
         group.setChar(269, entry.type());
         group.setString(55, symbol);
-        if (entry.id() != null) group.setString(278, entry.id()); // MDEntryID: a trade's id
+        if (entry.id() != null) group.setString(278, entry.id()); // MDEntryID: a trade's or an order's id
+        if (entry.orderId() != null) group.setString(37, entry.orderId());
         if (action == '2') {
             if (entry.price() != null && (entry.type() == '0' || entry.type() == '1' || entry.id() != null)) {
                 group.setString(270, entry.price().toPlainString());
@@ -337,6 +388,7 @@ final class MarketDataFeed {
         }
         group.setString(625, session);
         if (entry.orders() != null) group.setInt(346, entry.orders());
+        if (entry.orderId() != null) group.setString(37, entry.orderId());
         if (withPosition && entry.position() != null) group.setInt(290, entry.position());
         if (entry.text() != null) group.setString(58, entry.text());
     }
@@ -346,6 +398,28 @@ final class MarketDataFeed {
         for (int i = 0; i < count; i++) {
             BookLevel level = levels.get(i);
             put(entries, new Entry(type, level.price(), level.quantity(), level.orders(), i + 1, null, null, session));
+        }
+    }
+
+    /**
+     * One entry per displayed order, in priority order. MarketDepth still counts price levels: every
+     * order at the best {@code depth} prices. The position is the order's place in its level's queue.
+     */
+    private static void orders(Map<String, Entry> entries, List<BookOrder> orders, char type, int depth, String session) {
+        BigDecimal level = null;
+        int levels = 0;
+        int position = 0;
+        for (BookOrder order : orders) {
+            if (level == null || order.price().compareTo(level) != 0) {
+                if (depth != 0 && levels == depth) break;
+                level = order.price();
+                levels++;
+                position = 0;
+            }
+            position++;
+            String id = Long.toString(order.orderId());
+            put(entries, new Entry(type, order.price(), order.quantity(), null, position, null, null, session, id, id,
+                order.priority()));
         }
     }
 

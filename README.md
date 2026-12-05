@@ -56,7 +56,7 @@ LimitForge is built for the test, not the exchange:
 | | LimitForge | Open-source engines and simulators¹ | Commercial FIX simulators² |
 | --- | --- | --- | --- |
 | Your system connects over FIX 4.4 or 4.2 with the full ER lifecycle (new, partial, filled, replaced, cancelled, expired, rejected, cancel-reject) | ✅ | rarely; mostly in-process APIs or REST | ✅ |
-| Market data over FIX (full or incremental refresh): depth, trades, auction imbalance; security status on halts and interruptions; trading session status | ✅ | rarely | ✅ |
+| Market data over FIX (full or incremental refresh): depth by price level or order by order, trades, auction imbalance; security status on halts and interruptions; trading session status | ✅ | rarely | ✅ |
 | Scenario files with expectations, runnable in CI with JUnit output | ✅ | ✗ | separate product |
 | Deterministic virtual clock; identical events on every run | ✅ | backtesters only | ✗ |
 | Seeded background market (moving quotes, takers) that replays identically | ✅ | ✗ | ✗ |

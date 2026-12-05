@@ -1058,10 +1058,37 @@ in is new. After a venue reset, subscribers get a full refresh again.
 Book levels carry NumberOfOrders (346) and MDEntryPositionNo (290); trades appear in the first
 snapshot after they happen; the imbalance entry gives the indicative price (270), surplus (271)
 and, in Text (58), the paired quantity and surplus side. Every entry carries TradingSessionSubID
-(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted, 9 volatility interruption. Other entry types, a
-negative depth or a duplicate MDReqID are refused with MarketDataRequestReject (Y) and the
+(625): 2 opening call, 3 continuous, 4 closing call, 5 closed, 7 halted, 9 volatility interruption. Other entry types, an
+AggregatedBook other than Y or N, a negative depth or a duplicate MDReqID are refused with MarketDataRequestReject (Y) and the
 matching MDReqRejReason. Market data goes through the same per-participant queue as execution
 reports, so fault-injected delays apply to it too.
+
+**Order by order.** AggregatedBook (266)=N asks for an order-by-order (market-by-order) book, as
+Nasdaq TotalView-ITCH, Cboe PITCH, NYSE Pillar Integrated and CME MDP 3.0 publish: one bid or offer
+entry per displayed resting order instead of one per price level (Y, the default, keeps levels).
+Hidden orders and midpoint pegs are not shown; an iceberg shows its peak. MarketDepth still counts
+price levels, so depth 1 is every order at the best price. Each entry carries the venue order id
+as OrderID (37), anonymously (no participant), and MDEntryPositionNo (290) is the order's place in
+its price level's queue, 1 being next to trade (the reading the FIX Market Data Optimization working
+group recommends; FIX 4.4 has no separate field for it). Snapshots list orders in priority order;
+FIX 4.4 snapshots have no MDEntryID, so OrderID identifies them. Incremental refreshes identify
+each order by MDEntryID (278) = OrderID:
+
+- A new order is 279=0 with MDEntryPositionNo, the place it takes in its level's queue.
+- A smaller displayed size that keeps the order's place (a partial fill, an amend down) is 279=1
+  with the new size and no MDEntryPositionNo; the orders around it keep their places.
+- An order that loses its place (a new price, more quantity, an iceberg's fresh peak) is deleted
+  (279=2) and added again (279=0) under the same id, at the back of its new level, in the same
+  message. FIX allows a deleted MDEntryID to be used again; ITCH (Order Replace with a new
+  reference number), PITCH (a new Order Id for a refreshed reserve) and Pillar (Replace with a new
+  Order ID) instead change the id, which this feed keeps so a client can still follow its own
+  order. An iceberg's fresh peak is reported even when its size and place look the same.
+- An order that leaves the book (filled, cancelled, expired, moved out of the requested depth) is
+  279=2.
+
+Deletes come first in a message, then changes and new orders in priority order, so inserting each
+new order at its MDEntryPositionNo, in turn, rebuilds every queue exactly. Every order's 625 changes
+with the phase, so a phase change is a change (279=1) for every order shown.
 
 Fault injection over `POST /faults {by, …}`:
 
@@ -1145,3 +1172,12 @@ checks that equal seeds produce identical event logs.
 - Coinbase Exchange matching engine: <https://docs.cdp.coinbase.com/exchange/concepts/matching-engine.md>
 - FIX 4.4 order state change matrices (OnixS mirror): <https://www.onixs.biz/fix-dictionary/4.4/app_d.html>
 - CME iLink trade cancellation (ExecType H, ExecRefID): <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457096410/iLink+-+Trade+Cancellation>
+- FIX 4.4 market data, MDEntryID and OrderID rules (OnixS mirror): <https://www.onixs.biz/fix-dictionary/4.4/msgType_X_88.html>;
+  AggregatedBook: <https://www.onixs.biz/fix-dictionary/4.4/tagNum_266.html>; MDEntryPositionNo:
+  <https://www.onixs.biz/fix-dictionary/4.4/tagNum_290.html>; position within a price level (FIX forum, quoting
+  the Market Data Optimization working group): <https://forum.fixtrading.org/t/is-mdentrypositionno-the-position-within-a-price-level-or-across-all-price-levels/546>
+- Cboe Titanium Multicast PITCH (Modify priority flag, new Order Id on reserve refresh):
+  <https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-equitiesoptions-multicast-pitch-specification.md>
+- NYSE Pillar Integrated Feed (Modify keeps position unless the price changes; Replace with a new Order ID):
+  <https://www.nyse.com/publicdocs/nyse/data/NYSE_Pillar_Integrated_Feed_Client_Specification.pdf>
+- CME MDP 3.0 market by order: <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457575222>
