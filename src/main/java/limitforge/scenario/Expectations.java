@@ -313,7 +313,7 @@ final class Expectations {
             // Like an event: only the fields written are checked (a quote acknowledgement's entries).
             for (Iterator<Map.Entry<String, JsonNode>> fields = expected.fields(); fields.hasNext(); ) {
                 Map.Entry<String, JsonNode> field = fields.next();
-                if (!same(field.getValue(), actual.get(field.getKey()), enumField)) return false;
+                if (!same(field.getValue(), actual.get(field.getKey()), ENUM_FIELDS.contains(field.getKey()))) return false;
             }
             return true;
         }

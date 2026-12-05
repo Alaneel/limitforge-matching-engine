@@ -669,6 +669,8 @@ public final class Venue {
                 }
             }
             for (Order order : triggered) {
+                // The order before it has finished matching: market maker protection it tripped pulls the quotes first.
+                settleQuoteProtection();
                 if (!order.waiting || !order.isWorking()) continue;
                 state.stops.remove(order.orderId);
                 order.waiting = false;
@@ -1620,7 +1622,10 @@ public final class Venue {
             String symbol = key.substring(split + 1);
             QuoteProtection protection = participants.get(participant).quoteProtection();
             java.util.ArrayDeque<QuoteFill> fills = quoteFills.get(key);
-            LocalTime from = fills.peekLast().time().minus(protection.window());
+            LocalTime last = fills.peekLast().time();
+            // A window reaching back past midnight starts at midnight (LocalTime.minus would wrap around).
+            LocalTime from = protection.window().compareTo(java.time.Duration.ofNanos(last.toNanoOfDay())) >= 0
+                ? LocalTime.MIN : last.minus(protection.window());
             while (!fills.isEmpty() && fills.peekFirst().time().isBefore(from)) fills.removeFirst();
             long volume = 0;
             long percent = 0;

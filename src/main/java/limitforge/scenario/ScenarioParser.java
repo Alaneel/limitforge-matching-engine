@@ -570,7 +570,8 @@ public final class ScenarioParser {
         checkKeys(node, path, Set.of("window", "volume", "fills", "percent"));
         for (String limit : List.of("volume", "fills", "percent")) {
             JsonNode value = node.path(limit);
-            if (!value.isMissingNode() && !(value.isIntegralNumber() && value.canConvertToInt() && value.asInt() >= 0)) {
+            boolean fits = limit.equals("volume") ? value.canConvertToLong() : value.canConvertToInt();
+            if (!value.isMissingNode() && !(value.isIntegralNumber() && fits && value.asLong() >= 0)) {
                 throw new ScenarioException(path + "." + limit + ": expected a whole number, 0 or more");
             }
         }
