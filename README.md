@@ -274,7 +274,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
   or 20% from its previous close halts every instrument, for 15 minutes or (Level 3) the rest of
   the day; the operator can trigger the same halts.
 - Optional auction cutoffs as at NYSE, Nasdaq and Cboe: from set times before the opening and
-  closing auctions, new on-open/on-close orders are rejected and their cancels refused.
+  closing auctions, new on-open/on-close orders are rejected and their cancels refused (and, in
+  the pre-market session, those of regular-hours orders waiting for the open).
 - Optional US extended hours (Nasdaq, NYSE Arca and Cboe practice): a pre-market session before the
   opening auction and a post-market session after the closing auction, where only orders flagged
   eligible trade; regular-hours orders wait off the book for the open, and extended-hours trades
