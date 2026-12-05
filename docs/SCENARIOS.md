@@ -43,6 +43,8 @@ instruments:
     staticRangePercent: 5  # the same, 5% from the last auction price (or the reference)
     interruption: 2m       # call phase of a volatility interruption (default 2m)
     luld: 1                # US Limit Up-Limit Down price bands, Tier 1 or 2 (default: none)
+    roundLot: US           # quote unit: shares, or US for the Reg NMS tier of the reference price;
+                           # odd lots still trade, the quote adds levels up to a round lot (default: the lot)
 participants:              # optional; needed only for limits, STP groups or positions
   - id: ALGO
     stpGroup: FIRM         # STP group (default: own id); needs an STP mode to have any effect

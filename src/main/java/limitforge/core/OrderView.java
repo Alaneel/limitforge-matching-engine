@@ -21,7 +21,7 @@ import java.util.List;
  * @param postOnly   whether it is a book-or-cancel order
  * @param shortSale  a sell's short sale marking, or null for a long sale or a buy
  * @param pegLimit   a midpoint peg's limit price, or null; its {@code price} is where it is pegged
- *                   now, null while one side of the book is empty
+ *                   now, null while one side has no quote
  * @param hidden     whether it is a non-displayed limit order
  * @param extendedHours whether it is eligible for extended hours (otherwise regular hours only)
  * @param held       accepted but off the book for now: an at-the-close order before the closing

@@ -30,6 +30,13 @@ import java.util.TreeMap;
  *                       gaps; {@code tickSize} is then the first band's tick.
  * @param luldTier       1 or 2 for US Limit Up-Limit Down price bands in continuous trading (the
  *                       LULD Plan's Tier 1 and Tier 2 NMS stocks), or null for none.
+ * @param roundLot       the quote unit, a multiple of {@code lotSize} (0 means the lot size): orders
+ *                       of any number of lots are accepted, but the quote (top of book, and the
+ *                       best bid and offer that pegs, the short sale price test, Limit Up-Limit
+ *                       Down and price protection go by) is at the least aggressive price at which
+ *                       the displayed interest at and better than it adds up to a round lot, its
+ *                       size rounded down to whole round lots (Reg NMS Rule 600(b)(93), Nasdaq
+ *                       Rule 4756(c)(2), NYSE Rule 7.36(b)). Less than a round lot is an odd lot.
  */
 public record Instrument(
     String symbol,
@@ -42,7 +49,8 @@ public record Instrument(
     BigDecimal staticRangePercent,
     Duration interruption,
     NavigableMap<BigDecimal, BigDecimal> tickTable,
-    Integer luldTier
+    Integer luldTier,
+    long roundLot
 ) {
     public Instrument {
         Objects.requireNonNull(symbol, "symbol");
@@ -58,6 +66,10 @@ public record Instrument(
         tickSize = tickSize == null ? new BigDecimal("0.01") : tickSize;
         if (tickSize.signum() <= 0) throw new IllegalArgumentException(symbol + ": tickSize must be positive");
         if (lotSize <= 0) throw new IllegalArgumentException(symbol + ": lotSize must be positive");
+        roundLot = roundLot == 0 ? lotSize : roundLot;
+        if (roundLot < 0 || roundLot % lotSize != 0) {
+            throw new IllegalArgumentException(symbol + ": the round lot must be a positive multiple of the lot size " + lotSize);
+        }
         // It goes out in FIX Currency (15), so it must be a code a counterparty accepts.
         if (currency != null && !currency.matches("[A-Z]{3}")) {
             throw new IllegalArgumentException(symbol + ": currency '" + currency + "' must be a three-letter ISO 4217 code such as USD");
@@ -110,6 +122,29 @@ public record Instrument(
             interruption, tickTable, null);
     }
 
+    public Instrument(String symbol, BigDecimal tickSize, long lotSize, String currency, BigDecimal referencePrice,
+                      BigDecimal collarPercent, BigDecimal dynamicRangePercent, BigDecimal staticRangePercent,
+                      Duration interruption, NavigableMap<BigDecimal, BigDecimal> tickTable, Integer luldTier) {
+        this(symbol, tickSize, lotSize, currency, referencePrice, collarPercent, dynamicRangePercent, staticRangePercent,
+            interruption, tickTable, luldTier, 0);
+    }
+
+    /**
+     * The round lot Reg NMS Rule 600(b)(93) assigns at a price (the average closing price of the
+     * evaluation period): 100 shares up to $250.00, 40 up to $1,000.00, 10 up to $10,000.00, 1 above;
+     * 100 for a stock with no price yet.
+     */
+    public static long usRoundLot(BigDecimal price) {
+        if (price == null || price.compareTo(new BigDecimal("250.00")) <= 0) return 100;
+        if (price.compareTo(new BigDecimal("1000.00")) <= 0) return 40;
+        return price.compareTo(new BigDecimal("10000.00")) <= 0 ? 10 : 1;
+    }
+
+    /** Less than a round lot. */
+    public boolean isOddLot(long quantity) {
+        return quantity < roundLot;
+    }
+
     private static NavigableMap<BigDecimal, BigDecimal> checkedTable(String symbol, Map<BigDecimal, BigDecimal> table) {
         TreeMap<BigDecimal, BigDecimal> sorted = new TreeMap<>();
         for (Map.Entry<BigDecimal, BigDecimal> band : table.entrySet()) {
@@ -156,36 +191,42 @@ public record Instrument(
 
     public Instrument withReferencePrice(String price) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, new BigDecimal(price), collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier, roundLot);
     }
 
     public Instrument withCollarPercent(String percent) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, new BigDecimal(percent),
-            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier, roundLot);
     }
 
     public Instrument withCurrency(String newCurrency) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, newCurrency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier, roundLot);
     }
 
     /** Volatility interruptions: dynamic and static price ranges in percent (either may be null) and call length. */
     public Instrument withPriceRanges(String dynamicPercent, String staticPercent, Duration length) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
             dynamicPercent == null ? null : new BigDecimal(dynamicPercent),
-            staticPercent == null ? null : new BigDecimal(staticPercent), length, tickTable, luldTier);
+            staticPercent == null ? null : new BigDecimal(staticPercent), length, tickTable, luldTier, roundLot);
     }
 
     /** Price-dependent ticks: band start price → tick, the first band starting at 0. */
     public Instrument withTickTable(Map<BigDecimal, BigDecimal> table) {
         return new Instrument(symbol, null, lotSize, currency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, checkedTable(symbol, table), luldTier);
+            dynamicRangePercent, staticRangePercent, interruption, checkedTable(symbol, table), luldTier, roundLot);
     }
 
     /** US Limit Up-Limit Down price bands, Tier 1 or 2; null for none. */
     public Instrument withLuld(Integer tier) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, tickTable, tier);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, tier, roundLot);
+    }
+
+    /** The quote unit: a round lot of this many (a multiple of the lot size). */
+    public Instrument withRoundLot(long lots) {
+        return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier, lots);
     }
 
     /** The most decimals any tick of the instrument has. */

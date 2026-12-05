@@ -488,6 +488,39 @@ are not modelled; the message throttle and limit order price protection are else
 (`maxMessagesPerSecond`, [Price protection](#price-protection)). The kill switch is a venue
 operation here, not a FIX message (Nasdaq uses a proprietary PurgeRequest, Cboe a Purge Port).
 
+## Odd lots and round lots
+
+US exchanges accept orders of any size; the round lot decides only what is quoted. An instrument's
+`roundLot` (a whole number of lots; by default one lot, which changes nothing) is its quote unit,
+and `roundLot: US` assigns the Reg NMS Rule 600(b)(93) tier from the reference price: 100 shares
+up to $250.00, 40 up to $1,000.00, 10 up to $10,000.00, 1 above (100 without a reference price,
+as for a new stock). Less than a round lot is an odd lot; more, but not a whole number of round
+lots, a mixed lot.
+
+- Odd and mixed lots are accepted, displayed in the depth (`book`, market data levels) and trade
+  in price-time priority like any other order (NYSE Rule 7.38(b), Nasdaq Rule 4757).
+- The quote is built as Nasdaq Rule 4756(c)(2) and NYSE Rule 7.36(b) build the one sent to the
+  SIP: at the least aggressive price at which the displayed interest at and better than it adds up
+  to a round lot, with that interest rounded down to whole round lots. Bids of 25 at 50.00, 25 at
+  49.99 and 60 at 49.98 are quoted as 100 at 49.98; with less than a round lot displayed in all,
+  that side has no quote. `BookTop` events and the `quote` in `GET /book/{symbol}` show this
+  quote; the depth (`bids`/`asks` there, and FIX market data levels) shows every displayed level,
+  odd lots included, as Nasdaq TotalView does.
+- On this single venue the quote is the national best bid and offer, so everything that goes by
+  the NBBO uses it: midpoint pegs peg to its midpoint (and so trade with odd lots priced inside
+  it), the short sale price test keeps short sales above its bid (a short sale may still trade
+  with odd lots bid above that, as it is above the national best bid), Limit Up-Limit Down limit
+  states, market order collars and limit order price protection. A market collar with only odd
+  lots on the other side measures from the best of them.
+
+Simplifications: the tier is assigned once from the reference price, where the rule takes the
+average closing price of March or September and reassigns it on the first business day of May and
+November. Order types the exchanges require to display at least a round lot (NYSE ALO, Primary
+Pegged, minimum trade size) and the round-lots-only flag some symbols carry are not modelled; an
+iceberg's peak need not be a round lot. The $0.005 tick for tick-constrained stocks
+(Rule 612(b)(2)) is not modelled either: its compliance date was postponed to November 2027.
+The odd-lot information the SIPs publish (best odd-lot order) is in the depth, not a separate feed.
+
 ## Self-trade prevention
 
 Self-trade prevention applies when the **incoming** order's mode is not `NONE` and the resting
@@ -915,8 +948,8 @@ SecurityListRequest (x), FIX 4.4 only, with SecurityListRequestType (559) 4 (eve
 0 (the one in Symbol), as a snapshot and optionally only instruments in Currency (15), answers with
 one SecurityList (y): SecurityReqID echoed, SecurityResponseID `SL-<SecurityReqID>`,
 SecurityRequestResult (560) 0, TotNoRelatedSym and LastFragment Y, and per
-instrument Symbol, Currency (if configured), RoundLot (561) and MinTradeVol (562), both the lot
-size, and Text `tick <size>`, or for a tick table `tick 0.0001 from 0, 0.01 from 1` (each band's
+instrument Symbol, Currency (if configured), RoundLot (561, the round lot: the lot size unless
+`roundLot` is set) and MinTradeVol (562, the lot size: the smallest order), and Text `tick <size>`, or for a tick table `tick 0.0001 from 0, 0.01 from 1` (each band's
 tick and start price): FIX 4.4 has no tick size field. No match gets result 2 (no instruments
 found); types 1–3 (security type, product, trading session), type 0 without a Symbol and
 subscriptions (263 other than 0) get result 1 (invalid or unsupported request), with no

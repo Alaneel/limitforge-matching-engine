@@ -191,7 +191,7 @@ final class HttpApi {
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
             "GET  /state     trading day, time, today's closing call and close, auction cutoffs, price protection, blocked participants, any market-wide halt, phases, reference prices",
-            "GET  /book/{symbol}",
+            "GET  /book/{symbol}                    depth, and the round-lot quote",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
             "GET  /journal   the session as a replayable scenario file")) {
@@ -290,6 +290,15 @@ final class HttpApi {
                 levels.addArray().add(level.price()).add(level.quantity()).add(level.orders());
             }
         }
+        // The round-lot quote: with a round lot larger than the lot, odd lots in the levels may be better.
+        Event.BookTop quote = venue.quote(symbol);
+        ObjectNode quoted = node.putObject("quote");
+        quoted.set("bid", quote == null ? null : Json.toNode(quote.bidPrice()));
+        quoted.put("bidQty", quote == null ? 0 : quote.bidQty());
+        quoted.set("ask", quote == null ? null : Json.toNode(quote.askPrice()));
+        quoted.put("askQty", quote == null ? 0 : quote.askQty());
+        node.put("roundLot", venue.config().instruments().stream().filter(i -> i.symbol().equals(symbol)).findFirst()
+            .map(limitforge.core.Instrument::roundLot).orElse(1L));
         if (venue.lastIndication(symbol) != null && venue.lastIndication(symbol).price() != null
             && venue.phase(symbol).isCall()) {
             node.set("indication", Json.event(venue.lastIndication(symbol)));

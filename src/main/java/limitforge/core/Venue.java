@@ -573,7 +573,7 @@ public final class Venue {
         if (order.isMarket() && !order.isPeg()) order.collar = marketCollar(state, order.side);
         if (order.shortSale == ShortSale.SHORT && restricted(state)
             && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
-            BigDecimal bid = state.book.displayedBestPrice(Side.BUY);
+            BigDecimal bid = quotePrice(state, Side.BUY);
             if (bid != null && order.price.compareTo(bid) <= 0) {
                 // Only at or below the best bid could it trade: nothing here may, and it is not re-priced.
                 terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
@@ -1853,6 +1853,11 @@ public final class Venue {
         return out;
     }
 
+    /** The quote last published (the round-lot best bid and offer); null before the first. */
+    public Event.BookTop quote(String symbol) {
+        return state(symbol).lastTop;
+    }
+
     public Event.AuctionCompleted lastAuction(String symbol) {
         return state(symbol).lastAuction;
     }
@@ -2276,7 +2281,7 @@ public final class Venue {
      * best bid, and a floor at them would show where they are.
      */
     private BigDecimal shortSaleFloor(InstrumentState state) {
-        BigDecimal bid = state.phase.isContinuous() ? state.book.displayedBestPrice(Side.BUY)
+        BigDecimal bid = state.phase.isContinuous() ? quotePrice(state, Side.BUY)
             : state.phase.isCall() ? state.lastContinuousBid : null;
         if (bid == null) return null;
         BigDecimal floor = state.instrument.tickAbove(bid);
@@ -2578,8 +2583,8 @@ public final class Venue {
      */
     private boolean checkLimitState(InstrumentState state) {
         if (!bandsActive(state)) return false;
-        BigDecimal bid = state.book.displayedBestPrice(Side.BUY);
-        BigDecimal ask = state.book.displayedBestPrice(Side.SELL);
+        BigDecimal bid = quotePrice(state, Side.BUY);
+        BigDecimal ask = quotePrice(state, Side.SELL);
         LimitState next = ask != null && ask.compareTo(state.lowerBand) == 0 ? LimitState.LIMIT_DOWN
             : bid != null && bid.compareTo(state.upperBand) == 0 ? LimitState.LIMIT_UP : LimitState.NORMAL;
         if (next == state.limitState) return false;
@@ -2695,9 +2700,18 @@ public final class Venue {
      * which continuous trading never leaves it). Half a tick needs one more decimal: sub-penny
      * prices are allowed for midpoint executions (Nasdaq Rule 4703(d)).
      */
+    /**
+     * The side's best price as quoted: the round-lot quote (see {@link Instrument#roundLot}), which
+     * on this single venue is the national best bid or offer. Null if there is none.
+     */
+    private static BigDecimal quotePrice(InstrumentState state, Side side) {
+        OrderBook.Quote quote = state.book.quote(side, state.instrument.roundLot());
+        return quote == null ? null : quote.price();
+    }
+
     private BigDecimal pegPrice(InstrumentState state, Side side, BigDecimal limit) {
-        BigDecimal bid = state.book.displayedBestPrice(Side.BUY);
-        BigDecimal ask = state.book.displayedBestPrice(Side.SELL);
+        BigDecimal bid = quotePrice(state, Side.BUY);
+        BigDecimal ask = quotePrice(state, Side.SELL);
         if (bid == null || ask == null || bid.compareTo(ask) >= 0) return null;
         BigDecimal mid = bid.add(ask).divide(BigDecimal.valueOf(2));
         Instrument instrument = state.instrument;
@@ -2718,14 +2732,15 @@ public final class Venue {
     /**
      * Moves every midpoint peg to where it is pegged now, with a new time priority, then lets each
      * moved one trade as a new order would. All move first, so pegs that cross meet at the new
-     * midpoint, not at a price one of them has just left; since the midpoint is inside the displayed
-     * spread, a peg can only meet pegs on the other side. A peg with no midpoint leaves the book
+     * midpoint, not at a price one of them has just left; since the midpoint is inside the quoted
+     * spread, a peg can only meet pegs on the other side, or odd lots priced inside the round-lot
+     * quote. A peg with no midpoint leaves the book
      * until there is one again. Returns whether any peg moved.
      */
     private boolean repricePegs(InstrumentState state) {
         if (state.repegging || state.phase != Phase.CONTINUOUS || state.pegs.isEmpty()) return false;
-        BigDecimal shownBid = state.book.displayedBestPrice(Side.BUY);
-        BigDecimal shownAsk = state.book.displayedBestPrice(Side.SELL);
+        BigDecimal shownBid = quotePrice(state, Side.BUY);
+        BigDecimal shownAsk = quotePrice(state, Side.SELL);
         // An order moved with a band crosses the quotes until it has traded: pegs wait for a midpoint again.
         if (shownBid != null && shownAsk != null && shownBid.compareTo(shownAsk) >= 0) return false;
         List<Order> moved = new ArrayList<>();
@@ -2791,7 +2806,7 @@ public final class Venue {
     private void changePhase(InstrumentState state, Phase phase) {
         if (state.phase == phase) return;
         // The bid a call phase's short sales keep above: the one trading just left (before held orders return).
-        if (state.phase.isContinuous()) state.lastContinuousBid = state.book.displayedBestPrice(Side.BUY);
+        if (state.phase.isContinuous()) state.lastContinuousBid = quotePrice(state, Side.BUY);
         // Regular-hours orders leave the book for an extended-hours session, and come back for regular hours.
         if (phase.isExtended()) holdRegularOrders(state);
         else if (phase != Phase.CLOSED) releaseHeld(state);
@@ -3067,10 +3082,12 @@ public final class Venue {
             if (!banded && !pegged && !moved && !traded && !left && state.triggeredAt == null) break;
         }
         OrderBook book = state.book;
-        BigDecimal bid = book.displayedBestPrice(Side.BUY);
-        BigDecimal ask = book.displayedBestPrice(Side.SELL);
-        long bidQty = bid == null ? 0 : book.quantityAt(Side.BUY, bid);
-        long askQty = ask == null ? 0 : book.quantityAt(Side.SELL, ask);
+        OrderBook.Quote bidQuote = book.quote(Side.BUY, state.instrument.roundLot());
+        OrderBook.Quote askQuote = book.quote(Side.SELL, state.instrument.roundLot());
+        BigDecimal bid = bidQuote == null ? null : bidQuote.price();
+        BigDecimal ask = askQuote == null ? null : askQuote.price();
+        long bidQty = bidQuote == null ? 0 : bidQuote.quantity();
+        long askQty = askQuote == null ? 0 : askQuote.quantity();
         Event.BookTop last = state.lastTop;
         if (last != null && Objects.equals(last.bidPrice(), bid) && last.bidQty() == bidQty
             && Objects.equals(last.askPrice(), ask) && last.askQty() == askQty) {
@@ -3308,7 +3325,8 @@ public final class Venue {
         PriceProtection.Band band = config.priceProtection().marketCollar();
         if (band == null) return null;
         Side contra = side.opposite();
-        BigDecimal best = state.book.displayedBestPrice(contra);
+        BigDecimal best = quotePrice(state, contra);
+        if (best == null) best = state.book.displayedBestPrice(contra); // only odd lots
         if (best == null) best = state.book.bestPrice(contra);
         if (best == null) return null;
         BigDecimal distance = band.distance(best, best);
@@ -3327,7 +3345,7 @@ public final class Venue {
         if (band == null || price == null || state.halted) return null;
         if (tif == TimeInForce.AT_THE_OPEN || tif == TimeInForce.AT_THE_CLOSE) return null;
         if (state.phase != Phase.CONTINUOUS && (band.regularHoursOnly() || !state.phase.isExtended())) return null;
-        BigDecimal reference = state.book.displayedBestPrice(side.opposite());
+        BigDecimal reference = quotePrice(state, side.opposite());
         String from = side == Side.BUY ? "the best offer" : "the best bid";
         if (reference == null) {
             if (!band.lastSaleFallback()) return null;

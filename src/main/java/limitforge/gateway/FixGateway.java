@@ -360,7 +360,7 @@ final class FixGateway implements Application {
      * SecurityListRequest (x), FIX 4.4: SecurityListRequestType (559) 0 for one Symbol or 4 for every
      * instrument, as a snapshot, optionally only those in Currency (15). Answered with one
      * SecurityList (y): SecurityRequestResult (560) 0 and per instrument Symbol, Currency, RoundLot
-     * (561, the lot size) and MinTradeVol (562, one lot), with the tick size in the entry's Text
+     * (561, the round lot: the quote unit) and MinTradeVol (562, one lot: the smallest order), with the tick size in the entry's Text
      * (FIX 4.4 has no field for it). No match gets result 2, other request types and subscriptions
      * result 1, with no instruments.
      */
@@ -407,7 +407,7 @@ final class FixGateway implements Application {
             quickfix.Group entry = new quickfix.fix44.SecurityList.NoRelatedSym();
             entry.setString(55, instrument.symbol());
             if (instrument.currency() != null) entry.setString(15, instrument.currency());
-            entry.setString(561, Long.toString(instrument.lotSize()));
+            entry.setString(561, Long.toString(instrument.roundLot()));
             entry.setString(562, Long.toString(instrument.lotSize()));
             entry.setString(58, "tick " + instrument.tickText());
             list.addGroup(entry);
