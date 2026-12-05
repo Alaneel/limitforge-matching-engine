@@ -535,16 +535,16 @@ public final class Venue {
             terminate(order, order.tif == TimeInForce.FOK ? CancelReason.FOK_UNFILLED : CancelReason.MIN_QTY_UNFILLED, null);
             return;
         }
-        if (needed > 0 && order.collar != null && !fillable(state, order, false, false, true, needed)) {
-            terminate(order, CancelReason.MARKET_COLLAR, null);
-            return;
-        }
-        if (needed > 0 && !fillable(state, order, false, true, true, needed)) {
+        if (needed > 0 && !fillable(state, order, false, true, false, needed)) {
             terminate(order, CancelReason.PRICE_BAND, null);
             return;
         }
-        if (needed > 0 && !fillable(state, order, true, true, true, needed)) {
+        if (needed > 0 && !fillable(state, order, true, true, false, needed)) {
             terminate(order, CancelReason.OUTSIDE_PRICE_RANGE, null);
+            return;
+        }
+        if (needed > 0 && order.collar != null && !fillable(state, order, true, true, true, needed)) {
+            terminate(order, CancelReason.MARKET_COLLAR, null);
             return;
         }
         Breach breach = matchAggressor(state, order);
@@ -2454,7 +2454,6 @@ public final class Venue {
             if (level == null) return null;
             BigDecimal levelPrice = state.book.bestPrice(contra);
             if (!order.isMarket() && !crosses(order.side, order.price, levelPrice)) return null;
-            if (order.collar != null && !crosses(order.side, order.collar, levelPrice)) return COLLAR_STOP;
             if (bands && (levelPrice.compareTo(state.lowerBand) < 0 || levelPrice.compareTo(state.upperBand) > 0)) {
                 return BAND_STOP;
             }
@@ -2462,6 +2461,8 @@ public final class Venue {
                 Breach breach = breach(state, levelPrice, dynamicReference);
                 if (breach != null) return breach;
             }
+            // The collar is the order's own limit, checked last: a band or range it reaches first decides.
+            if (order.collar != null && !crosses(order.side, order.collar, levelPrice)) return COLLAR_STOP;
             Order resting = level.firstEntry().getValue();
             if (order.stpMode != StpMode.NONE && resting.stpGroup.equals(order.stpGroup)) {
                 switch (order.stpMode) {
@@ -2759,7 +2760,8 @@ public final class Venue {
         String maker = flow.spec.maker();
         Order current = flow.quotes[slot] == null ? null : find(maker, flow.quotes[slot]);
         boolean working = current != null && current.isWorking();
-        if (checkPrice(state, price) != null) { // outside the collar: a real market maker would not quote it
+        // Outside the collar, or priced through the market as the venue would reject: a real market maker would not quote it.
+        if (checkPrice(state, price) != null || limitProtection(state, side, TimeInForce.DAY, price) != null) {
             if (working) cancel(maker, current.clOrdId, flow.nextId());
             // A refused cancel (e.g. throttled) keeps the quote tracked, to retry on the next tick.
             if (!working || !current.isWorking()) flow.quotes[slot] = null;
@@ -2876,7 +2878,6 @@ public final class Venue {
         return "Message rate exceeds " + participant.maxMessagesPerSecond() + " per second";
     }
 
-    /** Why a new at-the-open or at-the-close order comes too late for its auction (the venue's cutoffs); null if it does not. */
     /**
      * The worst price a market order arriving now may trade at: the best contra price (displayed,
      * as the NBBO is; else any) moved the venue's market collar away from it, on the tick grid;
@@ -2913,26 +2914,29 @@ public final class Venue {
             from = state.last != null ? "the last trade" : "the previous close";
             if (reference == null) return null;
         }
-        BigDecimal tierPrice = state.last != null ? state.last : state.previousClose != null ? state.previousClose : reference;
-        BigDecimal distance = band.distance(reference, tierPrice);
+        // NYSE's percentage tier goes by the reference price itself (SR-NYSE-2024-09).
+        BigDecimal distance = band.distance(reference, reference);
         int scale = state.instrument.priceScale();
         if (distance.scale() < scale) distance = distance.setScale(scale);
         BigDecimal limit = side == Side.BUY ? reference.add(distance) : reference.subtract(distance);
         int against = side == Side.BUY ? price.compareTo(limit) : limit.compareTo(price);
         if (band.atThreshold() ? against < 0 : against <= 0) return null;
         String way = side == Side.BUY ? "above" : "below";
-        String size = band.percent() == null && band.minimum().signum() == 0 ? ""
-            : " (the greater of " + band.percentAt(tierPrice).stripTrailingZeros().toPlainString() + "% and "
-                + band.minimum().toPlainString() + ")";
-        String allowed = band.atThreshold()
-            ? (side == Side.BUY ? "below " : "above ") + limit.toPlainString()
-            : (side == Side.BUY ? "up to " : "down to ") + limit.toPlainString();
+        String percent = band.percentAt(reference).stripTrailingZeros().toPlainString() + "%";
+        String size = band.minimum().signum() == 0 ? " (" + percent + ")"
+            : " (the greater of " + percent + " and " + band.minimum().toPlainString() + ")";
+        // The most aggressive price on the tick grid that is still accepted.
+        Instrument instrument = state.instrument;
+        BigDecimal best = side == Side.BUY ? instrument.floorToTick(limit) : instrument.ceilToTick(limit);
+        if (band.atThreshold() && best.compareTo(limit) == 0) best = side == Side.BUY ? instrument.tickBelow(limit) : instrument.tickAbove(limit);
+        String allowed = (side == Side.BUY ? "up to " : "down to ") + best.toPlainString();
         return (side == Side.BUY ? "Buy" : "Sell") + " price " + price.toPlainString() + " is "
             + (band.atThreshold() ? "" : "more than ") + distance.toPlainString() + size
             + (band.atThreshold() ? " or more " : " ") + way + " " + from + " " + reference.toPlainString()
             + ": limit order price protection allows " + allowed;
     }
 
+    /** Why a new at-the-open or at-the-close order comes too late for its auction (the venue's cutoffs); null if it does not. */
     private String entryCutoff(NewOrder request) {
         AuctionCutoffs cutoffs = config.auctionCutoffs();
         boolean market = request.orderType() == OrderType.MARKET;

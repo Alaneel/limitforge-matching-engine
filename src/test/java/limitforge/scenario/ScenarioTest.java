@@ -2056,9 +2056,77 @@ class ScenarioTest {
               - sell: {id: S2, by: MM, qty: 10, price: "30.00"}
               - buy: {id: M1, by: A, qty: 10}
               - expect:
-                  rejects: [{id: B1, code: PRICE_PROTECTION, text: "Buy price 22.00 is 2.00 (the greater of 10% and 0.15) or more above the previous close 20.00: limit order price protection allows below 22.00"}]
+                  rejects: [{id: B1, code: PRICE_PROTECTION, text: "Buy price 22.00 is 2.00 (the greater of 10% and 0.15) or more above the previous close 20.00: limit order price protection allows up to 21.99"}]
                   trades: [{price: "21.99", qty: 10}, {price: "30.00", qty: 10}]
             """);
+    }
+
+    @Test
+    void priceProtectionYieldsToTighterLimitsAndKeepsBackgroundFlowAccepted() {
+        // A Limit Up-Limit Down band (52.50) tighter than the collar (60.00) decides, for a market
+        // order and a fill-or-kill one; so does a price range, which interrupts trading.
+        passes("""
+            venue: {start: "10:00:00", priceProtection: {marketCollar: {percent: 20}}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", luld: 1}]
+            steps:
+              - sell: {id: A1, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: A2, by: MM, qty: 100, price: "61.00"}
+              - buy: {id: M1, by: F, qty: 200}
+              - expect: {events: [{type: OrderCancelled, clOrdId: M1, reason: PRICE_BAND}]}
+              - sell: {id: A3, by: MM, qty: 100, price: "50.00"}
+              - buy: {id: M2, by: F, qty: 200, tif: FOK}
+              - expect: {events: [{type: OrderCancelled, clOrdId: M2, reason: PRICE_BAND}]}
+            """);
+        passes("""
+            venue: {start: "10:00:00", priceProtection: {marketCollar: {percent: 20}}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", dynamicRangePercent: 2}]
+            steps:
+              - sell: {id: A1, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: A2, by: MM, qty: 100, price: "61.00"}
+              - buy: {id: M1, by: F, qty: 200}
+              - expect: {phase: VOLATILITY_INTERRUPTION, orders: {M1: {status: PARTIALLY_FILLED, cum: 100}}}
+            """);
+        // The background market maker does not quote prices the protection would reject.
+        passes("""
+            venue: {start: "10:00:00", priceProtection: NASDAQ}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            flows:
+              - {symbol: XYZ, seed: 1, every: 5s, takers: 0}
+            steps:
+              - at: "10:00:06"
+              - sell: {id: DUMP, by: FUND, qty: 100000, price: "45.00"}
+              - at: "10:00:20"
+              - expect: {rejects: []}
+            """);
+        // NYSE's percentage goes by the reference price: 10% of the 24.00 offer, though the previous close is 26.00.
+        // A percent-only band says so, and the price allowed is on the tick grid.
+        passes("""
+            venue: {start: "10:00:00", priceProtection: NYSE}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "26.00"}]
+            steps:
+              - buy: {id: B0, by: MM, qty: 100, price: "23.00"}
+              - sell: {id: S1, by: MM, qty: 100, price: "24.00"}
+              - buy: {id: B1, by: A, qty: 10, price: "26.39", tif: IOC}
+              - buy: {id: B2, by: A, qty: 10, price: "26.40", tif: IOC}
+              - expect:
+                  trades: [{price: "24.00", qty: 10}]
+                  rejects: [{id: B2, code: PRICE_PROTECTION, text: "Buy price 26.40 is 2.40 (the greater of 10% and 0.15) or more above the best offer 24.00: limit order price protection allows up to 26.39"}]
+            """);
+        passes("""
+            venue: {start: "10:00:00", priceProtection: {limitProtection: {percent: 10}}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "10.00"}]
+            steps:
+              - sell: {id: S1, by: MM, qty: 100, price: "10.13"}
+              - buy: {id: B1, by: A, qty: 10, price: "11.15"}
+              - expect:
+                  rejects: [{id: B1, code: PRICE_PROTECTION, text: "Buy price 11.15 is more than 1.013 (10%) above the best offer 10.13: limit order price protection allows up to 11.14"}]
+            """);
+        ScenarioException collarFlags = assertThrows(ScenarioException.class, () -> ScenarioParser.parse("""
+            venue: {priceProtection: {marketCollar: {percent: 5, atThreshold: true}}}
+            instruments: [{symbol: XYZ}]
+            steps: []
+            """, null));
+        assertTrue(collarFlags.getMessage().contains("atThreshold"), collarFlags.getMessage());
     }
 
     @Test

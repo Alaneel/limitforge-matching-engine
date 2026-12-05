@@ -399,24 +399,28 @@ bid and offer. The venue's `priceProtection` sets both:
   order trades through the book up to that price; the rest is cancelled at once, `MARKET_COLLAR`
   (FIX ExecType 4, OrdStatus 4, Text `MARKET_COLLAR`), never rested. A
   fill-or-kill market order that cannot fill inside its collar is cancelled whole with the same
-  reason. The collar is fixed at arrival: it does not move as the order trades. Market orders in
-  call phases (auctions) have no collar. Midpoint pegs are not market orders.
+  reason. The collar is fixed at arrival: it does not move as the order trades. It is the order's
+  own limit, so a Limit Up-Limit Down band or a price range the order reaches first still decides
+  (`PRICE_BAND`, or a volatility interruption). Market orders in call phases (auctions) have no
+  collar. Midpoint pegs are not market orders.
 - **Limit order price protection.** A new limit order, or a replace to a new price, is rejected
   `PRICE_PROTECTION` (FIX OrdRejReason 99 with Text; an OrderCancelReject for a replace) when it is
   priced beyond the best offer (for a buy) or bid (for a sell) by more than the distance; with
   `NYSE`, at or beyond it. The Text gives the reference, the distance and the highest (lowest)
-  price allowed, for example `Buy price 58.31 is more than 5.30 (the greater of 10% and 0.50) above
+  price on the tick grid still accepted, for example `Buy price 58.31 is more than 5.30 (the greater of 10% and 0.50) above
   the best offer 53.00: limit order price protection allows up to 58.30`. It is checked in
   continuous trading and, for `NASDAQ`, in the pre-market and post-market sessions; never in call
   phases or halts, nor for at-the-open, at-the-close, stop limit or midpoint peg orders (the crosses
   and pegs are excluded at Nasdaq). With no contra price `NASDAQ` skips the check; `NYSE` measures
   from the last regular-hours trade, else the previous close. `NYSE`'s percentage is 10% up to
-  $25.00, 5% up to $50.00 and 3% above, by the last trade (else the previous close).
+  $25.00, 5% up to $50.00 and 3% above, by the reference price it measures from. Orders entered
+  before regular hours (in the opening call or the pre-market) are not checked when the market
+  opens, as NYSE exempts limit orders entered before the Core session in auction-eligible stocks.
 - Custom bands: `priceProtection: {marketCollar: {percent: 5, minimum: "0.25"}, limitProtection:
-  {percent: 10, minimum: "0.50"}}`, with optional `tiered` (10/5/3% instead of `percent`),
-  `atThreshold`, `lastSaleFallback` and `regularHoursOnly` flags on either band. `GET /state` shows
-  the bands.
-- Background flow never sends an order the protection would reject.
+  {percent: 10, minimum: "0.50"}}`. Either band may be `tiered` (10/5/3% instead of `percent`);
+  the limit protection also takes `atThreshold`, `lastSaleFallback` and `regularHoursOnly`.
+  `GET /state` shows the bands.
+- Background flow never sends an order or quote the protection would reject.
 
 Simplifications: NYSE's own market order collar (Rule 7.31(a)(1)(B), Trading Collars) does not
 cancel: the order is held, undisplayed, one tick inside the collar until liquidity appears there
