@@ -2102,6 +2102,43 @@ class ScenarioTest {
     }
 
     @Test
+    void oddLotTradesCountInVolumeOnly() {
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", roundLot: 100}]
+            steps:
+              - buy: {id: B1, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: S1, by: MM2, qty: 100, price: "50.00"}
+              - buy: {id: ST, by: ALGO, qty: 10, stop: "54.00"}
+              # An odd lot at 55.00: volume, but not the last price or the high, and it triggers no stop.
+              - sell: {id: S2, by: MM2, qty: 20, price: "55.00"}
+              - buy: {id: B2, by: MM, qty: 20, price: "55.00"}
+              - expect:
+                  stats: {last: "50.00", high: "50.00", volume: 120, trades: 2}
+                  orders: {ST: NEW}
+              # A mixed lot (150) is a regular print; an odd lot 12% down does not start the price test.
+              - sell: {id: S3, by: MM2, qty: 150, price: "51.00"}
+              - buy: {id: B3, by: MM, qty: 150, price: "51.00"}
+              - sell: {id: S4, by: MM2, qty: 10, price: "44.00"}
+              - buy: {id: B4, by: MM, qty: 10, price: "44.00"}
+              - expect:
+                  stats: {last: "51.00", low: "50.00", volume: 280}
+              # A closing auction of 30 shares sets no official close: the next day's previous close is 51.00.
+              - buy: {id: C1, by: MM, qty: 30, price: "60.00", tif: ATC}
+              - sell: {id: C2, by: MM2, qty: 30, price: "60.00", tif: ATC}
+              - at: "16:10:00"
+                expect:
+                  auction: {XYZ: {price: "60.00", volume: 30}}
+                  stats: {close: null, last: "51.00", volume: 310}
+              - nextDay: true
+              - {at: "10:00:00", buy: {id: D1, by: MM, qty: 100, price: "45.90"}}
+              - sell: {id: D2, by: MM2, qty: 100, price: "45.90"}
+              - expect:
+                  events: [{type: ShortSaleRestricted, symbol: XYZ, price: "45.90", previousClose: "51.00"}]
+            """);
+    }
+
+    @Test
     void shortSalesUnderThePriceTestTakeOddLotsAboveTheQuotedBidFirst() {
         // An IOC or FOK short sale at the quoted bid may still trade with an odd lot bid above it.
         passes("""

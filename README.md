@@ -65,7 +65,7 @@ LimitForge is built for the test, not the exchange:
 | US market-wide circuit breakers: Level 1, 2 and 3 halts of every instrument from an index instrument's fall, with re-opening auctions | ✅ | not surveyed | not surveyed |
 | US auction cutoffs: market- and limit-on-open/close orders rejected, and their cancels refused, from NYSE's, Nasdaq's or Cboe's cutoff times | ✅ | not surveyed | not surveyed |
 | US price protection: market order collars (the rest cancelled) and limit order price protection (rejects), per Nasdaq, NYSE or Cboe | ✅ | not surveyed | not surveyed |
-| US odd lots and round lots: orders of any size, a quote built up to a round lot (Reg NMS tiers 100/40/10/1), pegs and the price test going by that quote | ✅ | not surveyed | not surveyed |
+| US odd lots and round lots: orders of any size, a quote built up to a round lot (Reg NMS tiers 100/40/10/1), pegs and the price test going by that quote, odd-lot trades counting in volume only | ✅ | not surveyed | not surveyed |
 | Exchange pre-trade risk controls: order notional, daily credit limit (block and cancel on breach), duplicate orders, restricted symbols, kill switch | ✅ | not surveyed | not surveyed |
 | US extended hours: pre-market and post-market sessions for orders flagged eligible (TimeInForce GTX or TradingSessionID), regular-hours orders held for the open | ✅ | not surveyed | not surveyed |
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
@@ -291,7 +291,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
   switch that blocks a participant and cancels its orders.
 - Optional US round lots (Reg NMS Rule 600(b)(93): 100, 40, 10 or 1 shares by price): orders of
   any size trade as usual, but the quote, which pegs, the short sale price test, Limit Up-Limit
-  Down and price protection go by, is built up from the best price to a round lot.
+  Down and price protection go by, is built up from the best price to a round lot; odd-lot trades
+  count in volume only, not in the last price, high, low, reference prices or the price test trigger.
 - Optional US extended hours (Nasdaq, NYSE Arca and Cboe practice): a pre-market session before the
   opening auction and a post-market session after the closing auction, where only orders flagged
   eligible trade; regular-hours orders wait off the book for the open, and extended-hours trades

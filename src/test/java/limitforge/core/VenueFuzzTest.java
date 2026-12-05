@@ -156,7 +156,9 @@ class VenueFuzzTest {
         // last checked seq, fill quantity, trade quantity, p4's busted buys of AAA, of BBB, today's trade quantity, p4's of CCC
         long[] tally = new long[7];
         Map<Long, BigDecimal[]> stops = new HashMap<>(); // waiting stop → {stop, high, low} of trades since entry
-        Set<Long> extendedTrades = new HashSet<>(); // trades in an extended-hours session: they trigger no stops
+        // Trades that are not last-sale eligible (in an extended-hours session, or odd lots): they trigger no stops.
+        Set<Long> extendedTrades = new HashSet<>();
+        Map<String, Long> auctionVolume = new HashMap<>();
         List<Long> trades = new ArrayList<>(); // ids of trades not busted yet
         Map<Long, TradeAt> standing = new HashMap<>(); // every trade not busted, at its current price
         int[] today = {1};
@@ -265,6 +267,12 @@ class VenueFuzzTest {
                 if (trade.price().compareTo(band.lower()) < 0 || trade.price().compareTo(band.upper()) > 0) {
                     breaches.add("trade outside the price band " + band + ": " + trade);
                 }
+            }
+            // An odd lot (less than a round lot; for an auction, all it executed) is volume only.
+            if (event instanceof Event.AuctionCompleted completed) auctionVolume.put(completed.symbol(), completed.volume());
+            if (event instanceof Event.Trade trade && (trade.auction() == null ? trade.quantity()
+                : auctionVolume.getOrDefault(trade.symbol(), 0L)) < instrument(trade.symbol()).roundLot()) {
+                extendedTrades.add(trade.tradeId());
             }
             // In an extended-hours session only orders eligible for it trade (and no stop is triggered).
             if (event instanceof Event.Trade trade && trade.auction() == null && venue.phase(trade.symbol()).isExtended()) {
@@ -423,13 +431,13 @@ class VenueFuzzTest {
                     }
                 }
                 checkInvariants(venue, seed, step, tally, stops, extendedTrades);
-                if (step % 100 == 0) checkPrices(venue, standing, today[0], "seed " + seed + " step " + step);
+                if (step % 100 == 0) checkPrices(venue, standing, extendedTrades, today[0], "seed " + seed + " step " + step);
             }
         }
         venue.advanceTo(LocalTime.of(17, 0));
         if (check) {
             checkInvariants(venue, seed, -1, tally, stops, extendedTrades);
-            checkPrices(venue, standing, today[0], "seed " + seed + " at the end");
+            checkPrices(venue, standing, extendedTrades, today[0], "seed " + seed + " at the end");
         }
         return venue.events();
     }
@@ -528,7 +536,7 @@ class VenueFuzzTest {
     }
 
     private static Instrument instrument(String symbol) {
-        return symbol.equals("AAA") ? AAA : symbol.equals("BBB") ? BBB : CCC;
+        return symbol.equals("AAA") ? AAA : symbol.equals("BBB") ? BBB : symbol.equals("IDX") ? IDX : CCC;
     }
 
     /** Index in the tally of p4's busted buys of the symbol. */
@@ -558,7 +566,7 @@ class VenueFuzzTest {
     }
 
     /** VWAP and every order's average price agree with the standing trades at their current prices. */
-    private static void checkPrices(Venue venue, Map<Long, TradeAt> standing, int today, String where) {
+    private static void checkPrices(Venue venue, Map<Long, TradeAt> standing, Set<Long> volumeOnly, int today, String where) {
         Map<String, BigDecimal> notional = new HashMap<>();
         Map<String, Long> volume = new HashMap<>();
         Map<Long, BigDecimal> orderNotional = new HashMap<>();
@@ -580,6 +588,26 @@ class VenueFuzzTest {
             BigDecimal expected = notional.get(symbol).divide(BigDecimal.valueOf(volume.get(symbol)), 20, java.math.RoundingMode.HALF_EVEN);
             assertTrue(expected.subtract(stats.vwap()).abs().compareTo(new BigDecimal("0.0001")) <= 0,
                 where + ": VWAP of " + symbol + " " + stats.vwap() + " but trades give " + expected);
+            // High, low and last come from last-sale eligible trades only: not odd lots or extended hours.
+            BigDecimal high = null;
+            BigDecimal low = null;
+            BigDecimal last = null;
+            long lastId = -1;
+            for (Map.Entry<Long, TradeAt> entry : standing.entrySet()) {
+                TradeAt trade = entry.getValue();
+                if (trade.day() != today || !trade.symbol().equals(symbol) || volumeOnly.contains(entry.getKey())) continue;
+                high = high == null || trade.price().compareTo(high) > 0 ? trade.price() : high;
+                low = low == null || trade.price().compareTo(low) < 0 ? trade.price() : low;
+                if (entry.getKey() > lastId) {
+                    lastId = entry.getKey();
+                    last = trade.price();
+                }
+            }
+            for (BigDecimal[] pair : new BigDecimal[][] {{high, stats.high()}, {low, stats.low()}, {last, stats.last()}}) {
+                assertTrue(pair[0] == null ? pair[1] == null : pair[1] != null && pair[0].compareTo(pair[1]) == 0,
+                    where + ": " + symbol + " high/low/last " + stats.high() + "/" + stats.low() + "/" + stats.last()
+                        + " but last-sale eligible trades give " + high + "/" + low + "/" + last);
+            }
         }
         orderQty.forEach((orderId, qty) -> {
             OrderView order = venue.order(orderId);

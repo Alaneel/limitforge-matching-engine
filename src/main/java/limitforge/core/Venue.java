@@ -1479,7 +1479,7 @@ public final class Venue {
         state.low = null;
         state.last = null;
         for (TradeRecord other : trades.values()) {
-            if (other.busted || other.extended || !other.symbol.equals(state.instrument.symbol())) continue;
+            if (other.busted || other.volumeOnly || !other.symbol.equals(state.instrument.symbol())) continue;
             state.high = state.high == null || other.price.compareTo(state.high) > 0 ? other.price : state.high;
             state.low = state.low == null || other.price.compareTo(state.low) < 0 ? other.price : state.low;
             state.last = other.price;
@@ -2141,9 +2141,10 @@ public final class Venue {
             result.explanation(), result.candidates());
         state.lastAuction = completed;
         state.lastIndication = null;
-        // A cross in an extended-hours session (after a Level 3 halt) sets no reference, like its trades.
+        // A cross in an extended-hours session (after a Level 3 halt) sets no reference, like its trades;
+        // nor does one of less than a round lot (the LULD reference is then the one before, as at Cboe).
         boolean extended = state.phase.isExtended();
-        state.uncrossPrice = extended ? null : price;
+        state.uncrossPrice = extended || result.volume() < state.instrument.roundLot() ? null : price;
         emit(completed);
         if (price != null) {
             List<Order> eligibleBuys = new ArrayList<>();
@@ -2153,14 +2154,19 @@ public final class Venue {
             int b = 0;
             int s = 0;
             long executed = 0;
-            while (b < eligibleBuys.size() && s < eligibleSells.size()) {
-                Order buy = eligibleBuys.get(b);
-                Order sell = eligibleSells.get(s);
-                long qty = Math.min(buy.leavesQty, sell.leavesQty);
-                trade(state, buy, sell, price, qty, null, type);
-                executed += qty;
-                if (buy.leavesQty == 0) b++;
-                if (sell.leavesQty == 0) s++;
+            state.auctionVolume = result.volume(); // the auction is one print: an odd lot only if all of it is
+            try {
+                while (b < eligibleBuys.size() && s < eligibleSells.size()) {
+                    Order buy = eligibleBuys.get(b);
+                    Order sell = eligibleSells.get(s);
+                    long qty = Math.min(buy.leavesQty, sell.leavesQty);
+                    trade(state, buy, sell, price, qty, null, type);
+                    executed += qty;
+                    if (buy.leavesQty == 0) b++;
+                    if (sell.leavesQty == 0) s++;
+                }
+            } finally {
+                state.auctionVolume = 0;
             }
             if (executed != result.volume()) {
                 throw new IllegalStateException("auction allocated " + executed + " but determined " + result.volume());
@@ -2174,9 +2180,12 @@ public final class Venue {
                 order.showPeak();
                 state.book.add(order);
             }
-            if (!extended) state.staticReference = price;
-            if (type == AuctionType.OPENING) state.openPrice = price;
-            if (type == AuctionType.CLOSING) state.closePrice = price;
+            // An auction of less than a round lot sets no official price (NYSE Rule 123C, Cboe Rule
+            // 11.23): the close is then the last last-sale eligible trade.
+            boolean roundLot = result.volume() >= state.instrument.roundLot();
+            if (!extended && roundLot) state.staticReference = price;
+            if (type == AuctionType.OPENING && roundLot) state.openPrice = price;
+            if (type == AuctionType.CLOSING && roundLot) state.closePrice = price;
         }
         if (type != AuctionType.CLOSING) {
             for (Order order : state.book.allOrders(Side.BUY)) cancelAuctionOnly(order, type);
@@ -3004,22 +3013,25 @@ public final class Venue {
         positions.computeIfAbsent(buy.participant, id -> new TreeMap<>()).merge(symbol, qty, Long::sum);
         positions.computeIfAbsent(sell.participant, id -> new TreeMap<>()).merge(symbol, -qty, Long::sum);
         if (reserves(sell)) reserve(sell, -qty);
-        // An extended-hours trade is like a Form T trade on the consolidated tape: volume only.
+        // An extended-hours trade is like a Form T trade on the consolidated tape: volume only. So is an
+        // odd lot (less than a round lot; sale condition I): an auction's print is all it executed.
         boolean extended = state.phase.isExtended();
-        state.recordTrade(price, qty, extended);
+        long printed = auction != null && state.auctionVolume > 0 ? state.auctionVolume : qty;
+        boolean lastSale = !extended && printed >= state.instrument.roundLot();
+        state.recordTrade(price, qty, lastSale);
         BigDecimal value = price.multiply(BigDecimal.valueOf(qty));
         executedToday.merge(buy.participant, value, BigDecimal::add);
         executedToday.merge(sell.participant, value, BigDecimal::add);
-        if (state.instrument.luldTier() != null && state.phase == Phase.CONTINUOUS) {
+        if (state.instrument.luldTier() != null && state.phase == Phase.CONTINUOUS && lastSale) {
             state.recent.addLast(new TimedPrice(now, price)); // for the reference price's five-minute mean
             state.recentSum = state.recentSum.add(price);
         }
-        if (!extended) checkShortSaleTrigger(state, price); // measured in regular trading hours only
-        if (schedulePhase == Phase.CONTINUOUS && symbol.equals(config.circuitBreakerIndex())
+        if (lastSale) checkShortSaleTrigger(state, price); // last-sale eligible trades in regular hours only
+        if (schedulePhase == Phase.CONTINUOUS && lastSale && symbol.equals(config.circuitBreakerIndex())
             && (indexLow == null || price.compareTo(indexLow) < 0)) {
             indexLow = price; // regular trading hours only: not the closing auction
         }
-        trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell, extended));
+        trades.put(tradeId, new TradeRecord(tradeId, symbol, price, qty, buy, sell, !lastSale));
         emit(new Event.Trade(seq(), now, tradeId, symbol, price, qty, buy.orderId, sell.orderId, buy.participant,
             sell.participant, aggressor, auction));
         int scale = state.instrument.priceScale();
@@ -3523,11 +3535,11 @@ public final class Venue {
         final Order buy;
         final Order sell;
         boolean busted;
-        /** Traded in an extended-hours session: counts in volume, not in the high, low or last price. */
-        final boolean extended;
+        /** Not last-sale eligible (an extended-hours session's, or an odd lot): counts in volume, not in the high, low or last price. */
+        final boolean volumeOnly;
 
-        TradeRecord(long tradeId, String symbol, BigDecimal price, long quantity, Order buy, Order sell, boolean extended) {
-            this.extended = extended;
+        TradeRecord(long tradeId, String symbol, BigDecimal price, long quantity, Order buy, Order sell, boolean volumeOnly) {
+            this.volumeOnly = volumeOnly;
             this.tradeId = tradeId;
             this.symbol = symbol;
             this.price = price;
@@ -3551,6 +3563,8 @@ public final class Venue {
     }
 
     private static final class InstrumentState {
+        /** While an auction allocates its volume: all of it, which decides whether its prints are odd lots. */
+        long auctionVolume;
         final Instrument instrument;
         final OrderBook book = new OrderBook();
         /**
@@ -3648,12 +3662,13 @@ public final class Venue {
         }
 
         /**
-         * Counts a trade in the day's statistics. One in an extended-hours session counts in volume,
-         * trade count and VWAP only: it is not the last price, high or low, sets no reference price
-         * for auctions and price ranges, and triggers no stop orders.
+         * Counts a trade in the day's statistics. One that is not last-sale eligible (in an
+         * extended-hours session, or an odd lot) counts in volume, trade count and VWAP only: it is
+         * not the last price, high or low, sets no reference price for auctions and price ranges,
+         * and triggers no stop orders.
          */
-        void recordTrade(BigDecimal price, long qty, boolean extended) {
-            if (!extended) {
+        void recordTrade(BigDecimal price, long qty, boolean lastSale) {
+            if (lastSale) {
                 tradePrices.add(price);
                 referencePrice = price;
                 last = price;

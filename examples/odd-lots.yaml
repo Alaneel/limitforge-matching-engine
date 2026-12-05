@@ -4,7 +4,8 @@ description: >
   $250, 40 up to $1,000, 10 up to $10,000, 1 above) decides only what is quoted. Displayed interest
   is added up from the best price until it makes a round lot, and quoted there (Nasdaq Rule
   4756(c)(2), NYSE Rule 7.36(b)). XYZ trades near $50, so its round lot is 100; BIG near $400, so 40.
-  Odd lots still trade first at better prices, and a midpoint peg goes by the quote.
+  Odd lots still trade first at better prices, and a midpoint peg goes by the quote. Odd-lot
+  trades count in volume only: not the last price, high or low.
 venue: {start: "10:00:00"}
 instruments:
   - {symbol: XYZ, tick: "0.01", reference: "50.00", roundLot: US}
@@ -31,6 +32,9 @@ steps:
   - expect:
       trades: [{price: "50.03", qty: 30}]
       orders: {P1: {status: PARTIALLY_FILLED, leaves: 10}}
+  # Both trades were odd lots (10 and 30): volume, but no last price, high or low yet.
+  - expect:
+      stats: {XYZ: {volume: 40, trades: 2, last: null, high: null}}
   # BIG's round lot is 40: 30 offered is no quote yet; 30 more makes 60, quoted as 40 at the second price.
   - sell: {id: C1, by: MM, symbol: BIG, qty: 30, price: "400.00"}
   - expect:
