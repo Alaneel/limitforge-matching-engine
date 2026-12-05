@@ -27,6 +27,19 @@ public sealed interface Event {
     }
 
     /**
+     * A market data replay has played its last message, or its day ended first: how many messages it
+     * applied, and how many it skipped and why (for example {@code unknownOrder}: the order rested
+     * before the file starts; {@code orderGone}: it was already filled or cancelled, perhaps by a
+     * test's order). {@code clamped} counts cancellations and executions larger than what was left.
+     */
+    record ReplayFinished(long seq, LocalTime time, String symbol, int messages, long applied,
+                          java.util.Map<String, Long> skipped, long clamped) implements Event {
+        public ReplayFinished {
+            skipped = java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(skipped));
+        }
+    }
+
+    /**
      * A new trading day started (day 1 is the first). Event times are times of day, so they start
      * again from the venue's start time. Belongs to no instrument: {@link #symbol()} is null.
      */

@@ -57,6 +57,7 @@ public final class Venue {
     private final List<Consumer<Event>> listeners = new ArrayList<>();
     private final List<Runnable> sessionListeners = new ArrayList<>();
     private final List<FlowState> flows = new ArrayList<>();
+    private final List<ReplayState> replays = new ArrayList<>();
     /**
      * Working GTD orders with an expire time, by expire day, time, then order id (entries of finished
      * orders are skipped lazily). Orders that expire at the end of a day are not here.
@@ -119,6 +120,11 @@ public final class Venue {
             register(Participant.of(flow.maker()));
             register(Participant.of(flow.taker()));
             flows.add(new FlowState(flow, instrument.normalise(mid), firstTick(flow)));
+        }
+        for (Replay replay : config.replays()) {
+            register(Participant.of(replay.maker()));
+            register(Participant.of(replay.taker()));
+            replays.add(new ReplayState(replay));
         }
     }
 
@@ -186,6 +192,12 @@ public final class Venue {
                 if (candidate.next != null && (flow == null || candidate.next.isBefore(flow.next))) flow = candidate;
             }
             boolean flowDue = flow != null && !flow.next.isAfter(time);
+            ReplayState replay = null;
+            for (ReplayState candidate : replays) {
+                LocalTime next = candidate.next(day);
+                if (next != null && (replay == null || next.isBefore(replay.next(day)))) replay = candidate;
+            }
+            boolean replayDue = replay != null && !replay.next(day).isAfter(time);
             InstrumentState ending = null;
             for (InstrumentState candidate : states.values()) {
                 if (candidate.interruptionEnds != null
@@ -210,7 +222,7 @@ public final class Venue {
             LocalTime marketResume = marketHaltEnds;
             boolean marketResumeDue = marketResume != null && !marketResume.isAfter(time);
             // At one instant: expiries, then the schedule, then the end of a market-wide halt, then the
-            // end of a volatility interruption, then Limit Up-Limit Down checks, then flow.
+            // end of a volatility interruption, then Limit Up-Limit Down checks, then flow, then replays.
             Due due = null;
             if (expiryDue) due = Due.earlier(due, expiring.expireAt, 0);
             if (scheduleDue) due = Due.earlier(due, scheduled, 1);
@@ -218,6 +230,7 @@ public final class Venue {
             if (interruptionDue) due = Due.earlier(due, ending.interruptionEnds, 3);
             if (bandDue) due = Due.earlier(due, bandCheck, 4);
             if (flowDue) due = Due.earlier(due, flow.next, 5);
+            if (replayDue) due = Due.earlier(due, replay.next(day), 6);
             if (due == null) break;
             if (due.rank() == 0) {
                 // An order is no longer valid at its expire time, so it expires before anything else at that instant.
@@ -255,6 +268,12 @@ public final class Venue {
             } else if (due.rank() == 4) {
                 now = bandCheck;
                 luldCheck(banded);
+            } else if (due.rank() == 6) {
+                // A message due before now (the file starts before the venue's start time, or a live
+                // venue's clock is past it) is played at once: virtual time never goes back.
+                LocalTime recorded = replay.next(day);
+                if (recorded.isAfter(now)) now = recorded;
+                play(replay);
             } else {
                 now = flow.next;
                 tick(flow);
@@ -1099,6 +1118,14 @@ public final class Venue {
 
     private void nextDayNow() {
         closeDay();
+        // A replay whose day ended with messages left (due after the close): they are not played on another day.
+        for (ReplayState replay : replays) {
+            if (replay.spec.day() == day && !replay.finished) {
+                replay.skip("dayEnded", replay.spec.messages().size() - replay.index);
+                replay.index = replay.spec.messages().size();
+                finish(replay);
+            }
+        }
         // The ClOrdIDs of finished orders may be used again tomorrow; working orders keep theirs.
         for (Map.Entry<String, Map<String, Order>> byParticipant : ordersByClOrdId.entrySet()) {
             Map<String, Order> earlier = earlierClOrdIds.computeIfAbsent(byParticipant.getKey(), id -> new HashMap<>());
@@ -3501,6 +3528,148 @@ public final class Venue {
             price, result.volume(), result.surplus(), result.surplusSide(), state.referencePrice);
         state.lastIndication = indication;
         emit(indication);
+    }
+
+    // ------------------------------------------------------------------ market data replay
+
+    private static final class ReplayState {
+        final Replay spec;
+        int index;
+        boolean finished;
+        long applied;
+        long clamped;
+        long ids;
+        final Map<String, Long> skipped = new java.util.TreeMap<>();
+        /** The recorded order id's first ClOrdID (the venue still finds the order by it after amendments). */
+        final Map<Long, String> clOrdIds = new HashMap<>();
+        /** Recorded order ids whose submission was skipped (so their later messages say why). */
+        final java.util.Set<Long> refused = new java.util.HashSet<>();
+
+        ReplayState(Replay spec) {
+            this.spec = spec;
+            this.finished = spec.messages().isEmpty();
+        }
+
+        /** When the next message is due on this day; null if none. */
+        LocalTime next(int day) {
+            return finished || day != spec.day() ? null : spec.messages().get(index).time();
+        }
+
+        void skip(String reason, long count) {
+            if (count > 0) skipped.merge(reason, count, Long::sum);
+        }
+    }
+
+    /** Applies the replay's next message. */
+    private void play(ReplayState replay) {
+        Replay spec = replay.spec;
+        Replay.Message message = spec.messages().get(replay.index++);
+        InstrumentState state = states.get(spec.symbol());
+        String skip = switch (message.type()) {
+            case 1 -> submitRecorded(replay, state, message);
+            case 2 -> reduceRecorded(replay, message);
+            case 3 -> {
+                Order order = recorded(replay, message.orderId());
+                if (order == null) yield missing(replay, message.orderId());
+                cancel(spec.maker(), order.clOrdId, replayId(replay, message.orderId()));
+                yield order.isWorking() ? "rejected" : null;
+            }
+            case 4 -> spec.executions() == Replay.Executions.REMOVE ? reduceRecorded(replay, message)
+                : executeRecorded(replay, state, message);
+            case 5 -> "hiddenExecution";
+            case 6 -> "crossTrade";
+            default -> haltRecorded(state, message);
+        };
+        if (skip == null) replay.applied++;
+        else replay.skip(skip, 1);
+        if (replay.index == spec.messages().size()) finish(replay);
+    }
+
+    private String submitRecorded(ReplayState replay, InstrumentState state, Replay.Message message) {
+        Replay spec = replay.spec;
+        if (replay.clOrdIds.containsKey(message.orderId()) || replay.refused.contains(message.orderId())) return "duplicateOrder";
+        String skip = message.size() == 0 ? "rejected" : checkPrice(state, message.price()) != null ? "priceNotAccepted" : null;
+        if (skip == null) {
+            String clOrdId = "L" + message.orderId();
+            OrderView accepted = submit(new NewOrder(spec.maker(), clOrdId, spec.symbol(), message.side(), OrderType.LIMIT,
+                TimeInForce.DAY, message.size(), message.price(), null));
+            if (accepted != null) {
+                replay.clOrdIds.put(message.orderId(), clOrdId);
+                return null;
+            }
+            skip = "rejected";
+        }
+        replay.refused.add(message.orderId());
+        return skip;
+    }
+
+    /** Takes a cancellation's (or, with REMOVE, an execution's) quantity off the recorded order. */
+    private String reduceRecorded(ReplayState replay, Replay.Message message) {
+        Replay spec = replay.spec;
+        Order order = recorded(replay, message.orderId());
+        if (order == null) return missing(replay, message.orderId());
+        long take = Math.min(message.size(), order.leavesQty);
+        if (take < message.size()) replay.clamped++;
+        if (take == 0) return null;
+        String id = replayId(replay, message.orderId());
+        if (take == order.leavesQty) {
+            cancel(spec.maker(), order.clOrdId, id);
+            return order.isWorking() ? "rejected" : null;
+        }
+        // A smaller quantity at the same price (null: kept, not checked again) keeps the order's place in the queue.
+        replace(spec.maker(), order.clOrdId, id, order.usedQty() + order.leavesQty - take, null);
+        return find(spec.maker(), id) == order ? null : "rejected";
+    }
+
+    /** An execution as an immediate-or-cancel order from the taker against the recorded order's side. */
+    private String executeRecorded(ReplayState replay, InstrumentState state, Replay.Message message) {
+        Replay spec = replay.spec;
+        Order order = recorded(replay, message.orderId());
+        if (order == null) return missing(replay, message.orderId());
+        if (state.phase != Phase.CONTINUOUS) return "notContinuous";
+        if (message.size() == 0) return "rejected";
+        if (checkPrice(state, message.price()) != null) return "priceNotAccepted";
+        // No more than what is left of the recorded order, so nothing queued behind it trades.
+        long size = Math.min(message.size(), order.leavesQty);
+        if (size < message.size()) replay.clamped++;
+        OrderView sent = submit(new NewOrder(spec.taker(), "X" + (++replay.ids), spec.symbol(), message.side().opposite(),
+            OrderType.LIMIT, TimeInForce.IOC, size, message.price(), null));
+        return sent == null ? "rejected" : null;
+    }
+
+    private String haltRecorded(InstrumentState state, Replay.Message message) {
+        int marker = message.price().intValue();
+        if (marker == -1 && state.phase == Phase.CONTINUOUS && !state.halted) {
+            haltNow(state.instrument.symbol());
+            return null;
+        }
+        if (marker == 1 && state.halted && marketHalt == 0) {
+            resumeNow(state.instrument.symbol());
+            return null;
+        }
+        return marker == 0 ? "quotingResumes" : "haltNotApplied";
+    }
+
+    /** The recorded order, if it is still working. */
+    private Order recorded(ReplayState replay, long orderId) {
+        String clOrdId = replay.clOrdIds.get(orderId);
+        Order order = clOrdId == null ? null : find(replay.spec.maker(), clOrdId);
+        return order != null && order.isWorking() ? order : null;
+    }
+
+    /** Why a message's order is not there: never entered by the replay, or gone since. */
+    private static String missing(ReplayState replay, long orderId) {
+        return replay.clOrdIds.containsKey(orderId) ? "orderGone" : replay.refused.contains(orderId) ? "notEntered" : "unknownOrder";
+    }
+
+    private static String replayId(ReplayState replay, long orderId) {
+        return "L" + orderId + "." + (++replay.ids);
+    }
+
+    private void finish(ReplayState replay) {
+        replay.finished = true;
+        emit(new Event.ReplayFinished(seq(), now, replay.spec.symbol(), replay.spec.messages().size(), replay.applied,
+            replay.skipped, replay.clamped));
     }
 
     // ------------------------------------------------------------------ background flow

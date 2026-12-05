@@ -382,6 +382,10 @@
 
 **成交回报查询（trade reconciliation）**：OMS 每天要与交易所对账，撤销和更正的成交尤其容易对错。由后台调研代理读原文核对：QuickFIX/J 的 FIX44.xml 中 TradeCaptureReportRequest（AD）只有 TradeRequestID 和 TradeRequestType 必填，日期只能放在 NoDates 组内；TradeCaptureReport（AE）必填 TradeReportID、PreviouslyReported、Instrument、LastQty、LastPx、TradeDate、TransactTime 和 NoSides（Side、OrderID）；AQ 带 TotNumTradeReports。LSEG 千禧年平台的成交后网关提供"自有成交簿下载"：一个 AQ 后紧跟全部 AE，最后一个 912=Y，撤销为 487=1、856=7 并用 572 指向原报告；CME STP 快照为 AQ、AE、再一个完成的 AQ；Eurex T7 用 856=5（no/was）表示修改、856=7 表示冲销；FIX 4.2 没有这些消息。实现：网关从场地事件历史生成报告（成交、撤销、更正各一条，按发生顺序），TradeReportID 由事件序号生成，每次重放相同；撤销和更正的 572 指向它取代的上一版本；成交带与执行回报相同的 ExecID，TrdMatchID 等于执行回报的 SecondaryExecID；普通会话只看到自己的成交，复制会话看到它覆盖的参与者的成交（各报告用 Parties 标明归属）。只支持快照，569 的 0 和 1 视为相同；不支持的请求类型（749=8）、订阅、输出方式（749=4）和筛选条件（749=99）在 AQ 中拒绝而不是忽略；未知代码 749=1；没有匹配时 AQ 750=1、748=0。查询不写入日志。测试：端到端测试检查一笔成交、一次撤销、一次更正后的完整回放（字段、引用链、唯一 ID、912），按 ExecID 取一笔成交的全部历史、按 ExecType 筛选、日期范围为空、四种拒绝，复制会话看到双方而只覆盖其他参与者的会话看不到；四个变异（不记录上一版本、不拒绝未知筛选、复制会话覆盖范围、ExecID 只匹配成交本身）都被发现。简化：不支持订阅（成交实时推送靠执行回报和复制会话）、不支持按 Parties 等其他条件筛选、不提供场地重置之前的历史。
 
+**历史行情回放（market data replay）**：此前背景市场只有种子随机流，测试遇到的不是真实的订单流。由后台调研代理读原文核对：LOBSTER（lobsterdata.com，由 Nasdaq TotalView-ITCH 重建）的消息文件每行六列——时间（午夜起秒数，小数到纳秒）、事件类型（1 新单、2 部分撤单、3 删除、4 可见成交、5 隐藏成交、6 交叉成交、7 停牌：价格 -1 停、1 复、0 恢复报价）、订单号、数量、价格（美元 × 10000）、方向（1 买、-1 卖；成交时为被动方方向）；ABIDES 的 MarketReplayAgent 按时间把消息打到交易所，成交只减少原订单；JAX-LOB 同样用 LOBSTER 数据驱动；hftbacktest 用行情估计自己订单的队列位置，成交先消耗排在前面的量。实现：场景文件新增 `replays`（`file` 相对场景文件或 `messages` 内联，`offset`、`day`、`executions`、`maker`、`taker`），在虚拟时钟上按时间回放，同一时刻排在背景流之后；新单是 maker 的当日限价单（`L<订单号>`），部分撤单按同价减量改单（保留队列位置），删除即撤单；成交默认（`trade`）是 taker 在对面以成交价发出的 IOC，于是排在被记录订单前面的测试订单先成交，被记录订单留到它自己的后续消息，`remove` 模式只减少原订单（ABIDES 的做法）；隐藏成交和交叉成交不改变可见簿，跳过；停牌消息停牌、复牌走重新开盘竞价。无法应用的消息不报错，按原因计数（未由回放录入、已不在、重复、价格不可接受、非连续交易、停牌未生效、日终未播放），数量超过剩余的撤单或成交取剩余并计数；结束时发 `ReplayFinished` 事件。日志写出文件的绝对路径（内联消息原样写出），重放得到相同事件。示例 `examples/market-replay.yaml` 用手写的同格式文件（不附带 LOBSTER 真实数据，许可未核实）。测试：场景测试覆盖每种消息、两种成交模式、队列位置、各跳过原因、截断、指定交易日、日终、文件相对路径与偏移、日志往返和配置错误；13 个变异中 12 个被发现，存活的一个（部分撤单后记录新的客户订单号）是等价变异——场地按旧客户订单号仍能找到订单——已删去这行代码。简化：不读 LOBSTER 的订单簿文件，文件开始前已在簿中的订单不存在；回放不对测试订单作出反应（不重新报价），被测试订单吃掉的流动性在之后的成交或删除时不再补回；不支持 ITCH 原始文件或其他格式。
+
+**第三十三次独立审查**（历史行情回放）：审查代理确认 7 个问题，均已修复，修复前回归测试失败（`ReplayReviewTest`）：早于场地当前时间的消息（文件从 9:30 开始而场地 10:00 开始、第二个交易日、实时服务器）把虚拟时钟拨回过去，现在按当前时间立即播放；`nextDay` 在收市之前就把当天剩余消息记为 `dayEnded`，收市前到期的消息（包括会进入收市竞价的订单）从未播放，现在先走完当天再结束；成交大于被记录订单剩余量时按全量发 IOC，排在它后面的订单（测试订单或其他被记录订单）也被成交，现在 IOC 不超过剩余量；场地拒绝的撤单、改单和成交 IOC 仍记为已应用，现在记为 `rejected`；部分撤单重新提交原价，价格带移动后被当作价格超限拒绝，现在价格传空（不变、不再检查）；`messages` 写成 YAML 列表时被当成空回放静默接受、空回放永远不发 `ReplayFinished`，现在列表报错、空回放拒绝；Java 构造的亚毫秒偏移写入日志后丢失，现在要求整毫秒。复核时又发现删除消息（类型 3）不经过同一检查，被节流的删除仍记为已应用，一并修复。采纳的疑问：提交被跳过的订单后续消息原来记为 `unknownOrder`（意为文件开始前已在簿中），现在为 `notEntered`，再次提交同一订单号为重复；用 `submit` 的返回值而不是按客户订单号查找；数量为 0 的成交记为 `rejected`；超大时间的错误信息不再说"超过 9 位小数"；`ReplayFinished` 插在 `DayStarted` 的 javadoc 和记录之间。修复各有变异检查，全部被发现。
+
 ## 8. 仍未验证
 
 - 没有真实用户试用过；"用户愿意用场景文件写交易所侧测试"仍是假设。
@@ -415,4 +419,8 @@
 - LULD 计划全文（随第 23 次修订）：<https://cdn.luldplan.com/plans/LULD-Plan-23rd-Amendment.pdf>
 - Nasdaq Rule 4120 LULD 订单处理（SEC 附件 5）：<https://www.sec.gov/files/rules/sro/nasdaq/2025/34-102661-ex5.pdf>
 - OnixS FIX 4.4 附录 D：<https://www.onixs.biz/fix-dictionary/4.4/app_d.html>
+- LOBSTER 数据结构（Wayback 存档）：<https://web.archive.org/web/2023/https://lobsterdata.com/info/DataStructure.php>
+- ABIDES（arXiv 1906.12010）：<https://arxiv.org/abs/1906.12010>；MarketReplayAgent：<https://github.com/abides-sim/abides/blob/master/agent/examples/MarketReplayAgent.py>
+- JAX-LOB（arXiv 2308.13289）：<https://arxiv.org/abs/2308.13289>
+- hftbacktest 订单成交与队列模型：<https://hftbacktest.readthedocs.io/en/latest/order_fill.html>
 - 其余项目链接见第 2 节表格。

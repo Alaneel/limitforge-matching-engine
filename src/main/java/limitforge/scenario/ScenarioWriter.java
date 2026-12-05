@@ -139,6 +139,24 @@ public final class ScenarioWriter {
                 node.put("taker", flow.taker());
             }
         }
+        if (!config.replays().isEmpty()) {
+            ArrayNode replays = root.putArray("replays");
+            for (limitforge.core.Replay replay : config.replays()) {
+                ObjectNode node = replays.addObject();
+                node.put("symbol", replay.symbol());
+                if (replay.source() != null) {
+                    // The file is read again on replay; its messages are not copied into the journal.
+                    node.put("file", replay.source());
+                    if (!replay.offset().isZero()) node.put("offset", replay.offset().toMillis() + "ms");
+                } else {
+                    node.put("messages", limitforge.core.Replay.lobster(replay.messages()));
+                }
+                node.put("maker", replay.maker());
+                node.put("taker", replay.taker());
+                if (replay.day() != 1) node.put("day", replay.day());
+                if (replay.executions() != limitforge.core.Replay.Executions.TRADE) node.put("executions", replay.executions().name());
+            }
+        }
         ArrayNode out = root.putArray("steps");
         for (Step step : steps) out.add(step(step));
         try {

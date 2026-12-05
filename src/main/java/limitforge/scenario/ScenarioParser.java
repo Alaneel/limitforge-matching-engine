@@ -52,11 +52,11 @@ public final class ScenarioParser {
             throw new ScenarioException(where(source) + "cannot read: " + e.getMessage(), e);
         }
         if (root == null || !root.isObject()) throw new ScenarioException(where(source) + "expected a mapping at the top level");
-        checkKeys(root, "scenario", Set.of("name", "description", "venue", "instruments", "participants", "flows", "steps"));
+        checkKeys(root, "scenario", Set.of("name", "description", "venue", "instruments", "participants", "flows", "replays", "steps"));
         try {
             String name = root.path("name").asText(source == null ? "scenario" : source.getFileName().toString());
             String description = root.path("description").asText(null);
-            VenueConfig config = config(root);
+            VenueConfig config = config(root, source);
             List<Step> steps = parseSteps(root.path("steps"), config, new java.util.HashMap<>());
             return new Scenario(name, description, config, steps, source);
         } catch (ScenarioException e) {
@@ -72,7 +72,8 @@ public final class ScenarioParser {
         try {
             JsonNode root = Json.YAML.readTree(Files.readString(file));
             if (root == null || !root.isObject()) throw new ScenarioException(where(file) + "expected a mapping");
-            return config(root);
+            checkKeys(root, "venue file", Set.of("name", "description", "venue", "instruments", "participants", "flows", "replays", "steps"));
+            return config(root, file);
         } catch (IOException e) {
             throw new ScenarioException("Cannot read " + file + ": " + e.getMessage(), e);
         }
@@ -211,7 +212,7 @@ public final class ScenarioParser {
         }
     }
 
-    private static VenueConfig config(JsonNode root) {
+    private static VenueConfig config(JsonNode root, Path source) {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
             checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
@@ -332,10 +333,60 @@ public final class ScenarioParser {
                 throw new ScenarioException(path + ": " + e.getMessage(), e);
             }
         }
+        JsonNode replays = root.path("replays");
+        if (!replays.isMissingNode() && !replays.isNull() && !replays.isArray()) {
+            throw new ScenarioException("replays: expected a list, e.g. - {symbol: AAPL, file: AAPL_message.csv}");
+        }
+        for (int i = 0; i < replays.size(); i++) builder.replay(replay(replays.get(i), "replays[" + i + "]", source));
         try {
             return builder.build();
         } catch (IllegalArgumentException e) {
             throw new ScenarioException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * {@code {symbol: AAPL, file: AAPL_message_10.csv}} (a LOBSTER message file, relative to the
+     * scenario) or {@code messages: |} with the lines inline; optional {@code maker}, {@code taker},
+     * {@code day}, {@code offset} and {@code executions: trade | remove}.
+     */
+    private static limitforge.core.Replay replay(JsonNode node, String path, Path source) {
+        if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {symbol: AAPL, file: AAPL_message.csv}");
+        checkKeys(node, path, Set.of("symbol", "file", "messages", "maker", "taker", "day", "offset", "executions"));
+        if (node.has("file") == node.has("messages")) throw new ScenarioException(path + ": give either 'file' or 'messages'");
+        java.time.Duration offset = node.has("offset") ? duration(node.get("offset"), path + ".offset") : java.time.Duration.ZERO;
+        String text;
+        String file = null;
+        if (node.has("file")) {
+            Path resolved = Path.of(node.get("file").asText());
+            if (!resolved.isAbsolute() && source != null && source.toAbsolutePath().getParent() != null) {
+                resolved = source.toAbsolutePath().getParent().resolve(resolved);
+            }
+            file = resolved.toAbsolutePath().normalize().toString();
+            try {
+                text = Files.readString(resolved);
+            } catch (IOException e) {
+                throw new ScenarioException(path + ".file: cannot read " + resolved + ": " + e.getMessage(), e);
+            }
+        } else {
+            JsonNode lines = node.get("messages");
+            if (!lines.isTextual()) {
+                throw new ScenarioException(path + ".messages: expected the LOBSTER lines as text (a YAML block starting with |)");
+            }
+            text = lines.asText();
+        }
+        JsonNode day = node.path("day");
+        if (!day.isMissingNode() && !(day.isIntegralNumber() && day.canConvertToInt())) {
+            throw new ScenarioException(path + ".day: expected a trading day number such as 1");
+        }
+        JsonNode executions = node.path("executions");
+        try {
+            return new limitforge.core.Replay(required(node, "symbol", path).asText(), node.path("maker").asText(null),
+                node.path("taker").asText(null), day.asInt(1),
+                executions.isMissingNode() ? null : parseEnum(limitforge.core.Replay.Executions.class, executions.asText(), path + ".executions"),
+                file, offset, limitforge.core.Replay.lobster(text, offset));
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException(path + (file == null ? ".messages" : " (" + file + ")") + ": " + e.getMessage(), e);
         }
     }
 
