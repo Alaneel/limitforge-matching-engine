@@ -8,10 +8,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 
@@ -40,8 +42,12 @@ public final class Venue {
     private final Map<String, String> blocked = new TreeMap<>();
     /** Today's executed notional per participant, buys and sells alike: for credit limits. */
     private final Map<String, BigDecimal> executedToday = new HashMap<>();
-    /** Each participant's orders that may still be working, for its exposure (finished ones are dropped as found). */
-    private final Map<String, List<Order>> openByParticipant = new HashMap<>();
+    /** Each participant's open order notional, kept as orders change: for credit limits. */
+    private final Map<String, BigDecimal> openExposure = new HashMap<>();
+    /** What each order counts for in {@link #openExposure} (orders counting nothing are left out). */
+    private final Map<Long, BigDecimal> countedNotional = new HashMap<>();
+    /** Orders that may have changed since {@link #openExposure} was last brought up to date. */
+    private final Set<Long> exposureDirty = new HashSet<>();
     /** The participant's last order on each side, and how many duplicates of it in a row: for the duplicate check. */
     private final Map<String, DuplicateRun> duplicateRuns = new HashMap<>();
     private boolean settlingRisk;
@@ -256,6 +262,7 @@ public final class Venue {
                 // Stop after the close, and at midnight rather than wrapping around.
                 flow.next = dayOver() || !next.isAfter(flow.next) ? null : next;
             }
+            settleRisk(); // a breach is caught at the event that causes it, not at the end of a long advance
         }
         now = time;
     }
@@ -368,10 +375,11 @@ public final class Venue {
         RiskLimits risk = participant.risk();
         String notional = notionalProblem(state, risk, request.quantity(), price);
         if (notional != null) return reject(request, RejectCode.EXCEEDS_MAX_NOTIONAL, notional);
-        String duplicate = duplicateProblem(who, risk, request, price);
+        String duplicate = duplicateProblem(who, risk, request, price, stopPrice);
         if (duplicate != null) return reject(request, RejectCode.DUPLICATE_ORDER, duplicate);
+        BigDecimal creditPrice = creditPrice(state, request.side(), request.orderType(), price);
         String credit = creditProblem(who, risk, BigDecimal.ZERO,
-            price == null ? BigDecimal.ZERO : price.multiply(BigDecimal.valueOf(request.quantity())));
+            creditPrice == null ? BigDecimal.ZERO : creditPrice.multiply(BigDecimal.valueOf(request.quantity())));
         if (credit != null) return reject(request, RejectCode.CREDIT_LIMIT, credit);
         if (request.displayQty() != 0) {
             String problem = request.displayQty() < 0 || request.displayQty() % instrument.lotSize() != 0
@@ -494,7 +502,6 @@ public final class Venue {
         order.shortSale = request.shortSale();
         order.extendedHours = request.extendedHours();
         ordersById.put(order.orderId, order);
-        openByParticipant.computeIfAbsent(who, id -> new ArrayList<>()).add(order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
         if (reserves(order)) reserve(order, order.leavesQty);
@@ -525,6 +532,7 @@ public final class Venue {
 
     /** An incoming order (new, or a stop just triggered) meets the book. */
     private void enter(InstrumentState state, Order order) {
+        exposureDirty.add(order.orderId);
         if (order.isPeg()) {
             state.pegs.put(order.orderId, order);
             order.price = pegPrice(state, order.side, order.pegLimit);
@@ -857,12 +865,18 @@ public final class Venue {
         long extra = newLeaves - order.leavesQty;
         BigDecimal limitAfter = order.isPeg() ? newPrice : newOwnLimit != null ? newOwnLimit : newPrice;
         String notional = notionalProblem(state, owner.risk(), newQuantity, limitAfter);
+        BigDecimal limitBefore = order.isPeg() ? order.pegLimit : order.ownLimit != null ? order.ownLimit : order.price;
+        BigDecimal notionalBefore = orderNotional(state, order.quantity, limitBefore);
+        BigDecimal notionalAfter = orderNotional(state, newQuantity, limitAfter);
+        if (notional != null && notionalBefore != null && notionalAfter.compareTo(notionalBefore) <= 0) {
+            notional = null; // an order already over the limit may still be made smaller (or left as it is)
+        }
         if (notional != null) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.EXCEEDS_MAX_NOTIONAL, notional);
             return;
         }
         BigDecimal openBefore = openNotional(order);
-        BigDecimal bookedAfter = order.isPeg() ? order.price : newPrice;
+        BigDecimal bookedAfter = creditPrice(state, order.side, order.type, newPrice);
         BigDecimal openAfter = bookedAfter == null ? BigDecimal.ZERO : bookedAfter.multiply(BigDecimal.valueOf(newLeaves));
         if (openAfter.compareTo(openBefore) > 0) {
             String credit = creditProblem(participant, owner.risk(), openBefore, openAfter);
@@ -1499,11 +1513,16 @@ public final class Venue {
      * The kill switch: blocks the participant's order entry (new orders and replaces are rejected,
      * cancels are not) until {@link #unblock}, and with {@code cancel} also cancels its working orders,
      * except auction-only orders past their cancel cutoff (Nasdaq Equity 6 Section 3, NYSE Rule
-     * 7.19(h)). Blocking a participant already blocked only cancels, if asked.
+     * 7.19(h)). Blocking a participant already blocked only cancels, if asked. An unknown participant
+     * is an error, unless participants are registered automatically (then it is registered, blocked).
      */
     public void block(String participant, boolean cancel) {
         try {
             Objects.requireNonNull(participant, "participant");
+            if (!participants.containsKey(participant) && config.autoRegister() && !participant.isBlank()) {
+                register(Participant.of(participant)); // blocked before its first order
+            }
+            known(participant);
             if (!blocked.containsKey(participant)) {
                 blocked.put(participant, "KILL_SWITCH");
                 emit(new Event.ParticipantBlocked(seq(), now, participant, "KILL_SWITCH", null, null));
@@ -1514,13 +1533,24 @@ public final class Venue {
         }
     }
 
-    /** Lifts a block (the kill switch's or a credit limit breach's). Nothing happens if the participant is not blocked. */
+    /**
+     * Lifts a block (the kill switch's or a credit limit breach's: one unblock lifts either, whichever
+     * the reason now is). Nothing happens if the participant is not blocked. An unknown participant is
+     * an error, unless participants are registered automatically.
+     */
     public void unblock(String participant) {
         try {
+            if (participant != null && !participants.containsKey(participant) && config.autoRegister()) return; // never blocked
+            known(participant);
             if (blocked.remove(participant) != null) emit(new Event.ParticipantUnblocked(seq(), now, participant));
         } finally {
             settleRisk();
         }
+    }
+
+    private void known(String participant) {
+        Objects.requireNonNull(participant, "participant");
+        if (!participants.containsKey(participant)) throw new IllegalArgumentException("unknown participant: " + participant);
     }
 
     /** Why the participant's order entry is blocked (CREDIT_LIMIT or KILL_SWITCH); null if it is not. */
@@ -1533,18 +1563,38 @@ public final class Venue {
      * price times leaves quantity; none for an order without a price) plus today's executions.
      */
     public BigDecimal exposure(String participant) {
-        BigDecimal total = executedToday.getOrDefault(participant, BigDecimal.ZERO);
-        List<Order> open = openByParticipant.get(participant);
-        if (open == null) return total;
-        for (java.util.Iterator<Order> it = open.iterator(); it.hasNext(); ) {
-            Order order = it.next();
-            if (!order.isWorking()) {
-                it.remove();
-                continue;
-            }
-            total = total.add(openNotional(order));
+        refreshExposure();
+        return executedToday.getOrDefault(participant, BigDecimal.ZERO).add(openExposure.getOrDefault(participant, BigDecimal.ZERO));
+    }
+
+    /** Brings {@link #openExposure} up to date with the orders changed since: work in proportion to the changes. */
+    private void refreshExposure() {
+        if (exposureDirty.isEmpty()) return;
+        for (Long orderId : exposureDirty) {
+            Order order = ordersById.get(orderId);
+            if (order == null) continue;
+            BigDecimal counts = openNotional(order);
+            BigDecimal counted = countedNotional.getOrDefault(orderId, BigDecimal.ZERO);
+            if (counts.compareTo(counted) == 0) continue;
+            openExposure.merge(order.participant, counts.subtract(counted), BigDecimal::add);
+            if (counts.signum() == 0) countedNotional.remove(orderId);
+            else countedNotional.put(orderId, counts);
         }
-        return total;
+        exposureDirty.clear();
+    }
+
+    /** Notes the order an event is about, so its part of its owner's exposure is brought up to date. */
+    private void noteExposure(Event event) {
+        long orderId;
+        if (event instanceof Event.OrderAccepted e) orderId = e.orderId();
+        else if (event instanceof Event.Fill e) orderId = e.orderId();
+        else if (event instanceof Event.OrderCancelled e) orderId = e.orderId();
+        else if (event instanceof Event.OrderReplaced e) orderId = e.orderId();
+        else if (event instanceof Event.OrderRepriced e) orderId = e.orderId();
+        else if (event instanceof Event.OrderTriggered e) orderId = e.orderId();
+        else if (event instanceof Event.PeakRefreshed e) orderId = e.orderId();
+        else return;
+        exposureDirty.add(orderId);
     }
 
     private static BigDecimal openNotional(Order order) {
@@ -1564,12 +1614,35 @@ public final class Venue {
      */
     private String notionalProblem(InstrumentState state, RiskLimits risk, long quantity, BigDecimal price) {
         if (risk.maxOrderNotional() == null) return null;
-        BigDecimal valuation = price != null ? price : state.last != null ? state.last : state.referencePrice;
-        if (valuation == null) return null;
-        BigDecimal notional = valuation.multiply(BigDecimal.valueOf(quantity));
-        if (notional.compareTo(risk.maxOrderNotional()) <= 0) return null;
-        return "Order notional " + notional.toPlainString() + (price == null ? " (at " + valuation.toPlainString() + ")" : "")
+        BigDecimal notional = orderNotional(state, quantity, price);
+        if (notional == null || notional.compareTo(risk.maxOrderNotional()) <= 0) return null;
+        return "Order notional " + notional.toPlainString() + (price == null ? " (at " + notionalValuation(state, null).toPlainString() + ")" : "")
             + " exceeds the limit of " + risk.maxOrderNotional().toPlainString();
+    }
+
+    /** An order's notional for the maximum notional check; null if there is no price to value it at. */
+    private static BigDecimal orderNotional(InstrumentState state, long quantity, BigDecimal price) {
+        BigDecimal valuation = notionalValuation(state, price);
+        return valuation == null ? null : valuation.multiply(BigDecimal.valueOf(quantity));
+    }
+
+    private static BigDecimal notionalValuation(InstrumentState state, BigDecimal price) {
+        return price != null ? price : state.last != null ? state.last : state.referencePrice;
+    }
+
+    /**
+     * The price an order is valued at for the credit check on entry: where a peg would be pegged
+     * (else its limit), and a sell in continuous trading at the best bid if that is higher than its
+     * limit, since it would trade there; otherwise the limit. Null for a market order.
+     */
+    private BigDecimal creditPrice(InstrumentState state, Side side, OrderType type, BigDecimal limit) {
+        if (type == OrderType.MIDPOINT_PEG) {
+            BigDecimal pegged = pegPrice(state, side, limit);
+            return pegged != null ? pegged : limit;
+        }
+        if (limit == null || side != Side.SELL || type.isStop() || !state.phase.isContinuous()) return limit;
+        BigDecimal bid = state.book.bestPrice(Side.BUY);
+        return bid != null && bid.compareTo(limit) > 0 ? bid : limit;
     }
 
     /**
@@ -1590,34 +1663,40 @@ public final class Venue {
      * Counts the order in the participant's run of duplicates on its side and says why it is one too
      * many; null if it is not. Orders this check rejects count too (NYSE Rule 7.19).
      */
-    private String duplicateProblem(String participant, RiskLimits risk, NewOrder request, BigDecimal price) {
+    private String duplicateProblem(String participant, RiskLimits risk, NewOrder request, BigDecimal price, BigDecimal stop) {
         if (risk.maxDuplicates() == 0) return null;
         String key = participant + "\u0000" + request.side();
         DuplicateRun run = duplicateRuns.get(key);
-        boolean same = run != null && run.symbol.equals(request.symbol()) && Objects.equals(run.price, price)
-            && run.quantity == request.quantity() && !now.isAfter(run.at.plus(risk.duplicateWindow()));
+        // Times are of one day (the runs are cleared at the next), so no wrapping past midnight.
+        boolean same = run != null && run.symbol.equals(request.symbol()) && run.type == request.orderType()
+            && Objects.equals(run.price, price) && Objects.equals(run.stop, stop) && run.quantity == request.quantity()
+            && Duration.between(run.at, now).compareTo(risk.duplicateWindow()) <= 0;
         if (same) {
             run.count++;
             run.at = now;
         } else {
-            duplicateRuns.put(key, new DuplicateRun(request.symbol(), price, request.quantity(), now));
+            duplicateRuns.put(key, new DuplicateRun(request.symbol(), request.orderType(), price, stop, request.quantity(), now));
             return null;
         }
         if (run.count <= risk.maxDuplicates()) return null;
-        return "Duplicate " + run.count + " in a row (same symbol, side, price and quantity within "
+        return "Duplicate " + run.count + " in a row (same symbol, side, order type, prices and quantity within "
             + length(risk.duplicateWindow()) + "): at most " + risk.maxDuplicates() + " allowed";
     }
 
     private static final class DuplicateRun {
         final String symbol;
+        final OrderType type;
         final BigDecimal price;
+        final BigDecimal stop;
         final long quantity;
         LocalTime at;
         int count;
 
-        DuplicateRun(String symbol, BigDecimal price, long quantity, LocalTime at) {
+        DuplicateRun(String symbol, OrderType type, BigDecimal price, BigDecimal stop, long quantity, LocalTime at) {
             this.symbol = symbol;
+            this.type = type;
             this.price = price;
+            this.stop = stop;
             this.quantity = quantity;
             this.at = at;
         }
@@ -1640,12 +1719,9 @@ public final class Venue {
                     if (risk.creditLimit() == null || "CREDIT_LIMIT".equals(blocked.get(participant.id()))) continue;
                     BigDecimal exposure = exposure(participant.id());
                     if (exposure.compareTo(risk.creditLimit()) <= 0) continue;
-                    if (!blocked.containsKey(participant.id())) {
-                        blocked.put(participant.id(), "CREDIT_LIMIT");
-                        emit(new Event.ParticipantBlocked(seq(), now, participant.id(), "CREDIT_LIMIT", exposure, risk.creditLimit()));
-                    } else {
-                        blocked.put(participant.id(), "CREDIT_LIMIT"); // a kill switch block is now a breach too
-                    }
+                    // A kill switch block that is now a breach too is reported again, with the new reason.
+                    blocked.put(participant.id(), "CREDIT_LIMIT");
+                    emit(new Event.ParticipantBlocked(seq(), now, participant.id(), "CREDIT_LIMIT", exposure, risk.creditLimit()));
                     if (risk.cancelOnBreach() && cancelAllNow(participant.id(), CancelReason.RISK_LIMIT, null, null) > 0) {
                         again = true; // the cancels may have moved pegs into trades
                     }
@@ -1667,6 +1743,19 @@ public final class Venue {
 
     /** For tests: checks internal book bookkeeping; throws IllegalStateException if it is inconsistent. */
     void verifyBooks() {
+        refreshExposure();
+        Map<String, BigDecimal> recomputed = new HashMap<>();
+        for (Order order : ordersById.values()) {
+            BigDecimal notional = openNotional(order);
+            if (notional.signum() != 0) recomputed.merge(order.participant, notional, BigDecimal::add);
+        }
+        for (String participant : participants.keySet()) {
+            BigDecimal kept = openExposure.getOrDefault(participant, BigDecimal.ZERO);
+            BigDecimal actual = recomputed.getOrDefault(participant, BigDecimal.ZERO);
+            if (kept.compareTo(actual) != 0) {
+                throw new IllegalStateException("open exposure of " + participant + " is kept as " + kept + " but is " + actual);
+            }
+        }
         for (InstrumentState state : states.values()) {
             state.book.verifyTotals();
             BigDecimal bid = state.book.bestPrice(Side.BUY);
@@ -3376,6 +3465,7 @@ public final class Venue {
     }
 
     private void emit(Event event) {
+        noteExposure(event);
         events.add(event);
         for (Consumer<Event> listener : listeners) listener.accept(event);
     }

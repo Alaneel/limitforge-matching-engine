@@ -56,7 +56,7 @@ participants:              # optional; needed only for limits, STP groups or pos
       maxOrderNotional: "1000000"  # price (or last trade) times quantity; larger orders are EXCEEDS_MAX_NOTIONAL
       creditLimit: "5000000"       # open orders plus today's executions; over it: CREDIT_LIMIT, then BLOCKED
       cancelOnBreach: true         # a breach also cancels the participant's orders
-      maxDuplicates: 3             # identical orders in a row (symbol, side, price, quantity) beyond the first
+      maxDuplicates: 3             # identical orders in a row (symbol, side, type, prices, quantity) beyond the first
       duplicateWindow: 1s          # ... within this long of the previous one (default 1s)
       restrictedSymbols: [ABC]     # orders in these are RESTRICTED_SYMBOL
 ```

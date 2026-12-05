@@ -497,7 +497,7 @@ public final class ScenarioParser {
                 if (node.isTextual()) return new Command.Block(node.asText(), false);
                 if (!node.isObject()) throw new ScenarioException(path + ": expected a participant, or {by: ALGO, cancel: true}");
                 checkKeys(node, path, Set.of("by", "cancel"));
-                return new Command.Block(required(node, "by", path).asText(), node.path("cancel").asBoolean(false));
+                return new Command.Block(required(node, "by", path).asText(), flag(node.path("cancel"), path + ".cancel"));
             }
             case "unblock" -> {
                 if (node.isTextual()) return new Command.Unblock(node.asText());
@@ -528,12 +528,12 @@ public final class ScenarioParser {
         Set<String> restricted = new LinkedHashSet<>();
         symbols.forEach(symbol -> restricted.add(symbol.asText()));
         JsonNode duplicates = node.path("maxDuplicates");
-        if (!duplicates.isMissingNode() && !duplicates.canConvertToInt()) {
+        if (!duplicates.isMissingNode() && !(duplicates.isIntegralNumber() && duplicates.canConvertToInt())) {
             throw new ScenarioException(path + ".maxDuplicates: expected a whole number");
         }
         try {
             return new limitforge.core.RiskLimits(decimal(node.path("maxOrderNotional"), path + ".maxOrderNotional"),
-                decimal(node.path("creditLimit"), path + ".creditLimit"), node.path("cancelOnBreach").asBoolean(false),
+                decimal(node.path("creditLimit"), path + ".creditLimit"), flag(node.path("cancelOnBreach"), path + ".cancelOnBreach"),
                 duplicates.asInt(0), duration(node.path("duplicateWindow"), path + ".duplicateWindow"), restricted);
         } catch (IllegalArgumentException e) {
             throw new ScenarioException(path + ": " + e.getMessage(), e);

@@ -2086,7 +2086,7 @@ class ScenarioTest {
                     - {id: N2, code: EXCEEDS_MAX_NOTIONAL, text: "Order notional 10050.00 exceeds the limit of 10000"}
                     - {id: M1, code: EXCEEDS_MAX_NOTIONAL, text: "Order notional 15000.00 (at 50.00) exceeds the limit of 10000"}
                     - {id: R1, code: RESTRICTED_SYMBOL, text: "ABC is on ALGO's restricted list"}
-                    - {id: D4, code: DUPLICATE_ORDER, text: "Duplicate 3 in a row (same symbol, side, price and quantity within 1 second): at most 2 allowed"}
+                    - {id: D4, code: DUPLICATE_ORDER, text: "Duplicate 3 in a row (same symbol, side, order type, prices and quantity within 1 second): at most 2 allowed"}
                     - {id: D5, code: DUPLICATE_ORDER}
                   orders: {N1: NEW, D1: NEW, D2: NEW, D3: NEW, D6: NEW}
             """);
@@ -2128,6 +2128,103 @@ class ScenarioTest {
               - {at: "10:00:00", buy: {id: B5, by: ALGO, qty: 100, price: "50.00"}}
               - expect: {orders: {B5: NEW}}
             """);
+    }
+
+    @Test
+    void creditChecksSettleAtEachEventAndValueOrdersWhereTheyWouldTrade() {
+        passes("""
+            venue: {start: "09:00:00"}
+            participants:
+              - {id: ALGO, risk: {creditLimit: "5300", cancelOnBreach: true}}
+              - {id: PEG, risk: {creditLimit: "4800"}}
+              - {id: SELLER, risk: {creditLimit: "5000"}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              # A breach in the opening auction blocks at the open, not at the end of a long advance.
+              - sell: {id: MS, by: MM, qty: 100, price: "50.00"}
+              - buy: {id: MKT, by: ALGO, qty: 100}
+              - buy: {id: L1, by: ALGO, qty: 10, price: "40.00", tif: GTC}
+              - at: "16:10:00"
+                expect:
+                  orders: {MKT: FILLED, L1: CANCELLED}
+                  events:
+                    - {type: ParticipantBlocked, time: "09:30:00", participant: ALGO, reason: CREDIT_LIMIT, exposure: "5400.00"}
+                    - {type: OrderCancelled, time: "09:30:00", clOrdId: L1, reason: RISK_LIMIT}
+              - nextDay: true
+              # A peg is valued where it would be pegged, on entry and on replace (at 50.00, not 45.00 or nothing).
+              - {at: "10:00:00", buy: {id: MB, by: MM, qty: 100, price: "49.00"}}
+              - sell: {id: MS2, by: MM, qty: 100, price: "51.00"}
+              - buy: {id: P1, by: PEG, qty: 90, type: MIDPOINT_PEG, price: "45.00"}
+              - amend: {id: P1, by: PEG, qty: 100, price: "55.00"}
+              - buy: {id: P2, by: PEG, qty: 100, type: MIDPOINT_PEG}
+              - expect:
+                  orders: {P1: {status: NEW, qty: 90}}
+                  events: [{type: CancelRejected, responseTo: REPLACE, code: CREDIT_LIMIT}]
+                  rejects: [{id: P2, code: CREDIT_LIMIT, text: "Exposure 9050.00 (open orders and today's executions 4050.00, plus 5000.00) would exceed the credit limit of 4800"}]
+              # A marketable sell trades at the bid above its limit, so it is valued there.
+              - cancel: {id: MS2, by: MM}
+              - buy: {id: MB2, by: MM, qty: 100, price: "54.00"}
+              - sell: {id: S1, by: SELLER, qty: 100, price: "48.00", short: exempt}
+              - expect:
+                  rejects: [{id: S1, code: CREDIT_LIMIT, text: "Exposure 5400.00 (open orders and today's executions 0, plus 5400.00) would exceed the credit limit of 5000"}]
+            """);
+    }
+
+    @Test
+    void aKillSwitchBlockThatBecomesABreachIsReportedAndRiskSettingsAreChecked() {
+        passes("""
+            venue: {start: "09:00:00"}
+            participants:
+              - {id: ALGO, risk: {creditLimit: "4000"}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "5.00"}]
+            steps:
+              - sell: {id: MS, by: MM, qty: 900, price: "5.00"}
+              - buy: {id: MKT, by: ALGO, qty: 900}
+              - block: ALGO
+              - at: "09:30:00"
+                expect:
+                  orders: {MKT: FILLED}
+                  events:
+                    - {type: ParticipantBlocked, time: "09:00:00", participant: ALGO, reason: KILL_SWITCH}
+                    - {type: ParticipantBlocked, time: "09:30:00", participant: ALGO, reason: CREDIT_LIMIT, exposure: "4500.00"}
+            """);
+        passes("""
+            venue: {start: "10:00:00"}
+            participants:
+              - {id: ALGO, risk: {maxOrderNotional: "1000", maxDuplicates: 1, duplicateWindow: "15:00:00"}}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "10.00"}]
+            steps:
+              # Already over the limit (the last trade went up): it may still be made smaller, not larger.
+              - buy: {id: S1, by: ALGO, qty: 95, stop: "30.00"}
+              - buy: {id: M1, by: MM, qty: 10, price: "11.00"}
+              - sell: {id: M2, by: MM2, qty: 10, price: "11.00"}
+              - amend: {id: S1, by: ALGO, qty: 93}
+              - expect: {orders: {S1: {status: NEW, qty: 93}}}
+              - amend: {id: S1, by: ALGO, qty: 100}
+              - expect: {events: [{type: CancelRejected, responseTo: REPLACE, code: EXCEEDS_MAX_NOTIONAL}]}
+              # A window past midnight does not wrap around; stop orders at other stop prices are not duplicates.
+              - buy: {id: D1, by: ALGO, qty: 1, price: "9.00"}
+              - buy: {id: D2, by: ALGO, qty: 1, price: "9.00"}
+              - buy: {id: D3, by: ALGO, qty: 1, price: "9.00"}
+              - buy: {id: T1, by: ALGO, qty: 5, stop: "60.00"}
+              - buy: {id: T2, by: ALGO, qty: 5, stop: "61.00"}
+              - buy: {id: T3, by: ALGO, qty: 5, stop: "62.00"}
+              - expect:
+                  rejects: [{id: D3, code: DUPLICATE_ORDER}]
+                  orders: {T1: NEW, T2: NEW, T3: NEW}
+            """);
+        String base = """
+            venue: {start: "10:00:00", autoRegister: false}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            participants:
+            """;
+        for (String bad : List.of("- {id: ALGO, risk: {maxDuplicates: 2.7}}", "- {id: ALGO, risk: {cancelOnBreach: \"yes\"}}",
+            "- {id: ALGO, risk: {restrictedSymbols: [NOPE]}}")) {
+            assertThrows(ScenarioException.class, () -> ScenarioParser.parse(base + "  " + bad + "\nsteps: []\n", null), bad);
+        }
+        assertThrows(ScenarioException.class, () -> ScenarioParser.parse(base + "  - {id: ALGO}\nsteps:\n  - block: {by: ALGO, cancel: \"true\"}\n", null));
+        ScenarioRunner.Result typo = ScenarioRunner.run(ScenarioParser.parse(base + "  - {id: ALGO}\nsteps:\n  - block: TYPO\n", null));
+        assertEquals("step 1: unknown participant: TYPO", typo.error());
     }
 
     @Test

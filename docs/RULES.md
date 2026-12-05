@@ -440,27 +440,37 @@ participant's `risk` settings here:
 
 - **Maximum order notional** (`maxOrderNotional`): an order whose limit price (for an order without
   one, the last regular-hours trade, else the reference price) times quantity is over it is rejected
-  `EXCEEDS_MAX_NOTIONAL` (FIX OrdRejReason 3), and so is a replace that would take it there.
+  `EXCEEDS_MAX_NOTIONAL` (FIX OrdRejReason 3), and so is a replace that would take it there. An
+  order already over it (one without a limit, after the last trade moved up) may still be replaced
+  to a smaller notional.
 - **Credit limit** (`creditLimit`): the participant's exposure is the notional of its working
   orders (booked price times leaves quantity; orders without a price, such as market orders, count
   nothing) plus everything it executed today, buys and sells alike, at the trade prices (busts and
   corrections do not change it). A new order, or a replace that adds notional, that would take the
   exposure over the limit is rejected `CREDIT_LIMIT` (OrdRejReason 3; an OrderCancelReject for a
-  replace). If the exposure goes over the limit anyway (a market order's executions, an order
-  re-priced by the venue), the participant is blocked as soon as the operation that did it is done
-  (a `ParticipantBlocked` event with reason `CREDIT_LIMIT`, the exposure and the limit), and with
+  replace). The check values a midpoint peg where it would be pegged now (its limit if there is no
+  midpoint), and a sell in continuous trading at the best bid when that is above its limit, since it
+  would trade there; otherwise an order at its limit. If the exposure goes over the limit anyway (a
+  market order's executions, a sell executed in an auction above its limit, a peg that moved up with
+  the midpoint, an order re-priced by the venue), the participant is blocked at that event: at the
+  end of the operation, or of the auction or other scheduled event within a time advance (a
+  `ParticipantBlocked` event with reason `CREDIT_LIMIT`, the exposure and the limit), and with
   `cancelOnBreach` its working orders are cancelled (`RISK_LIMIT`, FIX ExecType 4 with that Text),
   except auction-only orders past their cancel cutoff, which still go into their auction (as at
   Nasdaq). Executions count from zero each trading day; open orders carry over; a block stays until
   `unblock`, and unblocking while the exposure is still over the limit blocks again at once (Cboe:
-  raise the limit instead).
+  raise the limit instead). A participant already blocked by the kill switch whose exposure goes
+  over the limit gets a second `ParticipantBlocked`, with reason `CREDIT_LIMIT`; one `unblock` lifts
+  the block whatever its reason.
 - **Duplicates** (`maxDuplicates`, `duplicateWindow`): as NYSE counts them, an order with the same
-  symbol, side, price and quantity as the participant's previous order on that side, within the
+  symbol, side, order type, limit and stop prices and quantity as the participant's previous order
+  on that side (so an order on another symbol in between starts a new run), within the
   window (default one second) of it, is a duplicate; after `maxDuplicates` of them in a row, the
   next are rejected `DUPLICATE_ORDER` until a different order, or a pause longer than the window,
   starts a new run. Rejected duplicates count too.
 - **Restricted symbols** (`restrictedSymbols`): orders in them are rejected `RESTRICTED_SYMBOL`.
-- **Kill switch** (`block` / `unblock` steps, also through `POST /steps`): new orders and replaces
+- **Kill switch** (`block` / `unblock` steps, also through `POST /steps`; an unknown participant is
+  an error unless participants register automatically): new orders and replaces
   from a blocked participant are rejected `BLOCKED`; cancels and mass cancels are still accepted.
   `block: {by: ALGO, cancel: true}` also cancels its working orders (`KILL_SWITCH`), except
   auction-only orders past their cancel cutoff.
