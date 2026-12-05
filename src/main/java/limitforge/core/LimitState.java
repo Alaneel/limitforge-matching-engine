@@ -4,8 +4,8 @@ package limitforge.core;
 public enum LimitState {
     /** Neither quote is at its band. */
     NORMAL,
-    /** The best displayed bid is at the upper band. */
+    /** The quoted bid (the round-lot best bid) is at the upper band. */
     LIMIT_UP,
-    /** The best displayed offer is at the lower band. */
+    /** The quoted offer is at the lower band. */
     LIMIT_DOWN
 }

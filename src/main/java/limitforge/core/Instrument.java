@@ -223,10 +223,10 @@ public record Instrument(
             dynamicRangePercent, staticRangePercent, interruption, tickTable, tier, roundLot);
     }
 
-    /** The quote unit: a round lot of this many (a multiple of the lot size). */
-    public Instrument withRoundLot(long lots) {
+    /** The quote unit: a round lot of this many shares (a multiple of the lot size). */
+    public Instrument withRoundLot(long shares) {
         return new Instrument(symbol, tickTable == null ? tickSize : null, lotSize, currency, referencePrice, collarPercent,
-            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier, lots);
+            dynamicRangePercent, staticRangePercent, interruption, tickTable, luldTier, shares);
     }
 
     /** The most decimals any tick of the instrument has. */

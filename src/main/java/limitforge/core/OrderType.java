@@ -8,7 +8,7 @@ public enum OrderType {
     STOP_LIMIT,
     /**
      * Midpoint peg (Nasdaq Rule 4703(d) Midpoint Pegging, managed form): never displayed, priced at
-     * the midpoint of the best displayed bid and offer (sub-penny if need be), or at its optional
+     * the midpoint of the quoted (round-lot) bid and offer (sub-penny if need be), or at its optional
      * limit price when that is less aggressive, and re-pegged with a new time priority whenever the
      * midpoint moves. Works only in continuous trading.
      */

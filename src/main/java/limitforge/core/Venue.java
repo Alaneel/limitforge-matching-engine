@@ -575,9 +575,19 @@ public final class Venue {
             && (order.tif == TimeInForce.IOC || order.tif == TimeInForce.FOK)) {
             BigDecimal bid = quotePrice(state, Side.BUY);
             if (bid != null && order.price.compareTo(bid) <= 0) {
-                // Only at or below the best bid could it trade: nothing here may, and it is not re-priced.
-                terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
-                return;
+                // It may trade only above the best bid: with odd lots or hidden bids there, at a tick above
+                // the bid (re-priced, as a resting one would be); with none, nothing may, and it is cancelled.
+                BigDecimal floor = state.instrument.tickAbove(bid);
+                BigDecimal best = state.book.bestPrice(Side.BUY);
+                if (best == null || best.compareTo(floor) < 0) {
+                    terminate(order, CancelReason.SHORT_SALE_PRICE_TEST, null);
+                    return;
+                }
+                BigDecimal limit = order.price;
+                order.price = floor;
+                order.ownLimit = limit;
+                emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
+                    order.side, limit, floor, limit));
             }
         }
         // Fill-or-kill must fill completely on arrival, an IOC with a minimum quantity at least that much.
@@ -2275,10 +2285,10 @@ public final class Venue {
     }
 
     /**
-     * The lowest price a short sale may rest at under the price test: the first tick above the best
-     * displayed bid (Rule 201 is about the national best bid, which is displayed); null if there is
-     * no bid. Hidden bids above it are not a floor: a short sale may trade with them, above the
-     * best bid, and a floor at them would show where they are.
+     * The lowest price a short sale may rest at under the price test: the first tick above the
+     * quoted bid (Rule 201 is about the national best bid: displayed, and a round lot); null if there
+     * is none. Hidden bids and odd lots above it are not a floor: a short sale may trade with them,
+     * above the best bid (and a floor at a hidden bid would show where it is).
      */
     private BigDecimal shortSaleFloor(InstrumentState state) {
         BigDecimal bid = state.phase.isContinuous() ? quotePrice(state, Side.BUY)
@@ -2382,9 +2392,10 @@ public final class Venue {
                 emit(new Event.OrderRepriced(seq(), now, order.orderId, order.participant, order.clOrdId, order.symbol,
                     order.side, old, target, limit));
             }
-            // A move can reach orders on the other side: hidden bids above the best displayed bid for a
-            // short sale moved down, the offer for a buy moved up with the band. It trades with them, as
-            // a new order at that price would, once midpoint pegs have followed the new quotes.
+            // A move can reach orders on the other side: hidden bids or odd lots above the quoted bid for
+            // a short sale moved down, the offer for a buy moved up with the band. It trades with them, as
+            // a new order at that price would, once midpoint pegs have followed the new quotes; if it
+            // crosses displayed odd lots, pegs wait until it has traded with them.
             state.movedOrders.addAll(moves);
         } finally {
             state.repricing = false;
@@ -2577,8 +2588,8 @@ public final class Venue {
     }
 
     /**
-     * Enters or leaves a limit state: the best displayed offer at the lower band, or the best
-     * displayed bid at the upper band. Leaving one, the reference moves to the five-minute mean at
+     * Enters or leaves a limit state: the quoted offer at the lower band, or the quoted bid at the
+     * upper band. Leaving one, the reference moves to the five-minute mean at
      * once. Returns whether the bands changed.
      */
     private boolean checkLimitState(InstrumentState state) {
@@ -2695,12 +2706,6 @@ public final class Venue {
     }
 
     /**
-     * Midpoint of the best displayed bid and offer for a midpoint peg on {@code side}, or its limit
-     * when that is less aggressive; null when a side is empty (or the book is locked or crossed,
-     * which continuous trading never leaves it). Half a tick needs one more decimal: sub-penny
-     * prices are allowed for midpoint executions (Nasdaq Rule 4703(d)).
-     */
-    /**
      * The side's best price as quoted: the round-lot quote (see {@link Instrument#roundLot}), which
      * on this single venue is the national best bid or offer. Null if there is none.
      */
@@ -2709,6 +2714,12 @@ public final class Venue {
         return quote == null ? null : quote.price();
     }
 
+    /**
+     * Midpoint of the quoted bid and offer (the round-lot quote) for a midpoint peg on {@code side}, or its limit
+     * when that is less aggressive; null when a side has no quote (or the book is locked or crossed,
+     * which continuous trading never leaves it). Half a tick needs one more decimal: sub-penny
+     * prices are allowed for midpoint executions (Nasdaq Rule 4703(d)).
+     */
     private BigDecimal pegPrice(InstrumentState state, Side side, BigDecimal limit) {
         BigDecimal bid = quotePrice(state, Side.BUY);
         BigDecimal ask = quotePrice(state, Side.SELL);
@@ -2739,9 +2750,10 @@ public final class Venue {
      */
     private boolean repricePegs(InstrumentState state) {
         if (state.repegging || state.phase != Phase.CONTINUOUS || state.pegs.isEmpty()) return false;
-        BigDecimal shownBid = quotePrice(state, Side.BUY);
-        BigDecimal shownAsk = quotePrice(state, Side.SELL);
-        // An order moved with a band crosses the quotes until it has traded: pegs wait for a midpoint again.
+        // An order moved with a band or by the price test crosses the displayed book (odd lots included)
+        // until it has traded: pegs wait for a midpoint again, so they never take it ahead of better prices.
+        BigDecimal shownBid = state.book.displayedBestPrice(Side.BUY);
+        BigDecimal shownAsk = state.book.displayedBestPrice(Side.SELL);
         if (shownBid != null && shownAsk != null && shownBid.compareTo(shownAsk) >= 0) return false;
         List<Order> moved = new ArrayList<>();
         boolean traded = false;
@@ -3064,9 +3076,10 @@ public final class Venue {
     }
 
     private void publishBookTop(InstrumentState state) {
-        // Short sales follow the displayed bid, orders priced through a band the band, and pegs the
-        // displayed quotes, which re-priced orders may be: repeat until all settle. Each step leaves the book uncrossed (a move that
-        // reaches a hidden bid trades with it), so this ends; the cap is a safeguard.
+        // Short sales follow the quoted bid, orders priced through a band the band, and pegs the
+        // quotes, which re-priced orders may be: repeat until all settle. A moved order that crosses
+        // odd lots or hidden bids trades with them before pegs move again, so each round leaves the
+        // book uncrossed and this ends; the cap is a safeguard.
         // A peg trade can start the price test, so that is checked every round.
         for (int round = 0; round < 200; round++) {
             if (state.triggeredAt != null) {
