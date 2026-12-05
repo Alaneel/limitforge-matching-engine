@@ -49,8 +49,19 @@ class VenueFuzzTest {
         Map<String, Integer> seen = new HashMap<>();
         for (long seed = 1; seed <= 40; seed++) {
             Map<String, Phase> phases = new HashMap<>();
+            Set<String> tripped = new java.util.HashSet<>();
             for (Event event : run(seed, true)) {
                 String key = event.getClass().getSimpleName();
+                // Tripped market maker protection: no quote side is set there until a reset or a new day.
+                if (event instanceof Event.DayStarted) tripped.clear();
+                if (event instanceof Event.QuoteProtectionTriggered t) tripped.add(t.participant() + " " + t.symbol());
+                if (event instanceof Event.QuoteProtectionReset r) tripped.removeIf(k -> k.startsWith(r.participant() + " "));
+                if (event instanceof Event.OrderAccepted a && a.clOrdId().contains(":e:")) {
+                    assertFalse(tripped.contains(a.participant() + " " + a.symbol()), "seed " + seed + ": quote set while tripped: " + a);
+                }
+                if (event instanceof Event.OrderReplaced r && r.clOrdId().contains(":e:")) {
+                    assertFalse(tripped.contains(r.participant() + " " + r.symbol()), "seed " + seed + ": quote moved while tripped: " + r);
+                }
                 if (event instanceof Event.PhaseChanged changed) {
                     phases.put(changed.symbol(), changed.phase());
                     if (changed.phase().isExtended()) key += ":" + changed.phase();
@@ -100,7 +111,8 @@ class VenueFuzzTest {
             "OrderRejected:TOO_LATE", "CancelRejected:CUTOFF", "OrderCancelled:MARKET_COLLAR", "OrderRejected:PRICE_PROTECTION",
             "OrderRejected:EXCEEDS_MAX_NOTIONAL", "OrderRejected:CREDIT_LIMIT", "OrderRejected:DUPLICATE_ORDER",
             "OrderRejected:RESTRICTED_SYMBOL", "OrderRejected:BLOCKED", "ParticipantBlocked:CREDIT_LIMIT",
-            "ParticipantBlocked:KILL_SWITCH", "ParticipantUnblocked", "OrderCancelled:RISK_LIMIT", "OrderCancelled:KILL_SWITCH")) {
+            "ParticipantBlocked:KILL_SWITCH", "ParticipantUnblocked", "OrderCancelled:RISK_LIMIT", "OrderCancelled:KILL_SWITCH",
+            "QuoteProtectionTriggered", "QuoteProtectionReset", "OrderCancelled:QUOTE_PROTECTION")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -135,6 +147,7 @@ class VenueFuzzTest {
         // cancels its orders when breached, p3 a duplicate check, p4 a restricted symbol.
         boolean risky = seed % 4 == 3;
         builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER)
+            .withQuoteProtection(new QuoteProtection(java.time.Duration.ofSeconds(10), 60, 5, 300))
             .withRisk(risky ? new RiskLimits(new BigDecimal("600"), null, false, 0, null, Set.of()) : null));
         builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm")
             .withRisk(risky ? new RiskLimits(null, new BigDecimal("15000"), true, 0, null, Set.of()) : null));
@@ -405,7 +418,8 @@ class VenueFuzzTest {
                     prices[0] = prices[1];
                     prices[1] = swap;
                 }
-                venue.quote(who, quoteId, List.of(new QuoteEntry(symbol, "e", prices[0], sizes[0], prices[1], sizes[1])));
+                venue.quote(who, quoteId, List.of(new QuoteEntry(symbol, "e", prices[0], sizes[0], prices[1], sizes[1])),
+                    random.nextInt(6) == 0);
                 mine.add(quoteId + ":e:B");
                 mine.add(quoteId + ":e:S");
             } else if (action < 70 || mine.isEmpty()) {

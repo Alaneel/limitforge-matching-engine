@@ -61,6 +61,11 @@ participants:              # optional; needed only for limits, STP groups or pos
       maxDuplicates: 3             # identical orders in a row (symbol, side, type, prices, quantity) beyond the first
       duplicateWindow: 1s          # ... within this long of the previous one (default 1s)
       restrictedSymbols: [ABC]     # orders in these are RESTRICTED_SYMBOL
+    quoteProtection:       # market maker protection (see RULES.md, Market maker protection)
+      window: 1s           # fills of its quotes this long before the latest one count
+      volume: 500          # more quantity than this traded in the window pulls its quotes in that symbol
+      fills: 10            # ... more fills than this
+      percent: 200         # ... or more than this, each fill as a percentage of the size quoted, added up
 ```
 
 A scenario with one instrument may leave `symbol` out of its orders.
@@ -121,7 +126,7 @@ steps:
 | `block` | a participant, or `by`, `cancel` | The kill switch: the participant's new orders and replaces are rejected `BLOCKED` (cancels are not) until `unblock`; with `cancel: true` its working orders are cancelled too, except auction-only orders past their cancel cutoff. |
 | `unblock` | a participant, or `by` | Lifts a block, the kill switch's or a credit limit breach's (still over the limit, it is blocked again at once). |
 | `cancelAll` | `by`, `symbol`, `side`, `reason` | Cancels the participant's working orders — all of them, or only in `symbol` and/or on `side`. `reason` defaults to `ADMIN`; `CANCEL_ON_DISCONNECT` models a dropped session, `MASS_CANCEL` the owner's own mass cancel. |
-| `quote` | `by`, `id`, `entries` (each `symbol`, `id`, `bid`, `bidSize`, `offer`, `offerSize`), or one entry inline (`symbol`, `entry`, `bid` …) | A mass quote: sets the participant's quote per instrument and side (size 0 withdraws a side, a side not given stays). `id` defaults to `Q1`, `Q2` … per participant, an entry's `id` to its symbol; the quote sides' client order ids are `<id>:<entry id>:B` and `:S`. See [RULES.md](RULES.md#mass-quotes). |
+| `quote` | `by`, `id`, `reset`, `entries` (each `symbol`, `id`, `bid`, `bidSize`, `offer`, `offerSize`), or one entry inline (`symbol`, `entry`, `bid` …) | A mass quote: sets the participant's quote per instrument and side (size 0 withdraws a side, a side not given stays). `id` defaults to `Q1`, `Q2` … per participant, an entry's `id` to its symbol; the quote sides' client order ids are `<id>:<entry id>:B` and `:S`. `reset: true` first lifts tripped market maker protection; with no entry, that is all it does. See [RULES.md](RULES.md#mass-quotes). |
 | `cancelQuotes` | a participant, or `by`, `symbols` (a symbol or a list), `reason` | Withdraws the participant's quotes, all of them or only in `symbols`. `reason` defaults to `MASS_CANCEL`; with it, `RISK_LIMIT` or `KILL_SWITCH`, quotes past their cancel cutoff stay, as orders do for `cancelAll`. |
 | `expect` | see below | Checks; does not change anything. |
 
@@ -158,7 +163,9 @@ steps:
 With several instruments, key `book`, `phase`, `auction`, `indication` and `stats` by symbol:
 `book: {XYZ: {asks: …}}`.
 
-Objects match when every field you wrote matches; fields you leave out are not checked. Write
+Objects match when every field you wrote matches; fields you leave out are not checked, also for
+objects inside lists (`entries: [{entryId: X, code: QUOTE_PROTECTION}]` in a `QuoteAcknowledged`).
+Lists must have the same length. Write
 `none` (or `null`) to expect a missing value. Short names are accepted for common fields: `qty`,
 `cum`, `leaves`, `avgPx`, `tif`, `type` (order type), `ahead` (displayed quantity ahead in the
 queue at the same price), `display` (iceberg peak size), `min` (minimum quantity), `postOnly`, `shortSale` (`SHORT`, `SHORT_EXEMPT` or none), `pegLimit` (a midpoint peg's limit; its `price` is where it is pegged now, none while there is no midpoint), `extendedHours`, `held` (accepted but waiting off the book: an at-the-close order before the closing call, a regular-hours order during an extended-hours session), `stop`, `busted` (quantity of busted

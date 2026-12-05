@@ -619,9 +619,38 @@ Reference 5.1–5.4), with the reject handling of CME and Cboe:
   set is one order, replace or cancel.
 
 Simplifications: entries are applied one after another, each side matching as it is set (T7 first
-places every quote in the request, then matches); there is no market maker protection (quotes
-pulled after too many fills in a time window), no quote deactivation, no minimum size or maximum
-spread obligations, and quotes are allowed whenever orders are, including call phases.
+places every quote in the request, then matches); there is no quote deactivation, no minimum size
+or maximum spread obligations, and quotes are allowed whenever orders are, including call phases.
+
+### Market maker protection
+
+A participant with `quoteProtection` has its quotes pulled when they trade too much too fast, as
+T7's market maker protection (Functional Reference 5.6), Cboe's rate-based risk limits, Nasdaq's
+"Rapid Fire" and CME's Mass Quote Protection do:
+
+- Counts are kept per participant and instrument, over the fills of its quotes in the `window`
+  up to the latest one (T7: "a time window before the last trade"): `volume` (quantity traded),
+  `fills` (number of fills) and `percent` (each fill's quantity as a percentage of the size last
+  quoted on that side, rounded, added up: T7's percentage). A limit is passed when a count goes
+  over it; a limit left out (or 0) is not checked.
+- Fills of plain orders do not count, nor auction fills (T7 leaves out auction trades), nor
+  trades between the participant's own orders and quotes (Cboe: "Trades that occur with the same
+  EFID on both sides are not counted"). A quote side that trades on arrival counts.
+- The fill that passes a limit completes (Cboe: fills that push past a limit are completed).
+  Once the incoming order has finished matching, the venue reports `QuoteProtectionTriggered`
+  with the limit passed, withdraws the participant's quotes in that instrument (reason
+  `QUOTE_PROTECTION`, reported as ExecutionReports like any quote the venue removes) and starts
+  the counts again from zero (T7). A mass quote whose own fills trip it sets nothing more in that
+  instrument: the entry is rejected with `QUOTE_PROTECTION`.
+- Until it is reset, new quote entries in that instrument are rejected with `QUOTE_PROTECTION`
+  (FIX QuoteEntryRejectReason 3, "exceeds limit"); orders and quotes in other instruments are not
+  affected. A mass quote with `reset: true` (FIX MMProtectionReset 9773=Y, as at CME) lifts the
+  protection in every instrument before its entries are set, and the venue reports
+  `QuoteProtectionReset`. A new trading day lifts it too.
+
+Simplifications: no delta or vega counts (options), limits per participant rather than per
+session or business unit, quotes withdrawn rather than deactivated (T7 keeps deactivated quotes
+to reactivate them), and no exchange-wide minimum window or fill percentage (CME).
 
 ## Short sales
 
@@ -996,7 +1025,7 @@ It is answered by a MassQuoteAcknowledgement (b) as QuoteResponseLevel asks: 0 (
 acknowledgement, 1 only when an entry was rejected (listing the rejected entries), 2 always
 (listing every entry). QuoteStatus (297) is 0 (accepted) unless every entry was rejected, then 5
 with QuoteRejectReason (300). Rejected entries carry QuoteEntryRejectReason (368): 1 unknown
-symbol, 2 exchange closed, 3 over a limit, 4 too late, 5 unknown quote, 6 duplicate (a reused
+symbol, 2 exchange closed, 3 over a limit (or market maker protection tripped), 4 too late, 5 unknown quote, 6 duplicate (a reused
 QuoteID), 7 crossed, 9 not authorized (unknown participant, blocked, restricted symbol, currency
 not permitted, not enough position to sell); anything else is 8 (invalid
 price), as FIX 4.4 has no "other" for entries. Text (58) gives each rejected entry's reason. Quote
@@ -1008,7 +1037,9 @@ MassQuote: the venue gives each quote side the client order id built from it, so
 is a duplicate (and, like any rejected entry, withdraws that instrument's quote on the sides
 named). An entry without BidSize or OfferSize takes DefBidSize (293) or DefOfferSize (294); one
 without Symbol is rejected as an unknown symbol. The acknowledgement echoes each entry's prices
-and sizes as sent.
+and sizes as sent. MMProtectionReset (9773, CME's tag) Y lifts tripped
+[market maker protection](#market-maker-protection) before the entries are set; quotes the
+protection withdraws are ExecutionReports with ExecType 4 and Text `QUOTE_PROTECTION`.
 QuoteCancel (Z) with QuoteCancelType (298) 1 withdraws the sender's quotes in the instruments listed
 (NoQuoteEntries 295, Symbol), 4 all of them. It is always acknowledged with a
 MassQuoteAcknowledgement: QuoteStatus 1 (cancelled for symbol) or 4 (cancelled all) with the
@@ -1272,6 +1303,11 @@ checks that equal seeds produce identical event logs.
   <https://www.eurexchange.com/resource/blob/3470806/362c351541e687c629c5cdd4ce862fec/data/T7_Release_11.1_-_Functional_Reference_v.11.1.2.pdf>
 - Cboe U.S. Options BOE (Quote Update, priority on a size reduction, rejected modifications):
   <https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-options-boe-specification.md>
+- CME Mass Quote Protection (MMProtectionReset 9773):
+  <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457606136>; Cboe risk limit
+  types (rate-based Volume, Count, Percentage of Quote; same-EFID trades not counted):
+  <https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-options-risk-management-specification.md>;
+  Nasdaq SQF "Rapid Fire": <https://www.nasdaqtrader.com/content/technicalsupport/specifications/tradingproducts/sqfnom2.0.pdf>
 - CME iLink Mass Quote (QuoteEntryID in ClOrdID; rejected entries cancel the resting quote):
   <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/715620483/iLink+Mass+Quote>,
   <https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457703610>

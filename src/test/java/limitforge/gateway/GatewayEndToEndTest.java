@@ -2491,6 +2491,58 @@ public class GatewayEndToEndTest {
         assertTrue(text("/journal").contains("CANCEL_ON_DISCONNECT"));
     }
 
+    // Market maker protection: the pulled quotes are reported, later quotes are refused (368=3), and a
+    // MassQuote with MMProtectionReset (9773) Y quotes again.
+    @Test
+    void marketMakerProtectionPullsQuotesUntilAMassQuoteResetsIt() throws Exception {
+        live.close();
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .participant(limitforge.core.Participant.of("QMM").withQuoteProtection(
+                new limitforge.core.QuoteProtection(java.time.Duration.ofSeconds(1), 50, 0, 0)))
+            .startTime(java.time.LocalTime.of(8, 0))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        live = LiveVenue.start(options);
+        post("/clock", "{\"to\": \"09:31:00\"}");
+        FixClient mm = connect("QMM");
+        FixClient taker = connect("QTAKER");
+        mm.send(massQuote("Q1", 0, quoteEntry("E1", "DEMO", "99.90", 100, "100.10", 100)));
+        taker.send(newOrder("T1", '2', 60, "99.90"));
+        Message fill = mm.next(MsgType.EXECUTION_REPORT);
+        assertEquals('F', fill.getChar(150));
+        for (String clOrdId : List.of("Q1:1:E1:B", "Q1:1:E1:S")) {
+            Message pulled = mm.next(MsgType.EXECUTION_REPORT);
+            assertEquals(clOrdId, pulled.getString(11));
+            assertEquals('4', pulled.getChar(150));
+            assertEquals("QUOTE_PROTECTION", pulled.getString(58));
+        }
+
+        mm.send(massQuote("Q2", 1, quoteEntry("E1", "DEMO", "99.80", 100, "100.10", 100)));
+        Message refused = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        assertEquals("Q2", refused.getString(117));
+        assertEquals(5, refused.getInt(297));
+        assertEquals(3, refused.getGroup(1, 296).getGroup(1, 295).getInt(368), "exceeds limit");
+        assertTrue(refused.getString(58).contains("reset it to quote again"), refused.getString(58));
+
+        Message reset = massQuote("Q3", 2, quoteEntry("E1", "DEMO", "99.80", 100, "100.10", 100));
+        reset.setString(9773, "Y");
+        mm.send(reset);
+        Message accepted = mm.next(MsgType.MASS_QUOTE_ACKNOWLEDGEMENT);
+        assertEquals("Q3", accepted.getString(117));
+        assertEquals(0, accepted.getInt(297));
+        assertFalse(accepted.getGroup(1, 296).getGroup(1, 295).isSetField(368));
+        assertEquals(0, post("/steps", "{\"expect\": {\"orders\": {\"QMM/Q3:1:E1:B\": \"NEW\"}}}").get("failures").size());
+
+        ScenarioRunner.Result replayed = ScenarioRunner.run(ScenarioParser.parse(text("/journal"), null));
+        assertNull(replayed.error(), replayed.error());
+        assertEquals(live.query(venue -> venue.events().stream().map(GatewayEndToEndTest::comparable).toList()),
+            replayed.venue().events().stream().map(GatewayEndToEndTest::comparable).toList());
+    }
+
     // Drop copies follow quote sides from placement to withdrawal, though the owner only gets acknowledgements.
     @Test
     void dropCopiesSeeQuotesPlacedAndWithdrawn() throws Exception {

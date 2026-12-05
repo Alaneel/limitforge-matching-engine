@@ -67,6 +67,7 @@ LimitForge is built for the test, not the exchange:
 | US price protection: market order collars (the rest cancelled) and limit order price protection (rejects), per Nasdaq, NYSE or Cboe | ✅ | not surveyed | not surveyed |
 | US odd lots and round lots: orders of any size, a quote built up to a round lot (Reg NMS tiers 100/40/10/1), pegs and the price test going by that quote, odd-lot trades counting in volume only | ✅ | not surveyed | not surveyed |
 | Market maker mass quotes (FIX MassQuote and QuoteCancel): one quote per instrument and side, T7 priority rules, per-entry acknowledgements | ✅ | not surveyed | not surveyed |
+| Market maker protection: quotes pulled after too much volume, too many fills or too large a percentage traded in a window, refused until a reset (9773=Y) | ✅ | not surveyed | not surveyed |
 | Exchange pre-trade risk controls: order notional, daily credit limit (block and cancel on breach), duplicate orders, restricted symbols, kill switch | ✅ | not surveyed | not surveyed |
 | US extended hours: pre-market and post-market sessions for orders flagged eligible (TimeInForce GTX or TradingSessionID), regular-hours orders held for the open | ✅ | not surveyed | not surveyed |
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
@@ -256,6 +257,8 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [risk-controls](examples/risk-controls.yaml) | A participant's credit limit and duplicate check: orders over the limit rejected, a market order's execution that breaches it blocks the participant and cancels its orders; the kill switch blocks another one |
 | [odd-lots](examples/odd-lots.yaml) | US round lots: bids of 25, 25 and 60 quoted as 100 at the third price, an odd-lot sell taking the better bid, a midpoint peg trading with an odd lot inside the quote, a $400 stock's 40-share round lot |
 | [tick-table](examples/tick-table.yaml) | tick sizes by price band (0.0001 below 1.00, 0.01 from 1.00): refused off-band prices, the short sale floor and a midpoint across the band edge |
+| [mass-quotes](examples/mass-quotes.yaml) | a market maker's mass quotes: an update keeping its place only if it does not grow, size 0 withdrawing a side, a crossed entry rejected and withdrawing the quotes it names |
+| [market-maker-protection](examples/market-maker-protection.yaml) | quotes pulled after 200 traded within a second against a limit of 150, the next quote in that symbol refused while the other symbol's goes ahead, and a reset |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
 ## Market model

@@ -309,6 +309,14 @@ final class Expectations {
             for (int i = 0; i < actual.size(); i++) if (!same(expected.get(i), actual.get(i), enumField)) return false;
             return true;
         }
+        if (actual.isObject() && expected.isObject()) {
+            // Like an event: only the fields written are checked (a quote acknowledgement's entries).
+            for (Iterator<Map.Entry<String, JsonNode>> fields = expected.fields(); fields.hasNext(); ) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                if (!same(field.getValue(), actual.get(field.getKey()), enumField)) return false;
+            }
+            return true;
+        }
         return expected.equals(actual);
     }
 

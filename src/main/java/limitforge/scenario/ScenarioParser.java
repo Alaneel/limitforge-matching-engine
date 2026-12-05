@@ -285,7 +285,7 @@ public final class ScenarioParser {
                 continue;
             }
             checkKeys(node, path, Set.of("id", "stpGroup", "stp", "positionCheck", "currencies", "maxOrderQty", "maxMessagesPerSecond", "positions",
-                "risk"));
+                "risk", "quoteProtection"));
             Set<String> currencies = new LinkedHashSet<>();
             node.path("currencies").forEach(c -> currencies.add(c.asText()));
             Map<String, Long> positions = new TreeMap<>();
@@ -299,7 +299,8 @@ public final class ScenarioParser {
                 node.path("maxOrderQty").asLong(0),
                 positions,
                 node.path("maxMessagesPerSecond").asInt(0),
-                risk(node.path("risk"), path + ".risk")));
+                risk(node.path("risk"), path + ".risk"),
+                quoteProtection(node.path("quoteProtection"), path + ".quoteProtection")));
         }
         JsonNode flows = root.path("flows");
         if (!flows.isMissingNode() && !flows.isNull() && !flows.isArray()) {
@@ -493,25 +494,31 @@ public final class ScenarioParser {
             case "quote" -> {
                 // quote: {by: MM, id: Q1, entries: [{symbol: DEMO, id: E1, bid: "99.90", bidSize: 100, offer: ..., offerSize: ...}]}
                 // or one entry inline: {by: MM, symbol: DEMO, bid: ..., bidSize: ..., offer: ..., offerSize: ...}
+                // reset: true first lifts tripped market maker protection; with nothing else, it only does that.
                 if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {by: MM, entries: [...]}");
                 String by = required(node, "by", path).asText();
+                JsonNode resetNode = node.path("reset");
+                if (!resetNode.isMissingNode() && !resetNode.isBoolean()) throw new ScenarioException(path + ".reset: expected true or false");
+                boolean reset = resetNode.asBoolean(false);
                 List<limitforge.core.QuoteEntry> entries = new ArrayList<>();
                 if (node.has("entries")) {
-                    checkKeys(node, path, Set.of("by", "id", "entries"));
+                    checkKeys(node, path, Set.of("by", "id", "entries", "reset"));
                     JsonNode list = node.get("entries");
-                    if (!list.isArray() || list.isEmpty()) throw new ScenarioException(path + ".entries: expected a list of entries");
+                    if (!list.isArray() || list.isEmpty() && !reset) throw new ScenarioException(path + ".entries: expected a list of entries");
                     for (int i = 0; i < list.size(); i++) {
                         String at = path + ".entries[" + i + "]";
                         checkKeys(list.get(i), at, Set.of("symbol", "id", "bid", "bidSize", "offer", "offerSize"));
                         entries.add(quoteEntry(list.get(i), at, onlySymbol, list.get(i).path("id")));
                     }
                 } else {
-                    checkKeys(node, path, Set.of("by", "id", "entry", "symbol", "bid", "bidSize", "offer", "offerSize"));
-                    entries.add(quoteEntry(node, path, onlySymbol, node.path("entry")));
+                    checkKeys(node, path, Set.of("by", "id", "entry", "symbol", "bid", "bidSize", "offer", "offerSize", "reset"));
+                    boolean onlyReset = reset && !node.has("entry") && !node.has("symbol") && !node.has("bid") && !node.has("bidSize")
+                        && !node.has("offer") && !node.has("offerSize");
+                    if (!onlyReset) entries.add(quoteEntry(node, path, onlySymbol, node.path("entry")));
                 }
                 // Without 'id', quotes are numbered Q1, Q2, … per participant.
                 int number = amendments.merge("\u0001quote\u0000" + by, 1, Integer::sum);
-                return new Command.Quote(by, node.path("id").asText("Q" + number), entries);
+                return new Command.Quote(by, node.path("id").asText("Q" + number), entries, reset);
             }
             case "cancelQuotes" -> {
                 // cancelQuotes: MM (all), or {by: MM, symbols: [DEMO]}
@@ -556,6 +563,25 @@ public final class ScenarioParser {
      * participants[].risk: {maxOrderNotional: "1000000", creditLimit: "5000000", cancelOnBreach: true,
      * maxDuplicates: 3, duplicateWindow: 1s, restrictedSymbols: [XYZ]}.
      */
+    /** {@code quoteProtection: {window: 1s, volume: 500, fills: 10, percent: 200}}: any of the three limits. */
+    static limitforge.core.QuoteProtection quoteProtection(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {window: 1s, volume: 500}");
+        checkKeys(node, path, Set.of("window", "volume", "fills", "percent"));
+        for (String limit : List.of("volume", "fills", "percent")) {
+            JsonNode value = node.path(limit);
+            if (!value.isMissingNode() && !(value.isIntegralNumber() && value.canConvertToInt() && value.asInt() >= 0)) {
+                throw new ScenarioException(path + "." + limit + ": expected a whole number, 0 or more");
+            }
+        }
+        try {
+            return new limitforge.core.QuoteProtection(duration(required(node, "window", path), path + ".window"),
+                node.path("volume").asLong(0), node.path("fills").asInt(0), node.path("percent").asInt(0));
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException(path + ": " + e.getMessage(), e);
+        }
+    }
+
     static limitforge.core.RiskLimits risk(JsonNode node, String path) {
         if (node.isMissingNode() || node.isNull()) return null;
         if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {creditLimit: \"1000000\"}");

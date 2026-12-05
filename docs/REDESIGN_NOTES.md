@@ -376,6 +376,8 @@
 
 另外修了：非整数数量的确认回显 -1，现在原样回显所发的价格和数量，拒绝原因写明需要整数；支持 DefBidSize/DefOfferSize；Command.java 的 javadoc 错位；RULES.md 的拒绝原因 9 补全映射。采纳疑问：确认级别默认 0 时被拒条目没有任何回复，这是 FIX 规定，客户端清单已写明。
 
+**做市商保护（market maker protection）**：做市商同时在许多合约上报价，行情急变时可能在几毫秒内被连续吃掉，交易所因此都提供"成交过快就撤报价"的保护，做市软件必须能处理被撤后的状态。由后台调研代理读原文核对：Eurex T7 功能参考 5.6 按会话、产品统计成交量、Delta、Vega 和成交百分比（每笔成交量占报价量的百分比，取整后累加），只统计最近一笔成交之前时间窗口内的成交，限额为 0 不检查，竞价成交不计，超限后统计清零并停用报价；Cboe 风控规范有基于速率的成交量、笔数、报价百分比限额，同一 EFID 双方的成交不计，推过限额的那笔成交照常完成，超限后撤销报价并拒绝新报价，直到 Reset Risk；Nasdaq SQF 的 "Rapid Fire" 按百分比、时间间隔和可选成交量触发并清除报价；CME 的批量报价保护触发后撤销报价并拒绝后续批量报价，客户须在批量报价中带 9773 MMProtectionReset=Y 才能恢复。实现：参与者设置 `quoteProtection: {window, volume, fills, percent}`，按参与者、合约记录报价成交（普通订单、竞价成交和与自己的成交不计；到达即成交的报价边也计——报价边在场地接受时、撮合之前登记）；在每个操作结束时（与信用额度同一个结算循环）检查，任一计数严格超过限额就发 `QuoteProtectionTriggered`、统计清零、以 `QUOTE_PROTECTION` 撤销该合约的报价（照常发 ER），之后该合约的报价条目以 `QUOTE_PROTECTION` 拒绝（FIX 368=3）；批量报价中本条目的成交触发时，另一边不再设置、条目被拒。`quote` 步骤加 `reset: true`（可以不带条目），FIX 用 9773=Y，发 `QuoteProtectionReset`；新交易日也解除。顺带把预期匹配改为列表内的对象也只检查写出的字段（以前要求完全相等，无法检查确认里的单个条目）。测试：场景测试覆盖成交量、笔数、百分比（含刷新后的报价量和四舍五入）、严格大于、时间窗口、到达即成交、按合约隔离、普通订单/自成交/竞价不计、新交易日、单独重置、日志回放和配置错误；端到端测试检查撤销 ER、368=3、9773=Y 后恢复和日志重放事件一致；模糊测试给 p1 加保护并随机重置，新增不变量：触发后到重置或新交易日之前，该参与者该合约不再有报价被接受或改单。14 个变异全部被测试发现（其中两个最初存活：重置时也清统计掩盖了触发时清零，改为重置只解除触发；百分比取整没有测试，补了 2/3=67% 的用例）。简化：不做期权的 Delta/Vega，限额按参与者而非会话或业务单元，报价撤销而非停用（T7 保留停用的报价以便重新激活），没有交易所级的最小窗口或最低百分比（CME）。
+
 ## 8. 仍未验证
 
 - 没有真实用户试用过；"用户愿意用场景文件写交易所侧测试"仍是假设。
@@ -396,6 +398,9 @@
 - Eurex T7 Release 11.1 功能参考（报价，5.1–5.6）：<https://www.eurexchange.com/resource/blob/3470806/362c351541e687c629c5cdd4ce862fec/data/T7_Release_11.1_-_Functional_Reference_v.11.1.2.pdf>
 - Cboe U.S. Options BOE 规范：<https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-options-boe-specification.md>
 - CME iLink Mass Quote：<https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/715620483/iLink+Mass+Quote>
+- CME Mass Quote Protection（9773 MMProtectionReset）：<https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457606136>
+- Cboe U.S. Options 风控规范（基于速率的限额、同 EFID 成交不计）：<https://cdn.cboe.com/resources/techspec/technical-specifications-cboe-titanium-u-s-options-risk-management-specification.md>
+- Nasdaq SQF（Rapid Fire）：<https://www.nasdaqtrader.com/content/technicalsupport/specifications/tradingproducts/sqfnom2.0.pdf>
 - FIX 4.4 MassQuote / MassQuoteAcknowledgement / QuoteCancel：<https://www.onixs.biz/fix-dictionary/4.4/msgType_i_105.html>、<https://www.onixs.biz/fix-dictionary/4.4/msgType_b_98.html>、<https://www.onixs.biz/fix-dictionary/4.4/msgType_Z_90.html>
 - Binance STP FAQ：<https://developers.binance.com/docs/binance-spot-api-docs/faqs/stp_faq>
 - Binance 保留优先级改单：<https://developers.binance.com/docs/binance-spot-api-docs/faqs/order_amend_keep_priority>

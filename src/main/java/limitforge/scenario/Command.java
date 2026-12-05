@@ -68,10 +68,17 @@ public sealed interface Command {
         }
     }
 
-    /** A mass quote: the participant's quotes in each entry's instrument, set side by side. */
-    record Quote(String participant, String quoteId, List<limitforge.core.QuoteEntry> entries) implements Command {
+    /**
+     * A mass quote: the participant's quotes in each entry's instrument, set side by side. With
+     * {@code reset}, the participant's tripped market maker protection is lifted first.
+     */
+    record Quote(String participant, String quoteId, List<limitforge.core.QuoteEntry> entries, boolean reset) implements Command {
         public Quote {
             entries = List.copyOf(entries);
+        }
+
+        public Quote(String participant, String quoteId, List<limitforge.core.QuoteEntry> entries) {
+            this(participant, quoteId, entries, false);
         }
     }
 

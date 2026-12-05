@@ -508,6 +508,7 @@ public final class Venue {
         order.extendedHours = request.extendedHours();
         ordersById.put(order.orderId, order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
+        noteQuoteSide(order); // before it can trade, so fills on arrival count as quote fills
         if (order.expireAt != null) expiries.add(order);
         if (reserves(order)) reserve(order, order.leavesQty);
         emit(new Event.OrderAccepted(seq(), now, order.orderId, who, order.clOrdId, order.symbol, order.side,
@@ -909,6 +910,7 @@ public final class Venue {
             return;
         }
         withdrawQuoteContra();
+        noteQuoteSide(order);
 
         if (order.isPeg()) {
             amendPeg(state, order, newClOrdId, newQuantity, newLeaves, extra, newPrice);
@@ -1538,6 +1540,19 @@ public final class Venue {
     /** The participant's own quote the side being set would meet: withdrawn once that side is accepted. */
     private Order quoteContra;
 
+    /** The size of the quote side being set; recorded once the venue accepts it. */
+    private Long quoteSize;
+
+    /** Records the quote side the venue just accepted (new or replaced), before it can trade. */
+    private void noteQuoteSide(Order order) {
+        Long size = quoteSize;
+        quoteSize = null;
+        if (size == null) return;
+        quotedSize.put(order.orderId, size);
+        quoteSides.put(quoteKey(order.participant, order.symbol, order.side), order.orderId);
+        quoteOrders.add(order.orderId);
+    }
+
     private void withdrawQuoteContra() {
         Order contra = quoteContra;
         quoteContra = null;
@@ -1553,6 +1568,90 @@ public final class Venue {
      */
     public String quoting() {
         return quoting;
+    }
+
+    // ------------------------------------------------------------------ market maker protection
+
+    /** One counted quote fill. */
+    private record QuoteFill(LocalTime time, long quantity, long percent) {
+    }
+
+    /** Recent quote fills per participant \0 symbol, oldest first. */
+    private final Map<String, java.util.ArrayDeque<QuoteFill>> quoteFills = new LinkedHashMap<>();
+    /** Participant \0 symbol with new quote fills to check. */
+    private final java.util.Set<String> quoteFillsToCheck = new java.util.LinkedHashSet<>();
+    /** Participant \0 symbol where the protection tripped: quotes refused until reset. */
+    private final java.util.Set<String> protectionTripped = new java.util.HashSet<>();
+    /** Each quote side's size as last quoted, for the percentage of quote. */
+    private final Map<Long, Long> quotedSize = new HashMap<>();
+
+    private void noteQuoteFills(Event event) {
+        if (event instanceof Event.DayStarted) {
+            quoteFills.clear();
+            quoteFillsToCheck.clear();
+            protectionTripped.clear();
+            return;
+        }
+        // Auction fills do not count (T7), nor trades between the participant's own orders (Cboe).
+        if (!(event instanceof Event.Trade trade) || trade.auction() != null || trade.buyer().equals(trade.seller())) return;
+        noteQuoteFill(trade, trade.buyer(), trade.buyOrderId());
+        noteQuoteFill(trade, trade.seller(), trade.sellOrderId());
+    }
+
+    private void noteQuoteFill(Event.Trade trade, String participant, long orderId) {
+        if (!quoteOrders.contains(orderId)) return;
+        Participant owner = participants.get(participant);
+        if (owner == null || owner.quoteProtection() == null) return;
+        long quoted = Math.max(1, quotedSize.getOrDefault(orderId, trade.quantity()));
+        long percent = Math.round(100.0 * trade.quantity() / quoted);
+        String key = participant + '\0' + trade.symbol();
+        quoteFills.computeIfAbsent(key, k -> new java.util.ArrayDeque<>()).add(new QuoteFill(now, trade.quantity(), percent));
+        quoteFillsToCheck.add(key);
+    }
+
+    /** Trips the protection where a count is over its limit; returns whether any quotes were withdrawn. */
+    private boolean settleQuoteProtection() {
+        boolean withdrew = false;
+        while (!quoteFillsToCheck.isEmpty()) {
+            String key = quoteFillsToCheck.iterator().next();
+            quoteFillsToCheck.remove(key);
+            int split = key.indexOf('\0');
+            String participant = key.substring(0, split);
+            String symbol = key.substring(split + 1);
+            QuoteProtection protection = participants.get(participant).quoteProtection();
+            java.util.ArrayDeque<QuoteFill> fills = quoteFills.get(key);
+            LocalTime from = fills.peekLast().time().minus(protection.window());
+            while (!fills.isEmpty() && fills.peekFirst().time().isBefore(from)) fills.removeFirst();
+            long volume = 0;
+            long percent = 0;
+            for (QuoteFill fill : fills) {
+                volume += fill.quantity();
+                percent += fill.percent();
+            }
+            String limit = protection.volume() > 0 && volume > protection.volume() ? "volume " + volume + " > " + protection.volume()
+                : protection.fills() > 0 && fills.size() > protection.fills() ? "fills " + fills.size() + " > " + protection.fills()
+                : protection.percent() > 0 && percent > protection.percent() ? "percent " + percent + " > " + protection.percent()
+                : null;
+            if (limit == null) continue;
+            fills.clear(); // the statistics start again from zero (T7)
+            protectionTripped.add(key);
+            emit(new Event.QuoteProtectionTriggered(seq(), now, participant, symbol, limit));
+            for (Side side : Side.values()) {
+                Order order = workingQuote(participant, symbol, side);
+                if (order == null) continue;
+                terminate(order, CancelReason.QUOTE_PROTECTION, null);
+                withdrew = true;
+            }
+            publishMarketData(states.get(symbol));
+        }
+        return withdrew;
+    }
+
+    /** Lets the participant quote again where its market maker protection tripped. */
+    private void resetQuoteProtection(String participant) {
+        // The statistics already started again when it tripped; a reset only lifts the trip.
+        boolean any = protectionTripped.removeIf(key -> key.startsWith(participant + '\0'));
+        emit(new Event.QuoteProtectionReset(seq(), now, participant, any));
     }
 
     /** Whether the participant has a quote side still working. */
@@ -1579,6 +1678,15 @@ public final class Venue {
      * a stale quote it thinks it replaced. Ends with {@link Event.QuoteAcknowledged}.
      */
     public List<QuoteResult> quote(String participant, String quoteId, List<QuoteEntry> entries) {
+        return quote(participant, quoteId, entries, false);
+    }
+
+    /**
+     * As {@link #quote(String, String, List)}; with {@code resetProtection} first lifts the
+     * participant's tripped market maker protection (CME's MMProtectionReset on a mass quote).
+     */
+    public List<QuoteResult> quote(String participant, String quoteId, List<QuoteEntry> entries, boolean resetProtection) {
+        if (resetProtection) resetQuoteProtection(participant);
         List<QuoteResult> results = new ArrayList<>();
         quoting = participant;
         try {
@@ -1598,7 +1706,10 @@ public final class Venue {
         }
         RejectCode code = null;
         String problem = null;
-        if (!entry.namesBid() && !entry.namesOffer()) {
+        if (protectionTripped.contains(participant + '\0' + symbol)) {
+            code = RejectCode.QUOTE_PROTECTION;
+            problem = "Market maker protection tripped in " + symbol + ": reset it to quote again";
+        } else if (!entry.namesBid() && !entry.namesOffer()) {
             code = RejectCode.INVALID_QUANTITY;
             problem = "A quote entry needs a bid or an offer";
         }
@@ -1639,6 +1750,12 @@ public final class Venue {
                     problem = (side == Side.BUY ? "bid: " : "offer: ") + refused.text();
                     break;
                 }
+                // Its own fills tripped the protection: the venue pulled the quotes, the other side is not set.
+                if (protectionTripped.contains(participant + '\0' + symbol)) {
+                    code = RejectCode.QUOTE_PROTECTION;
+                    problem = "Market maker protection tripped in " + symbol + " by this entry's fills: reset it to quote again";
+                    break;
+                }
             }
         }
         if (problem == null) return new QuoteResult(entry.entryId(), symbol, null, null);
@@ -1664,28 +1781,20 @@ public final class Venue {
             Order contra = workingQuote(participant, symbol, side.opposite());
             quoteContra = contra != null && contra.price != null
                 && (side == Side.BUY ? price.compareTo(contra.price) >= 0 : price.compareTo(contra.price) <= 0) ? contra : null;
-            if (current != null) {
-                // The size is the new open quantity: what is used (traded, or traded and busted) plus it.
-                quoteReplace = true;
-                try {
+            quoteSize = size;
+            try {
+                if (current != null) {
+                    // The size is the new open quantity: what is used (traded, or traded and busted) plus it.
+                    quoteReplace = true;
                     replace(participant, current.clOrdId, clOrdId, current.usedQty() + size, price, null);
-                } finally {
-                    quoteReplace = false;
-                    quoteContra = null;
-                }
-            } else {
-                OrderView placed;
-                try {
-                    placed = submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY,
+                } else {
+                    submit(new NewOrder(participant, clOrdId, symbol, side, OrderType.LIMIT, TimeInForce.DAY,
                         size, price, null, 0, null, null, null, 0, false, null, false));
-                } finally {
-                    quoteContra = null;
                 }
-                Order added = placed == null ? null : ordersById.get(placed.orderId());
-                if (added != null) {
-                    quoteSides.put(quoteKey(participant, symbol, side), added.orderId);
-                    quoteOrders.add(added.orderId);
-                }
+            } finally {
+                quoteReplace = false;
+                quoteContra = null;
+                quoteSize = null;
             }
         }
         for (Event event : events.subList(mark, events.size())) {
@@ -1963,7 +2072,7 @@ public final class Venue {
         try {
             boolean again = true;
             while (again) {
-                again = false;
+                again = settleQuoteProtection(); // its withdrawals, too, may move pegs into trades
                 for (Participant participant : participants.values()) {
                     RiskLimits risk = participant.risk();
                     if (risk.creditLimit() == null || "CREDIT_LIMIT".equals(blocked.get(participant.id()))) continue;
@@ -3758,6 +3867,7 @@ public final class Venue {
 
     private void emit(Event event) {
         noteExposure(event);
+        noteQuoteFills(event);
         events.add(event);
         for (Consumer<Event> listener : listeners) listener.accept(event);
     }
