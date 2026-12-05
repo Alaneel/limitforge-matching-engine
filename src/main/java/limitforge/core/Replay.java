@@ -64,7 +64,10 @@ public record Replay(String symbol, String maker, String taker, int day, Executi
         if (day < 1) throw new IllegalArgumentException("replay " + symbol + ": day must be 1 or later");
         executions = executions == null ? Executions.TRADE : executions;
         offset = offset == null ? Duration.ZERO : offset;
+        // Scenario files (and so journals) give durations in milliseconds.
+        if (offset.toNanos() % 1_000_000 != 0) throw new IllegalArgumentException("replay " + symbol + ": offset must be whole milliseconds");
         messages = List.copyOf(messages);
+        if (messages.isEmpty()) throw new IllegalArgumentException("replay " + symbol + ": no messages");
         for (int i = 1; i < messages.size(); i++) {
             if (messages.get(i).time().isBefore(messages.get(i - 1).time())) {
                 throw new IllegalArgumentException("replay " + symbol + ": message " + (i + 1) + " is earlier than the one before");
@@ -90,9 +93,12 @@ public record Replay(String symbol, String maker, String taker, int day, Executi
             try {
                 if (cells.length != 6) throw new IllegalArgumentException("expected 6 columns, got " + cells.length);
                 BigDecimal seconds = new BigDecimal(cells[0].trim());
-                long nanos = seconds.movePointRight(9).setScale(0, java.math.RoundingMode.UNNECESSARY).longValueExact()
-                    + shift.toNanos();
-                if (nanos < 0 || nanos >= Duration.ofDays(1).toNanos()) {
+                if (seconds.stripTrailingZeros().scale() > 9) {
+                    throw new IllegalArgumentException("time " + cells[0].trim() + " has more than 9 decimals");
+                }
+                BigDecimal shifted = seconds.movePointRight(9).add(BigDecimal.valueOf(shift.getSeconds()).movePointRight(9))
+                    .add(BigDecimal.valueOf(shift.getNano()));
+                if (shifted.signum() < 0 || shifted.compareTo(BigDecimal.valueOf(Duration.ofDays(1).toNanos())) >= 0) {
                     throw new IllegalArgumentException("time " + cells[0].trim() + (shift.isZero() ? "" : " shifted by " + shift)
                         + " is not within the day");
                 }
@@ -103,9 +109,7 @@ public record Replay(String symbol, String maker, String taker, int day, Executi
                 int direction = Integer.parseInt(cells[5].trim());
                 if (direction != 1 && direction != -1) throw new IllegalArgumentException("direction must be 1 or -1");
                 BigDecimal price = type == 7 ? BigDecimal.valueOf(raw) : decimal(raw);
-                out.add(new Message(LocalTime.ofNanoOfDay(nanos), type, id, size, price, direction == 1 ? Side.BUY : Side.SELL));
-            } catch (ArithmeticException e) {
-                throw new IllegalArgumentException("line " + (i + 1) + ": time " + cells[0].trim() + " has more than 9 decimals", e);
+                out.add(new Message(LocalTime.ofNanoOfDay(shifted.longValueExact()), type, id, size, price, direction == 1 ? Side.BUY : Side.SELL));
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("line " + (i + 1) + ": " + e.getMessage(), e);
             }

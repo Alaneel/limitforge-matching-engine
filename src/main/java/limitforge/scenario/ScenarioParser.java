@@ -369,7 +369,11 @@ public final class ScenarioParser {
                 throw new ScenarioException(path + ".file: cannot read " + resolved + ": " + e.getMessage(), e);
             }
         } else {
-            text = node.get("messages").asText();
+            JsonNode lines = node.get("messages");
+            if (!lines.isTextual()) {
+                throw new ScenarioException(path + ".messages: expected the LOBSTER lines as text (a YAML block starting with |)");
+            }
+            text = lines.asText();
         }
         JsonNode day = node.path("day");
         if (!day.isMissingNode() && !(day.isIntegralNumber() && day.canConvertToInt())) {

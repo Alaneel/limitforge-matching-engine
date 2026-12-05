@@ -106,7 +106,7 @@ instrument, so the market around the algo is a real one, still identical on ever
 replays:
   - symbol: XYZ
     file: data/XYZ_message.csv  # relative to the scenario file
-    offset: 0s       # added to every message time (default 0), e.g. to move 09:30 to the venue's open
+    offset: 0s       # added to every message time, whole milliseconds (default 0), e.g. to move 09:30 to the venue's open
     day: 1           # the trading day it plays on (default 1)
     executions: trade  # trade (default): executions trade against the book; remove: they only shrink the recorded order
     maker: REPLAY-MM-XYZ  # participant ids (these are the defaults)
@@ -114,7 +114,7 @@ replays:
 ```
 
 Instead of `file`, `messages` takes the lines inline (a YAML block with `|`), handy for short
-tests. The recorded orders belong to the maker with ClOrdIDs `L<order id>`, so a step can expect
+tests. A replay needs at least one message. The recorded orders belong to the maker with ClOrdIDs `L<order id>`, so a step can expect
 one as `"REPLAY-MM-XYZ/L5"`. Messages that cannot be applied are skipped and counted in the
 `ReplayFinished` event (`skipped: {unknownOrder: 1}`). Replay participants need ids of their own,
 different from any flow's or other replay's. A recorded journal names the file by its absolute

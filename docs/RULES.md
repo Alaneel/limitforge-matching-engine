@@ -265,13 +265,16 @@ built from Nasdaq TotalView-ITCH; each line is time (seconds after midnight, up 
 event type, order id, size, price × 10000 and direction (1 buy, −1 sell; for an execution, the
 side of the resting order). Messages are applied on the virtual clock at their time plus the
 replay's offset, on the replay's day only; at one instant they come after background flow.
+Messages due before the venue's current time (a file that starts before the start time, or a
+replay on a live server whose clock is already past them) are played at once, in file order, at
+the current time: virtual time never goes back.
 
 | Type | LOBSTER meaning | Replayed as |
 |------|-----------------|-------------|
 | 1 | submission of a new limit order | a DAY limit order from the replay's maker, ClOrdID `L<id>` |
-| 2 | cancellation (partial deletion) | a replace to the smaller quantity at the same price, which keeps the order's place in the queue; all of it left: a cancel |
+| 2 | cancellation (partial deletion) | a replace to the smaller quantity, price unchanged (and not checked again against collars or bands), which keeps the order's place in the queue; all of it left: a cancel |
 | 3 | deletion | a cancel |
-| 4 | execution of a visible order | `trade` (default): an IOC limit order from the replay's taker, on the other side, at the execution price, for the executed size; `remove`: the size taken off the recorded order, with no trade |
+| 4 | execution of a visible order | `trade` (default): an IOC limit order from the replay's taker, on the other side, at the execution price, for the executed size (at most what is left of the recorded order); `remove`: the size taken off the recorded order, with no trade |
 | 5 | execution of a hidden order | skipped (`hiddenExecution`): it did not change the visible book |
 | 6 | cross trade (auction) | skipped (`crossTrade`): the venue runs its own auctions |
 | 7 | trading halt: price −1 halt, 1 resume, 0 quoting resumes | halts the instrument, or resumes it through a re-opening auction; 0 is skipped (`quotingResumes`) |
@@ -290,18 +293,22 @@ reason, never an error:
 
 - `unknownOrder`: the order was not entered by this replay (it rested before the file starts;
   LOBSTER's order book file is not read).
+- `notEntered`: the order's own submission was skipped (for one of the reasons below).
 - `orderGone`: the order was entered but is no longer working (a test's order or an execution
   took it, or the venue cancelled it).
-- `duplicateOrder`, `rejected`, `priceNotAccepted`: a submission with an id already used, of size
-  zero or refused by the venue, or a price off the tick or outside the collar (also an execution
-  at such a price).
+- `duplicateOrder`: a submission with an order id the file already used.
+- `rejected`: a message the venue refused (for example the maker or taker over a message rate,
+  quantity or lot rule), or of size zero; nothing changed.
+- `priceNotAccepted`: a submission or execution at a price off the tick or outside the collar.
 - `notContinuous`: an execution while the instrument is not in continuous trading.
 - `haltNotApplied`: a halt while not trading continuously or already halted, or a resumption while
   not halted or during a market-wide halt.
 - `dayEnded`: messages still due when the day ends; a replay never carries over to the next day.
 
 A cancellation or execution larger than what is left of the recorded order takes what is left and
-is counted as clamped. After its last message (or, with messages left, when the next trading day starts) each replay emits a
+is counted as clamped; an execution never trades past the recorded order. Replay participants are
+ordinary participants: configure one under `participants` to give it limits. After its last
+message (or, when the next trading day starts, with messages due after the close left) each replay emits a
 `ReplayFinished` event with the number of messages, how many were applied, the skips by reason
 and the clamped count.
 
