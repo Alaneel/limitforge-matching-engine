@@ -30,5 +30,7 @@ public enum RejectCode {
     THROTTLED,
     INVALID_STOP_PRICE,
     INVALID_TIME_IN_FORCE,
+    /** A limit order priced too far through the best contra price (limit order price protection). */
+    PRICE_PROTECTION,
     INJECTED
 }

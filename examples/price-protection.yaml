@@ -1,0 +1,37 @@
+name: Price protection
+description: >
+  Nasdaq's market collar and limit order protection. A market order trades at most the greater of
+  $0.25 or 5% worse than the best price when it arrives; the rest is cancelled, not rested. A limit
+  order priced more than the greater of $0.50 or 10% through the best offer (bid) is rejected.
+venue: {start: "10:00:00", priceProtection: NASDAQ}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - sell: {id: A1, by: MM, qty: 100, price: "50.00"}
+  - sell: {id: A2, by: MM, qty: 100, price: "52.00"}
+  - sell: {id: A3, by: MM, qty: 100, price: "53.00"}
+
+  # The best offer is 50.00, so the collar is 52.50: the 53.00 offer is out of reach and the rest
+  # of the market order is cancelled.
+  - buy: {id: MKT, by: FUND, qty: 300}
+  - expect:
+      trades: [{price: "50.00", qty: 100}, {price: "52.00", qty: 100}]
+      orders: {MKT: {status: CANCELLED, cum: 200}, A3: NEW}
+      events: [{type: OrderCancelled, clOrdId: MKT, reason: MARKET_COLLAR, cancelledQty: 100}]
+
+  # Now the best offer is 53.00: a buy up to 58.30 is accepted, one above it rejected.
+  - buy: {id: OK, by: FUND, qty: 10, price: "58.30"}
+  - buy: {id: FAT, by: FUND, qty: 10, price: "68.00"}
+  - expect:
+      trades: [{price: "53.00", qty: 10}]
+      rejects:
+        - id: FAT
+          code: PRICE_PROTECTION
+          text: "Buy price 68.00 is more than 5.30 (the greater of 10% and 0.50) above the best offer 53.00: limit order price protection allows up to 58.30"
+
+  # A replace to a price beyond the protection is refused; the order stays as it was.
+  - buy: {id: BID, by: FUND, qty: 10, price: "45.00"}
+  - amend: {id: BID, by: FUND, price: "60.00"}
+  - expect:
+      events: [{type: CancelRejected, responseTo: REPLACE, code: PRICE_PROTECTION}]
+      orders: {BID: {status: NEW, price: "45.00"}}

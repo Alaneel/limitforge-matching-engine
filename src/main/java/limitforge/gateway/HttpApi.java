@@ -190,7 +190,7 @@ final class HttpApi {
                 + " messages, reject the next orders, lose or duplicate the next order responses, skip sequence numbers"
                 + " before the next one, or drop the FIX connection",
             "POST /reset     discard orders, positions and the journal",
-            "GET  /state     trading day, time, today's closing call and close, auction cutoffs, any market-wide halt, phases, reference prices",
+            "GET  /state     trading day, time, today's closing call and close, auction cutoffs, price protection, any market-wide halt, phases, reference prices",
             "GET  /book/{symbol}",
             "GET  /orders/{participant}/{clOrdId}   order state and explanation",
             "GET  /events?after=N&limit=M",
@@ -198,6 +198,17 @@ final class HttpApi {
             routes.add(route);
         }
         return node;
+    }
+
+    private static void putBand(ObjectNode parent, String key, limitforge.core.PriceProtection.Band band) {
+        if (band == null) return;
+        ObjectNode node = parent.putObject(key);
+        if (band.percent() != null) node.put("percent", band.percent().toPlainString());
+        else node.put("percent", "10/5/3 by price");
+        node.put("minimum", band.minimum().toPlainString());
+        node.put("atThreshold", band.atThreshold());
+        node.put("lastSaleFallback", band.lastSaleFallback());
+        node.put("regularHoursOnly", band.regularHoursOnly());
     }
 
     private static void putCutoff(ObjectNode node, String key, java.time.Duration before, java.time.LocalTime auction) {
@@ -223,6 +234,13 @@ final class HttpApi {
             putCutoff(cutoffs, "marketOnClose", c.marketOnClose(), close);
             putCutoff(cutoffs, "limitOnClose", c.limitOnClose(), close);
             putCutoff(cutoffs, "cancelOnClose", c.cancelOnClose(), close);
+        }
+        // Market order collars and limit order price protection, if the venue has any.
+        limitforge.core.PriceProtection protection = venue.config().priceProtection();
+        if (protection.any()) {
+            ObjectNode bands = node.putObject("priceProtection");
+            putBand(bands, "marketCollar", protection.marketCollar());
+            putBand(bands, "limitProtection", protection.limitProtection());
         }
         node.put("lastSeq", venue.lastSeq());
         // A market-wide circuit breaker halt in effect (a Level 3 halt ends with the close).

@@ -28,6 +28,8 @@ venue:
   postMarket: "20:00:00"   # and a post-market session from the close to then (default: none)
   cutoffs: NASDAQ          # auction-only order cutoffs: NYSE, NASDAQ, CBOE, or times before the auction,
                            #   {marketOnOpen, limitOnOpen, cancelOnOpen, marketOnClose, limitOnClose, cancelOnClose: 10m}
+  priceProtection: NASDAQ   # market order collar and limit order price protection: NASDAQ, NYSE, CBOE, or
+                           #   {marketCollar: {percent: 5, minimum: "0.25"}, limitProtection: {percent: 10, minimum: "0.50"}}
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)

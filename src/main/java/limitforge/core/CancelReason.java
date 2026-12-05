@@ -45,6 +45,11 @@ public enum CancelReason {
      * outside a Limit Up-Limit Down price band.
      */
     PRICE_BAND,
+    /**
+     * Market order remainder that would have traded beyond its collar: further from the best contra
+     * price at its arrival than the venue's market collar allows (Nasdaq Rule 4703(d), Cboe BZX 11.9(a)(2)).
+     */
+    MARKET_COLLAR,
     /** Day order (or other non-GTC order) still open when the market closed. */
     EXPIRED,
     /** Cancelled by the venue operator. */

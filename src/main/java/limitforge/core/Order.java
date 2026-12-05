@@ -57,6 +57,8 @@ final class Order {
     BigDecimal stopPrice;
     /** A stop order that has not been triggered yet: off the book, invisible, not in auctions. */
     boolean waiting;
+    /** The worst price a market order may trade at, set as it arrives (the venue's market collar); null for none. */
+    BigDecimal collar;
 
     Order(long orderId, String participant, String clOrdId, String symbol, Side side, OrderType type,
           TimeInForce tif, BigDecimal price, long quantity, String stpGroup, StpMode stpMode,
