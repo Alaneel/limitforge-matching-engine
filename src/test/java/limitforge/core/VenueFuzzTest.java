@@ -150,7 +150,29 @@ class VenueFuzzTest {
         Map<String, Integer> restrictedThrough = new HashMap<>();
         List<String> breaches = new ArrayList<>();
         Map<Long, BigDecimal> collars = new HashMap<>(); // market order → the worst price it may trade at
+        Map<Long, BigDecimal> limits = new HashMap<>(); // limit order → its price, unless the venue ever re-priced it
         venue.addListener(event -> {
+            if (event instanceof Event.OrderAccepted accepted && accepted.orderType() == OrderType.LIMIT) {
+                limits.put(accepted.orderId(), accepted.price());
+            }
+            if (event instanceof Event.OrderRepriced repriced) limits.remove(repriced.orderId()); // its own limit differs now
+            // A replace to a new price beyond the limit protection is refused in continuous trading.
+            if (event instanceof Event.OrderReplaced replaced && limits.containsKey(replaced.orderId())) {
+                BigDecimal before = limits.put(replaced.orderId(), replaced.price());
+                OrderView order = venue.order(replaced.orderId());
+                List<limitforge.core.BookLevel> top = venue.depth(replaced.symbol(), replaced.side().opposite());
+                PriceProtection.Band band = venue.config().priceProtection().limitProtection();
+                if (band != null && !top.isEmpty() && replaced.price().compareTo(before) != 0
+                    && venue.phase(replaced.symbol()) == Phase.CONTINUOUS
+                    && order.timeInForce() != TimeInForce.AT_THE_OPEN && order.timeInForce() != TimeInForce.AT_THE_CLOSE) {
+                    BigDecimal best = top.get(0).price();
+                    BigDecimal distance = band.distance(best, best);
+                    if (replaced.side() == Side.BUY ? replaced.price().compareTo(best.add(distance)) > 0
+                        : replaced.price().compareTo(best.subtract(distance)) < 0) {
+                        breaches.add("limit order replaced beyond the limit protection from " + best + ": " + replaced);
+                    }
+                }
+            }
             // A market order arriving in continuous trading never trades beyond its collar, and no limit
             // order priced beyond the limit protection is accepted then.
             PriceProtection protection = venue.config().priceProtection();

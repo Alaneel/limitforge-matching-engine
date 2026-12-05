@@ -174,6 +174,9 @@ public final class ScenarioParser {
             throw new ScenarioException("venue.priceProtection: expected NASDAQ, NYSE, CBOE or a mapping such as {marketCollar: {percent: 5}}");
         }
         checkKeys(node, "venue.priceProtection", Set.of("marketCollar", "limitProtection"));
+        if (node.path("marketCollar").isObject()) {
+            checkKeys(node.path("marketCollar"), "venue.priceProtection.marketCollar", Set.of("percent", "minimum", "tiered"));
+        }
         return new limitforge.core.PriceProtection(band(node.path("marketCollar"), "venue.priceProtection.marketCollar"),
             band(node.path("limitProtection"), "venue.priceProtection.limitProtection"));
     }

@@ -17,7 +17,7 @@ import java.util.Objects;
  * market collar is the greater of $0.50 or 5%. NYSE (Rule 7.31(a)(2)(B), limit order price
  * protection): limit orders at or beyond the greater of $0.15 or 10%, 5% or 3% (by price) from
  * the best offer (bid) are rejected in regular hours, measured from the last trade or the previous
- * close when that side is empty.
+ * close when that side is empty; the percentage goes by that reference price.
  *
  * @param marketCollar    how far from the best contra price on arrival a market order may trade;
  *                        null for no collar
@@ -25,6 +25,12 @@ import java.util.Objects;
  */
 public record PriceProtection(Band marketCollar, Band limitProtection) {
     public static final PriceProtection NONE = new PriceProtection(null, null);
+
+    public PriceProtection {
+        if (marketCollar != null && (marketCollar.atThreshold() || marketCollar.lastSaleFallback() || marketCollar.regularHoursOnly())) {
+            throw new IllegalArgumentException("a market collar takes only percent, minimum and tiered");
+        }
+    }
 
     /** Nasdaq: market collar $0.25 or 5%; limit order protection $0.50 or 10%, in every session. */
     public static final PriceProtection NASDAQ = new PriceProtection(
@@ -49,8 +55,8 @@ public record PriceProtection(Band marketCollar, Band limitProtection) {
      *
      * @param percent          percent of the reference price; null with {@code tiered}
      * @param minimum          least distance, in price; zero for none
-     * @param tiered           percent by the price, as for clearly erroneous trades: 10% up to $25.00,
-     *                         5% up to $50.00, 3% above
+     * @param tiered           percent by the reference price, as for clearly erroneous trades: 10% up
+     *                         to $25.00, 5% up to $50.00, 3% above
      * @param atThreshold      a price exactly at the distance is beyond it too (NYSE "at or above");
      *                         otherwise only a price further away is
      * @param lastSaleFallback with no best contra price, measure from the last trade, or the
