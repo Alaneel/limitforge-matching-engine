@@ -163,7 +163,8 @@ special days.
   iceberg display quantity (`INVALID_DISPLAY_QTY`), minimum quantity (`INVALID_MIN_QTY`), post-only order type
   (`INVALID_POST_ONLY`), GTD expiry (`INVALID_EXPIRE_TIME`), midpoint peg time in force (`INVALID_TIME_IN_FORCE`),
   phase/TIF compatibility (`MARKET_CLOSED` after the close;
-  post-only and pegs in continuous trading only), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), market short sale
+  post-only and pegs in continuous trading only), auction cutoffs (`TOO_LATE`), limit order price
+  protection (`PRICE_PROTECTION`), post-only not crossing (`WOULD_TAKE_LIQUIDITY`), market short sale
   or short midpoint peg under the price test (`SHORT_SALE_PRICE_TEST`), position check for long sales. The first
   failing check is the reject code.
 - The reference price is the instrument's configured reference until the first trade, then the
@@ -376,6 +377,55 @@ Pending (cancelled after the cross), and accepts late limit-on-open orders betwe
 3:50 and 4:00 for its volatility closing auction. None of this is modelled. The owner's mass
 cancel does not say that some orders stayed working: its report counts only the orders it
 cancelled. Imbalance-only orders do not exist here.
+
+## Price protection
+
+US listing markets protect clients from orders that would trade far from the market: a market
+order's *collar* cancels the part that would trade too far from the best price on arrival, and
+*limit order price protection* rejects a limit order priced too far through the best contra
+price. On this single venue the national best bid and offer is the venue's own displayed best
+bid and offer. The venue's `priceProtection` sets both:
+
+| | Market collar | Limit order protection |
+| --- | --- | --- |
+| `NASDAQ` (Rules 4703(d), 4757(c)) | greater of $0.25 or 5% | more than the greater of $0.50 or 10%; every session |
+| `NYSE` (Rule 7.31(a)(2)(B)) | — (see below) | at or beyond the greater of $0.15 or 10% / 5% / 3%; regular hours |
+| `CBOE` (BZX Rule 11.9(a)(2)) | greater of $0.50 or 5% | — (an optional user risk setting there) |
+
+- **Market collar.** When a market order arrives in continuous trading (a triggered stop order
+  when it triggers), its collar is set from the best displayed contra price (or, with only hidden
+  orders on that side, the best one): a buy may trade up to the best offer plus the collar
+  distance (rounded down to the tick), a sell down to the best bid minus it (rounded up). The
+  order trades through the book up to that price; the rest is cancelled at once, `MARKET_COLLAR`
+  (FIX ExecType 4, OrdStatus 4, Text `MARKET_COLLAR`), never rested. A
+  fill-or-kill market order that cannot fill inside its collar is cancelled whole with the same
+  reason. The collar is fixed at arrival: it does not move as the order trades. Market orders in
+  call phases (auctions) have no collar. Midpoint pegs are not market orders.
+- **Limit order price protection.** A new limit order, or a replace to a new price, is rejected
+  `PRICE_PROTECTION` (FIX OrdRejReason 99 with Text; an OrderCancelReject for a replace) when it is
+  priced beyond the best offer (for a buy) or bid (for a sell) by more than the distance; with
+  `NYSE`, at or beyond it. The Text gives the reference, the distance and the highest (lowest)
+  price allowed, for example `Buy price 58.31 is more than 5.30 (the greater of 10% and 0.50) above
+  the best offer 53.00: limit order price protection allows up to 58.30`. It is checked in
+  continuous trading and, for `NASDAQ`, in the pre-market and post-market sessions; never in call
+  phases or halts, nor for at-the-open, at-the-close, stop limit or midpoint peg orders (the crosses
+  and pegs are excluded at Nasdaq). With no contra price `NASDAQ` skips the check; `NYSE` measures
+  from the last regular-hours trade, else the previous close. `NYSE`'s percentage is 10% up to
+  $25.00, 5% up to $50.00 and 3% above, by the last trade (else the previous close).
+- Custom bands: `priceProtection: {marketCollar: {percent: 5, minimum: "0.25"}, limitProtection:
+  {percent: 10, minimum: "0.50"}}`, with optional `tiered` (10/5/3% instead of `percent`),
+  `atThreshold`, `lastSaleFallback` and `regularHoursOnly` flags on either band. `GET /state` shows
+  the bands.
+- Background flow never sends an order the protection would reject.
+
+Simplifications: NYSE's own market order collar (Rule 7.31(a)(1)(B), Trading Collars) does not
+cancel: the order is held, undisplayed, one tick inside the collar until liquidity appears there
+or the collar is recalculated from the next last sale; NYSE also rejects market orders when there
+is no contra-side quote. Neither is modelled, so `NYSE` has no market collar. Nasdaq's limit order
+protection takes the threshold from the NBBO across all markets and, after the 2026 change, skips
+the check with a zero bid; Cboe's crossed-market limit (5¢ or 0.5% through a crossed protected
+quote) has no meaning on one venue. Exchanges report these with their own codes (Nasdaq cancel
+reason `K`, NYSE `Rxxx` Text codes); here the reasons are the codes above.
 
 ## Self-trade prevention
 
@@ -725,7 +775,7 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | replaced | ExecutionReport | ExecType=5, OrigClOrdID |
 | cancelled | ExecutionReport | ExecType=4, Text = reason |
 | expired | ExecutionReport | ExecType=C |
-| rejected | ExecutionReport | ExecType=8, OrdRejReason (1 unknown symbol, 2 market closed, 3 over the size limit, 4 too late to enter: past an auction cutoff, 6 duplicate ClOrdID, 13 bad quantity, 99 other), Text = code and explanation |
+| rejected | ExecutionReport | ExecType=8, OrdRejReason (1 unknown symbol, 2 market closed, 3 over the size limit, 4 too late to enter: past an auction cutoff, 6 duplicate ClOrdID, 13 bad quantity, 99 other, such as `PRICE_PROTECTION`), Text = code and explanation |
 | cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late: the order is done, or an auction-only order past its cancel cutoff; 1 unknown order, 6 duplicate ClOrdID) |
 | good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |

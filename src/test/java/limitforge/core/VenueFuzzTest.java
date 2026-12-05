@@ -38,6 +38,11 @@ class VenueFuzzTest {
     private static final AuctionCutoffs CUTOFFS = new AuctionCutoffs(java.time.Duration.ofMinutes(2), java.time.Duration.ofMinutes(2),
         java.time.Duration.ofMinutes(5), java.time.Duration.ofMinutes(5), java.time.Duration.ofMinutes(2), java.time.Duration.ofMinutes(10));
 
+    /** Tight bands, so the random prices reach them: market collar 1% (at least 0.01), limit protection 3% (at least 0.05). */
+    private static final PriceProtection PROTECTION = new PriceProtection(
+        new PriceProtection.Band(BigDecimal.ONE, new BigDecimal("0.01")),
+        new PriceProtection.Band(new BigDecimal("3"), new BigDecimal("0.05")));
+
     @Test
     void invariantsHoldForManySeeds() {
         Map<String, Integer> seen = new HashMap<>();
@@ -60,7 +65,8 @@ class VenueFuzzTest {
                     key += ":CUTOFF";
                 }
                 if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED || rejected.code() == RejectCode.TOO_LATE
-                    || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY || rejected.code() == RejectCode.SHORT_SALE_PRICE_TEST)) {
+                    || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY || rejected.code() == RejectCode.SHORT_SALE_PRICE_TEST
+                    || rejected.code() == RejectCode.PRICE_PROTECTION)) {
                     key += ":" + rejected.code();
                 }
                 if (event instanceof Event.VolatilityInterruption vi) {
@@ -87,7 +93,7 @@ class VenueFuzzTest {
             "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED",
             "MarketWideHalt:1", "MarketWideHalt:2:INDEX", "MarketWideHalt:3",
             "PhaseChanged:PRE_MARKET", "PhaseChanged:POST_MARKET", "Trade:EXTENDED_HOURS",
-            "OrderRejected:TOO_LATE", "CancelRejected:CUTOFF")) {
+            "OrderRejected:TOO_LATE", "CancelRejected:CUTOFF", "OrderCancelled:MARKET_COLLAR", "OrderRejected:PRICE_PROTECTION")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -109,6 +115,7 @@ class VenueFuzzTest {
         // IDX stands in for the market index: a decline from its previous close halts every instrument.
         VenueConfig.Builder builder = VenueConfig.builder().startTime(LocalTime.of(8, 0)).circuitBreakerIndex("IDX");
         if (seed % 4 == 1) builder.auctionCutoffs(CUTOFFS); // and every fourth other one has Nasdaq's auction cutoffs
+        if (seed % 4 == 2) builder.priceProtection(PROTECTION); // and another fourth market collars and limit protection
         if (seed % 4 == 0) {
             builder.schedule(new Schedule(LocalTime.of(9, 30), LocalTime.of(16, 0), LocalTime.of(16, 5),
                 LocalTime.of(9, 0), LocalTime.of(16, 20)));
@@ -142,7 +149,38 @@ class VenueFuzzTest {
         // The short sale price test: restricted through which day, per symbol; breaches found by the listener.
         Map<String, Integer> restrictedThrough = new HashMap<>();
         List<String> breaches = new ArrayList<>();
+        Map<Long, BigDecimal> collars = new HashMap<>(); // market order → the worst price it may trade at
         venue.addListener(event -> {
+            // A market order arriving in continuous trading never trades beyond its collar, and no limit
+            // order priced beyond the limit protection is accepted then.
+            PriceProtection protection = venue.config().priceProtection();
+            if (event instanceof Event.OrderAccepted accepted && venue.phase(accepted.symbol()) == Phase.CONTINUOUS
+                && accepted.timeInForce() != TimeInForce.AT_THE_OPEN && accepted.timeInForce() != TimeInForce.AT_THE_CLOSE) {
+                Side contra = accepted.side().opposite();
+                List<limitforge.core.BookLevel> top = venue.depth(accepted.symbol(), contra);
+                BigDecimal best = top.isEmpty() ? null : top.get(0).price();
+                Instrument instrument = venue.config().instruments().stream()
+                    .filter(i -> i.symbol().equals(accepted.symbol())).findFirst().orElseThrow();
+                if (best != null && accepted.orderType() == OrderType.MARKET && protection.marketCollar() != null) {
+                    BigDecimal distance = protection.marketCollar().distance(best, best);
+                    collars.put(accepted.orderId(), accepted.side() == Side.BUY ? instrument.floorToTick(best.add(distance))
+                        : instrument.ceilToTick(best.subtract(distance)));
+                }
+                if (best != null && accepted.orderType() == OrderType.LIMIT && protection.limitProtection() != null) {
+                    BigDecimal distance = protection.limitProtection().distance(best, best);
+                    boolean beyond = accepted.side() == Side.BUY ? accepted.price().compareTo(best.add(distance)) > 0
+                        : accepted.price().compareTo(best.subtract(distance)) < 0;
+                    if (beyond) breaches.add("limit order accepted beyond the limit protection from " + best + ": " + accepted);
+                }
+            }
+            if (event instanceof Event.Trade trade && trade.auction() == null && trade.aggressor() != null) {
+                long taker = trade.aggressor() == Side.BUY ? trade.buyOrderId() : trade.sellOrderId();
+                BigDecimal collar = collars.get(taker);
+                if (collar != null && (trade.aggressor() == Side.BUY ? trade.price().compareTo(collar) > 0
+                    : trade.price().compareTo(collar) < 0)) {
+                    breaches.add("market order traded beyond its collar " + collar + ": " + trade);
+                }
+            }
             if (event instanceof Event.ShortSaleRestricted restricted) {
                 restrictedThrough.put(restricted.symbol(), restricted.throughDay());
             }

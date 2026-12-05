@@ -1688,6 +1688,62 @@ public class GatewayEndToEndTest {
     }
 
     @Test
+    void aCollaredMarketOrderIsCancelledAndAnAggressiveLimitOrderRejected() throws Exception {
+        ServerOptions options = new ServerOptions();
+        options.venue = limitforge.core.VenueConfig.builder()
+            .instrument(ServerOptions.demoVenue().instruments().get(0))
+            .startTime(java.time.LocalTime.of(10, 0))
+            .priceProtection(new limitforge.core.PriceProtection(
+                new limitforge.core.PriceProtection.Band(new java.math.BigDecimal("5"), new java.math.BigDecimal("0.25")),
+                new limitforge.core.PriceProtection.Band(new java.math.BigDecimal("2"), new java.math.BigDecimal("0.50"))))
+            .build();
+        options.date = DAY_ONE;
+        options.fixPort = 0;
+        options.httpPort = 0;
+        LiveVenue started = LiveVenue.start(options);
+        try {
+            FixClient seller = new FixClient("PP-S", started.fixPort(), "FIX.4.4");
+            FixClient buyer = new FixClient("PP-B", started.fixPort(), "FIX.4.4");
+            clients.add(seller);
+            clients.add(buyer);
+            String[][] asks = {{"A1", "100.00"}, {"A2", "104.00"}, {"A3", "106.00"}};
+            for (String[] ask : asks) {
+                seller.send(newOrder(ask[0], '2', 10, ask[1]));
+                assertEquals('0', seller.next(MsgType.EXECUTION_REPORT).getChar(150));
+            }
+            JsonNode state = Json.JSON.readTree(http.send(HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + started.httpPort() + "/state")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).body());
+            assertEquals("5", state.path("priceProtection").path("marketCollar").path("percent").asText(), state.toString());
+
+            // The collar is 105.00 (5% above the best offer 100.00): the 106.00 offer is out of reach.
+            Message market = newOrder("M1", '1', 30, "100.00");
+            market.setChar(40, '1');
+            market.removeField(44);
+            buyer.send(market);
+            assertEquals('0', buyer.next(MsgType.EXECUTION_REPORT).getChar(150));
+            assertEquals('F', buyer.next(MsgType.EXECUTION_REPORT).getChar(150));
+            assertEquals('F', buyer.next(MsgType.EXECUTION_REPORT).getChar(150));
+            Message cancelled = buyer.next(MsgType.EXECUTION_REPORT);
+            assertEquals('4', cancelled.getChar(150));
+            assertEquals('4', cancelled.getChar(39));
+            assertEquals(20, cancelled.getInt(14));
+            assertEquals(0, cancelled.getInt(151));
+            assertEquals("MARKET_COLLAR", cancelled.getString(58));
+
+            // A buy more than 2% (2.12) above the best offer 106.00 is rejected.
+            buyer.send(newOrder("L1", '1', 10, "109.00"));
+            Message rejected = buyer.next(MsgType.EXECUTION_REPORT);
+            assertEquals('8', rejected.getChar(150));
+            assertEquals(99, rejected.getInt(103));
+            assertTrue(rejected.getString(58).startsWith("PRICE_PROTECTION: Buy price 109.00 is more than 2.12"),
+                rejected.getString(58));
+        } finally {
+            started.close();
+        }
+    }
+
+    @Test
     void lateOnCloseOrdersAndCancelsAreRejectedAsTooLate() throws Exception {
         ServerOptions options = new ServerOptions();
         java.time.Duration m10 = java.time.Duration.ofMinutes(10);

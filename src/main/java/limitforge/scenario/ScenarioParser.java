@@ -154,6 +154,44 @@ public final class ScenarioParser {
         }
     }
 
+    /**
+     * venue.priceProtection: a listing market's market order collar and limit order price
+     * protection by name (NASDAQ, NYSE or CBOE), or {marketCollar: {percent: 5, minimum: "0.25"},
+     * limitProtection: {percent: 10, minimum: "0.50"}}.
+     */
+    static limitforge.core.PriceProtection priceProtection(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return limitforge.core.PriceProtection.NONE;
+        if (node.isTextual()) {
+            return switch (node.asText().trim().toUpperCase(java.util.Locale.ROOT)) {
+                case "NASDAQ" -> limitforge.core.PriceProtection.NASDAQ;
+                case "NYSE" -> limitforge.core.PriceProtection.NYSE;
+                case "CBOE" -> limitforge.core.PriceProtection.CBOE;
+                default -> throw new ScenarioException("venue.priceProtection: '" + node.asText()
+                    + "' is not NASDAQ, NYSE or CBOE; or give the bands, e.g. {marketCollar: {percent: 5, minimum: \"0.25\"}}");
+            };
+        }
+        if (!node.isObject()) {
+            throw new ScenarioException("venue.priceProtection: expected NASDAQ, NYSE, CBOE or a mapping such as {marketCollar: {percent: 5}}");
+        }
+        checkKeys(node, "venue.priceProtection", Set.of("marketCollar", "limitProtection"));
+        return new limitforge.core.PriceProtection(band(node.path("marketCollar"), "venue.priceProtection.marketCollar"),
+            band(node.path("limitProtection"), "venue.priceProtection.limitProtection"));
+    }
+
+    private static limitforge.core.PriceProtection.Band band(JsonNode node, String path) {
+        if (node.isMissingNode() || node.isNull()) return null;
+        if (!node.isObject()) throw new ScenarioException(path + ": expected a mapping such as {percent: 5, minimum: \"0.25\"}");
+        checkKeys(node, path, Set.of("percent", "minimum", "tiered", "atThreshold", "lastSaleFallback", "regularHoursOnly"));
+        try {
+            return new limitforge.core.PriceProtection.Band(decimal(node.path("percent"), path + ".percent"),
+                decimal(node.path("minimum"), path + ".minimum"), node.path("tiered").asBoolean(false),
+                node.path("atThreshold").asBoolean(false), node.path("lastSaleFallback").asBoolean(false),
+                node.path("regularHoursOnly").asBoolean(false));
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException(path + ": " + e.getMessage(), e);
+        }
+    }
+
     /** venue.circuitBreaker: {index: SYMBOL}, the instrument standing in for the S&P 500. */
     private static String circuitBreakerIndex(JsonNode node) {
         if (node.isMissingNode() || node.isNull()) return null;
@@ -174,7 +212,8 @@ public final class ScenarioParser {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
             checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
-                "holidays", "earlyCloses", "circuitBreaker", "preMarket", "postMarket", "cutoffs"));
+                "holidays", "earlyCloses", "circuitBreaker", "preMarket", "postMarket", "cutoffs",
+                "priceProtection"));
         }
         Schedule defaults = Schedule.DEFAULT;
         Schedule schedule;
@@ -195,7 +234,8 @@ public final class ScenarioParser {
             .autoRegister(venue.path("autoRegister").asBoolean(true))
             .calendar(calendar(venue))
             .circuitBreakerIndex(circuitBreakerIndex(venue.path("circuitBreaker")))
-            .auctionCutoffs(cutoffs(venue.path("cutoffs")));
+            .auctionCutoffs(cutoffs(venue.path("cutoffs")))
+            .priceProtection(priceProtection(venue.path("priceProtection")));
 
         JsonNode instruments = root.path("instruments");
         if (!instruments.isArray() || instruments.isEmpty()) {

@@ -111,7 +111,8 @@ class ScenarioTest {
     @Test
     void writtenScenariosReadBackToTheSameEvents() {
         for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
-            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml", "examples/multi-day.yaml")) {
+            "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml", "examples/multi-day.yaml",
+            "examples/price-protection.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);
@@ -119,6 +120,15 @@ class ScenarioTest {
             List<String> after = ScenarioRunner.run(reread).venue().events().stream().map(ScenarioTest::text).toList();
             assertEquals(before, after, file);
             assertTrue(ScenarioRunner.run(reread).passed(), file + ": expectations survive the round trip");
+        }
+        for (String preset : List.of("NASDAQ", "NYSE", "CBOE")) {
+            Scenario original = ScenarioParser.parse("""
+                venue: {priceProtection: %s}
+                instruments: [{symbol: XYZ, reference: "50.00"}]
+                steps: []
+                """.formatted(preset), null);
+            Scenario reread = ScenarioParser.parse(ScenarioWriter.write("p", null, original.config(), original.steps()), null);
+            assertEquals(original.config().priceProtection(), reread.config().priceProtection(), preset);
         }
     }
 
@@ -1994,6 +2004,61 @@ class ScenarioTest {
             if (event instanceof Event.DayStarted) halted = false;
             assertFalse(halted && event instanceof Event.AuctionIndication, "indication during a Level 3 halt: " + event);
         }
+    }
+
+    @Test
+    void marketCollarsCancelTheRestAndLimitProtectionRejectsOrdersPricedThroughTheMarket() {
+        // Nasdaq: market orders trade at most $0.25 or 5% from the best price on arrival; limit
+        // orders more than $0.50 or 10% through the best offer (bid) are rejected.
+        passes("""
+            venue: {start: "10:00:00", open: "09:30:00", priceProtection: NASDAQ}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00"}]
+            steps:
+              - sell: {id: S1, by: MM, qty: 100, price: "50.00"}
+              - sell: {id: S2, by: MM, qty: 100, price: "52.00"}
+              - sell: {id: S3, by: MM, qty: 100, price: "52.50"}
+              - sell: {id: S4, by: MM, qty: 100, price: "53.00"}
+              - buy: {id: M1, by: A, qty: 400}
+              - expect:
+                  trades: [{price: "50.00", qty: 100}, {price: "52.00", qty: 100}, {price: "52.50", qty: 100}]
+                  orders: {M1: {status: CANCELLED, cum: 300}, S4: NEW}
+                  events: [{type: OrderCancelled, clOrdId: M1, reason: MARKET_COLLAR, cancelledQty: 100}]
+              # A fill-or-kill market order that cannot fill inside its collar does not trade at all.
+              - sell: {id: S5, by: MM, qty: 200, price: "60.00"}
+              - buy: {id: M2, by: A, qty: 200, tif: FOK}
+              - expect:
+                  noTrades: true
+                  events: [{type: OrderCancelled, clOrdId: M2, reason: MARKET_COLLAR, cancelledQty: 200}]
+              # The best offer is 53.00: buys up to 58.30 are accepted, above that rejected.
+              - buy: {id: L1, by: A, qty: 10, price: "58.30"}
+              - buy: {id: L2, by: A, qty: 10, price: "58.31"}
+              - buy: {id: R1, by: A, qty: 10, price: "40.00"}
+              - amend: {id: R1, by: A, price: "60.00"}
+              - expect:
+                  trades: [{price: "53.00", qty: 10}]
+                  rejects: [{id: L2, code: PRICE_PROTECTION, text: "Buy price 58.31 is more than 5.30 (the greater of 10% and 0.50) above the best offer 53.00: limit order price protection allows up to 58.30"}]
+                  events: [{type: CancelRejected, responseTo: REPLACE, code: PRICE_PROTECTION}]
+                  orders: {R1: {status: NEW, price: "40.00"}}
+              # With no offer there is nothing to measure from, so no check.
+              - cancelAll: {by: MM}
+              - buy: {id: L3, by: A, qty: 10, price: "99.00"}
+              - expect: {orders: {L3: NEW}}
+            """);
+        // NYSE: at or beyond $0.15 or 10% (up to $25.00) from the best offer; with no offer, from the
+        // last trade or the previous close. Market orders are not collared here.
+        passes("""
+            venue: {start: "10:00:00", open: "09:30:00", priceProtection: NYSE}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "20.00"}]
+            steps:
+              - buy: {id: B1, by: A, qty: 10, price: "22.00"}
+              - buy: {id: B2, by: A, qty: 10, price: "21.99"}
+              - sell: {id: S1, by: MM, qty: 10, price: "20.00"}
+              - sell: {id: S2, by: MM, qty: 10, price: "30.00"}
+              - buy: {id: M1, by: A, qty: 10}
+              - expect:
+                  rejects: [{id: B1, code: PRICE_PROTECTION, text: "Buy price 22.00 is 2.00 (the greater of 10% and 0.15) or more above the previous close 20.00: limit order price protection allows below 22.00"}]
+                  trades: [{price: "21.99", qty: 10}, {price: "30.00", qty: 10}]
+            """);
     }
 
     @Test

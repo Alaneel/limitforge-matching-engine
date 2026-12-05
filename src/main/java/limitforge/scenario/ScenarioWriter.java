@@ -48,6 +48,11 @@ public final class ScenarioWriter {
                 if (value != null) cutoffs.put(key, value.toMillis() + "ms");
             });
         }
+        if (config.priceProtection().any()) {
+            ObjectNode protection = venue.putObject("priceProtection");
+            band(protection, "marketCollar", config.priceProtection().marketCollar());
+            band(protection, "limitProtection", config.priceProtection().limitProtection());
+        }
         if (!config.calendar().earlyCloses().isEmpty()) {
             ObjectNode early = venue.putObject("earlyCloses");
             config.calendar().earlyCloses().forEach((date, close) -> early.put(date.toString(), Json.time(close)));
@@ -198,5 +203,16 @@ public final class ScenarioWriter {
             node.set("expect", expect.spec());
         }
         return node;
+    }
+
+    private static void band(ObjectNode parent, String key, limitforge.core.PriceProtection.Band band) {
+        if (band == null) return;
+        ObjectNode node = parent.putObject(key);
+        if (band.percent() != null) node.put("percent", band.percent().toPlainString());
+        if (band.minimum().signum() != 0) node.put("minimum", band.minimum().toPlainString());
+        if (band.tiered()) node.put("tiered", true);
+        if (band.atThreshold()) node.put("atThreshold", true);
+        if (band.lastSaleFallback()) node.put("lastSaleFallback", true);
+        if (band.regularHoursOnly()) node.put("regularHoursOnly", true);
     }
 }
