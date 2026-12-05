@@ -19,6 +19,13 @@ public final class EventText {
         if (event instanceof Event.MarketWideHalt e) {
             return marketHalt(e);
         }
+        if (event instanceof Event.ParticipantBlocked e) {
+            return e.participant() + " order entry blocked: " + (e.exposure() == null ? "kill switch"
+                : "exposure " + e.exposure().toPlainString() + " is over the credit limit " + e.limit().toPlainString());
+        }
+        if (event instanceof Event.ParticipantUnblocked e) {
+            return e.participant() + " order entry unblocked";
+        }
         if (event instanceof Event.PhaseChanged e) {
             return e.symbol() + " phase → " + e.phase();
         }

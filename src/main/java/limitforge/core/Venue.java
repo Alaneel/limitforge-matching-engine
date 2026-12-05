@@ -36,6 +36,15 @@ public final class Venue {
     private final Map<String, TreeMap<String, Long>> positions = new TreeMap<>();
     private final Map<String, Map<String, Long>> reservedSells = new HashMap<>();
     private final Map<String, InjectedRejects> injectedRejects = new HashMap<>();
+    /** Participants whose order entry is blocked, and why (CREDIT_LIMIT or KILL_SWITCH). */
+    private final Map<String, String> blocked = new TreeMap<>();
+    /** Today's executed notional per participant, buys and sells alike: for credit limits. */
+    private final Map<String, BigDecimal> executedToday = new HashMap<>();
+    /** Each participant's orders that may still be working, for its exposure (finished ones are dropped as found). */
+    private final Map<String, List<Order>> openByParticipant = new HashMap<>();
+    /** The participant's last order on each side, and how many duplicates of it in a row: for the duplicate check. */
+    private final Map<String, DuplicateRun> duplicateRuns = new HashMap<>();
+    private boolean settlingRisk;
     /** Per participant, the virtual times (nanos of day) of the messages counted in the last second. */
     private final Map<String, ArrayDeque<Long>> messageTimes = new HashMap<>();
     private final List<Event> events = new ArrayList<>();
@@ -142,6 +151,14 @@ public final class Venue {
 
     /** Moves virtual time forward, running every scheduled phase change and auction on the way. */
     public void advanceTo(LocalTime time) {
+        try {
+            advanceToNow(time);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void advanceToNow(LocalTime time) {
         Objects.requireNonNull(time, "time");
         if (time.isBefore(now)) {
             throw new IllegalArgumentException("time cannot go backwards: now " + now + ", requested " + time);
@@ -258,6 +275,14 @@ public final class Venue {
 
     /** Enters an order. Returns the accepted order, or null if it was rejected (see the events). */
     public OrderView submit(NewOrder request) {
+        try {
+            return submitNow(request);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private OrderView submitNow(NewOrder request) {
         Objects.requireNonNull(request, "request");
         String who = request.participant();
         Participant participant = who == null ? null : participants.get(who);
@@ -286,6 +311,11 @@ public final class Venue {
         }
         if (request.shortSale() != null && request.side() != Side.SELL) {
             return reject(request, RejectCode.INVALID_SIDE, "Only sells can be marked short");
+        }
+        String block = blockedText(who);
+        if (block != null) return reject(request, RejectCode.BLOCKED, block);
+        if (participant.risk().restrictedSymbols().contains(request.symbol())) {
+            return reject(request, RejectCode.RESTRICTED_SYMBOL, request.symbol() + " is on " + who + "'s restricted list");
         }
         InjectedRejects injected = injectedRejects.get(who);
         if (injected != null && injected.remaining > 0) {
@@ -335,6 +365,14 @@ public final class Venue {
             return reject(request, RejectCode.EXCEEDS_MAX_QUANTITY,
                 "Quantity exceeds the limit of " + participant.maxOrderQty());
         }
+        RiskLimits risk = participant.risk();
+        String notional = notionalProblem(state, risk, request.quantity(), price);
+        if (notional != null) return reject(request, RejectCode.EXCEEDS_MAX_NOTIONAL, notional);
+        String duplicate = duplicateProblem(who, risk, request, price);
+        if (duplicate != null) return reject(request, RejectCode.DUPLICATE_ORDER, duplicate);
+        String credit = creditProblem(who, risk, BigDecimal.ZERO,
+            price == null ? BigDecimal.ZERO : price.multiply(BigDecimal.valueOf(request.quantity())));
+        if (credit != null) return reject(request, RejectCode.CREDIT_LIMIT, credit);
         if (request.displayQty() != 0) {
             String problem = request.displayQty() < 0 || request.displayQty() % instrument.lotSize() != 0
                 ? "Display quantity must be a positive multiple of the lot size " + instrument.lotSize()
@@ -456,6 +494,7 @@ public final class Venue {
         order.shortSale = request.shortSale();
         order.extendedHours = request.extendedHours();
         ordersById.put(order.orderId, order);
+        openByParticipant.computeIfAbsent(who, id -> new ArrayList<>()).add(order);
         ordersByClOrdId.computeIfAbsent(who, id -> new HashMap<>()).put(order.clOrdId, order);
         if (order.expireAt != null) expiries.add(order);
         if (reserves(order)) reserve(order, order.leavesQty);
@@ -633,6 +672,14 @@ public final class Venue {
      * @param requestClOrdId the cancel request's own id (FIX tag 11 on an OrderCancelRequest); may be null
      */
     public void cancel(String participant, String origClOrdId, String requestClOrdId) {
+        try {
+            cancelNow(participant, origClOrdId, requestClOrdId);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void cancelNow(String participant, String origClOrdId, String requestClOrdId) {
         Order order = find(participant, origClOrdId);
         Participant owner = participants.get(participant);
         if (owner != null && throttled(owner)) {
@@ -688,6 +735,15 @@ public final class Venue {
      */
     public void replace(String participant, String origClOrdId, String newClOrdId, Long quantity, BigDecimal price,
                         BigDecimal stopPrice) {
+        try {
+            replaceNow(participant, origClOrdId, newClOrdId, quantity, price, stopPrice);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void replaceNow(String participant, String origClOrdId, String newClOrdId, Long quantity, BigDecimal price,
+                        BigDecimal stopPrice) {
         Order order = find(participant, origClOrdId);
         Participant sender = participants.get(participant);
         if (sender != null && throttled(sender)) {
@@ -696,6 +752,11 @@ public final class Venue {
         }
         if (order == null) {
             replaceRejected(participant, newClOrdId, origClOrdId, null, RejectCode.UNKNOWN_ORDER, "Unknown order " + origClOrdId);
+            return;
+        }
+        String block = blockedText(participant);
+        if (block != null) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.BLOCKED, block);
             return;
         }
         if (newClOrdId == null || newClOrdId.isBlank()) {
@@ -794,6 +855,22 @@ public final class Venue {
         }
         long newLeaves = Math.max(0, newQuantity - order.usedQty());
         long extra = newLeaves - order.leavesQty;
+        BigDecimal limitAfter = order.isPeg() ? newPrice : newOwnLimit != null ? newOwnLimit : newPrice;
+        String notional = notionalProblem(state, owner.risk(), newQuantity, limitAfter);
+        if (notional != null) {
+            replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.EXCEEDS_MAX_NOTIONAL, notional);
+            return;
+        }
+        BigDecimal openBefore = openNotional(order);
+        BigDecimal bookedAfter = order.isPeg() ? order.price : newPrice;
+        BigDecimal openAfter = bookedAfter == null ? BigDecimal.ZERO : bookedAfter.multiply(BigDecimal.valueOf(newLeaves));
+        if (openAfter.compareTo(openBefore) > 0) {
+            String credit = creditProblem(participant, owner.risk(), openBefore, openAfter);
+            if (credit != null) {
+                replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.CREDIT_LIMIT, credit);
+                return;
+            }
+        }
         if (reserves(order) && extra > 0 && extra > available(participant, order.symbol)) {
             replaceRejected(participant, newClOrdId, origClOrdId, order, RejectCode.INSUFFICIENT_POSITION,
                 "Increase of " + extra + " exceeds available position " + available(participant, order.symbol));
@@ -925,6 +1002,14 @@ public final class Venue {
      *                               interruption (the clock has moved through the close by then)
      */
     public void closeDay() {
+        try {
+            closeDayNow();
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void closeDayNow() {
         // Through the close, and through the post-market session if there is one.
         LocalTime end = schedule().postMarket() != null ? schedule().postMarket() : schedule().close();
         if (schedulePhase != Phase.CLOSED || now.isBefore(end)) advanceTo(now.isAfter(end) ? now : end);
@@ -968,6 +1053,14 @@ public final class Venue {
      * afresh, and trades of earlier days can no longer be busted. Positions carry over.
      */
     public void nextDay() {
+        try {
+            nextDayNow();
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void nextDayNow() {
         closeDay();
         // The ClOrdIDs of finished orders may be used again tomorrow; working orders keep theirs.
         for (Map.Entry<String, Map<String, Order>> byParticipant : ordersByClOrdId.entrySet()) {
@@ -982,6 +1075,8 @@ public final class Venue {
         now = config.startTime();
         schedulePhase = schedule().phaseAt(now);
         messageTimes.clear();
+        executedToday.clear(); // credit limits are daily: executions start again, open orders carry over
+        duplicateRuns.clear();
         trades.clear();
         firstTradeToday = nextTradeId;
         marketHalt = 0;
@@ -1055,6 +1150,14 @@ public final class Venue {
 
     /** Stops continuous trading in one instrument; orders collect for a re-opening auction. */
     public void halt(String symbol) {
+        try {
+            haltNow(symbol);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void haltNow(String symbol) {
         InstrumentState state = state(symbol);
         if (state.phase != Phase.CONTINUOUS) {
             throw new IllegalStateException(symbol + " can only be halted during continuous trading (now " + state.phase + ")");
@@ -1069,6 +1172,14 @@ public final class Venue {
      * extended volatility interruption, with its price determination at whatever price the book gives.
      */
     public void resume(String symbol) {
+        try {
+            resumeNow(symbol);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void resumeNow(String symbol) {
         InstrumentState state = state(symbol);
         if (marketHalt != 0 && state.halted) {
             throw new IllegalStateException(symbol + " cannot resume during a market-wide circuit breaker halt (Level "
@@ -1103,6 +1214,14 @@ public final class Venue {
      *                                  35 minutes before the closing call (3:25 p.m.)
      */
     public void marketWideHalt(int level) {
+        try {
+            marketWideHaltNow(level);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void marketWideHaltNow(int level) {
         if (level < 1 || level > 3) throw new IllegalArgumentException("Circuit breaker level must be 1, 2 or 3, not " + level);
         String problem = marketHaltProblem(level);
         if (problem != null) throw new IllegalStateException(problem);
@@ -1249,6 +1368,14 @@ public final class Venue {
      * prices, price range references and stops already triggered are not rewound.
      */
     public void bust(long tradeId) {
+        try {
+            bustNow(tradeId);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void bustNow(long tradeId) {
         TradeRecord trade = trades.get(tradeId);
         if (trade == null && tradeId > 0 && tradeId < firstTradeToday) {
             throw new IllegalStateException("Trade " + tradeId + " was on an earlier day; only today's trades can be busted");
@@ -1281,6 +1408,14 @@ public final class Venue {
      * once. As with a bust, auction prices, price range references and triggered stops are not rewound.
      */
     public void correct(long tradeId, BigDecimal price) {
+        try {
+            correctNow(tradeId, price);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void correctNow(long tradeId, BigDecimal price) {
         TradeRecord trade = trades.get(tradeId);
         if (trade == null && tradeId > 0 && tradeId < firstTradeToday) {
             throw new IllegalStateException("Trade " + tradeId + " was on an earlier day; only today's trades can be corrected");
@@ -1332,13 +1467,22 @@ public final class Venue {
      * Returns how many were cancelled.
      */
     public int cancelAll(String participant, CancelReason reason, String symbol, Side side) {
+        try {
+            return cancelAllNow(participant, reason, symbol, side);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private int cancelAllNow(String participant, CancelReason reason, String symbol, Side side) {
         if (symbol != null) state(symbol);
         List<Order> working = new ArrayList<>();
         for (Order order : ordersById.values()) {
             if (order.participant.equals(participant) && order.isWorking()
                 && (symbol == null || order.symbol.equals(symbol)) && (side == null || order.side == side)
                 // The owner's mass cancel is a cancel request: auction-only orders past their cutoff stay.
-                && !(reason == CancelReason.MASS_CANCEL && cancelCutoff(order) != null)) {
+                && !((reason == CancelReason.MASS_CANCEL || reason == CancelReason.RISK_LIMIT || reason == CancelReason.KILL_SWITCH)
+                    && cancelCutoff(order) != null)) {
                 working.add(order);
             }
         }
@@ -1347,6 +1491,169 @@ public final class Venue {
             publishMarketData(states.get(order.symbol));
         }
         return working.size();
+    }
+
+    // ------------------------------------------------------------------ risk controls
+
+    /**
+     * The kill switch: blocks the participant's order entry (new orders and replaces are rejected,
+     * cancels are not) until {@link #unblock}, and with {@code cancel} also cancels its working orders,
+     * except auction-only orders past their cancel cutoff (Nasdaq Equity 6 Section 3, NYSE Rule
+     * 7.19(h)). Blocking a participant already blocked only cancels, if asked.
+     */
+    public void block(String participant, boolean cancel) {
+        try {
+            Objects.requireNonNull(participant, "participant");
+            if (!blocked.containsKey(participant)) {
+                blocked.put(participant, "KILL_SWITCH");
+                emit(new Event.ParticipantBlocked(seq(), now, participant, "KILL_SWITCH", null, null));
+            }
+            if (cancel) cancelAllNow(participant, CancelReason.KILL_SWITCH, null, null);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    /** Lifts a block (the kill switch's or a credit limit breach's). Nothing happens if the participant is not blocked. */
+    public void unblock(String participant) {
+        try {
+            if (blocked.remove(participant) != null) emit(new Event.ParticipantUnblocked(seq(), now, participant));
+        } finally {
+            settleRisk();
+        }
+    }
+
+    /** Why the participant's order entry is blocked (CREDIT_LIMIT or KILL_SWITCH); null if it is not. */
+    public String blockedReason(String participant) {
+        return blocked.get(participant);
+    }
+
+    /**
+     * The participant's exposure for its credit limit: the notional of its working orders (booked
+     * price times leaves quantity; none for an order without a price) plus today's executions.
+     */
+    public BigDecimal exposure(String participant) {
+        BigDecimal total = executedToday.getOrDefault(participant, BigDecimal.ZERO);
+        List<Order> open = openByParticipant.get(participant);
+        if (open == null) return total;
+        for (java.util.Iterator<Order> it = open.iterator(); it.hasNext(); ) {
+            Order order = it.next();
+            if (!order.isWorking()) {
+                it.remove();
+                continue;
+            }
+            total = total.add(openNotional(order));
+        }
+        return total;
+    }
+
+    private static BigDecimal openNotional(Order order) {
+        return order.price == null || !order.isWorking() ? BigDecimal.ZERO : order.price.multiply(BigDecimal.valueOf(order.leavesQty));
+    }
+
+    private String blockedText(String participant) {
+        String reason = blocked.get(participant);
+        if (reason == null) return null;
+        return "Order entry is blocked for " + participant + (reason.equals("KILL_SWITCH") ? " by the kill switch"
+            : ": its credit limit was breached") + "; cancels are still accepted";
+    }
+
+    /**
+     * Why an order of {@code quantity} at {@code price} (null for none: valued at the last
+     * regular-hours trade, else the reference price) is over the participant's maximum notional.
+     */
+    private String notionalProblem(InstrumentState state, RiskLimits risk, long quantity, BigDecimal price) {
+        if (risk.maxOrderNotional() == null) return null;
+        BigDecimal valuation = price != null ? price : state.last != null ? state.last : state.referencePrice;
+        if (valuation == null) return null;
+        BigDecimal notional = valuation.multiply(BigDecimal.valueOf(quantity));
+        if (notional.compareTo(risk.maxOrderNotional()) <= 0) return null;
+        return "Order notional " + notional.toPlainString() + (price == null ? " (at " + valuation.toPlainString() + ")" : "")
+            + " exceeds the limit of " + risk.maxOrderNotional().toPlainString();
+    }
+
+    /**
+     * Why an order would take the participant over its credit limit: its exposure, less
+     * {@code before} (what the order already counts for, if it is being replaced), plus {@code after}.
+     */
+    private String creditProblem(String participant, RiskLimits risk, BigDecimal before, BigDecimal after) {
+        if (risk.creditLimit() == null) return null;
+        BigDecimal exposure = exposure(participant);
+        BigDecimal total = exposure.subtract(before).add(after);
+        if (total.compareTo(risk.creditLimit()) <= 0) return null;
+        return "Exposure " + total.toPlainString() + " (open orders and today's executions " + exposure.toPlainString()
+            + (before.signum() == 0 ? "" : ", less " + before.toPlainString()) + ", plus " + after.toPlainString()
+            + ") would exceed the credit limit of " + risk.creditLimit().toPlainString();
+    }
+
+    /**
+     * Counts the order in the participant's run of duplicates on its side and says why it is one too
+     * many; null if it is not. Orders this check rejects count too (NYSE Rule 7.19).
+     */
+    private String duplicateProblem(String participant, RiskLimits risk, NewOrder request, BigDecimal price) {
+        if (risk.maxDuplicates() == 0) return null;
+        String key = participant + "\u0000" + request.side();
+        DuplicateRun run = duplicateRuns.get(key);
+        boolean same = run != null && run.symbol.equals(request.symbol()) && Objects.equals(run.price, price)
+            && run.quantity == request.quantity() && !now.isAfter(run.at.plus(risk.duplicateWindow()));
+        if (same) {
+            run.count++;
+            run.at = now;
+        } else {
+            duplicateRuns.put(key, new DuplicateRun(request.symbol(), price, request.quantity(), now));
+            return null;
+        }
+        if (run.count <= risk.maxDuplicates()) return null;
+        return "Duplicate " + run.count + " in a row (same symbol, side, price and quantity within "
+            + length(risk.duplicateWindow()) + "): at most " + risk.maxDuplicates() + " allowed";
+    }
+
+    private static final class DuplicateRun {
+        final String symbol;
+        final BigDecimal price;
+        final long quantity;
+        LocalTime at;
+        int count;
+
+        DuplicateRun(String symbol, BigDecimal price, long quantity, LocalTime at) {
+            this.symbol = symbol;
+            this.price = price;
+            this.quantity = quantity;
+            this.at = at;
+        }
+    }
+
+    /**
+     * After every command: blocks each participant whose exposure is over its credit limit (an
+     * execution of a market order, or an order re-priced, can take it there), and cancels its orders
+     * if its settings say so. Runs at the end of each public operation, never in the middle of matching.
+     */
+    private void settleRisk() {
+        if (settlingRisk) return;
+        settlingRisk = true;
+        try {
+            boolean again = true;
+            while (again) {
+                again = false;
+                for (Participant participant : participants.values()) {
+                    RiskLimits risk = participant.risk();
+                    if (risk.creditLimit() == null || "CREDIT_LIMIT".equals(blocked.get(participant.id()))) continue;
+                    BigDecimal exposure = exposure(participant.id());
+                    if (exposure.compareTo(risk.creditLimit()) <= 0) continue;
+                    if (!blocked.containsKey(participant.id())) {
+                        blocked.put(participant.id(), "CREDIT_LIMIT");
+                        emit(new Event.ParticipantBlocked(seq(), now, participant.id(), "CREDIT_LIMIT", exposure, risk.creditLimit()));
+                    } else {
+                        blocked.put(participant.id(), "CREDIT_LIMIT"); // a kill switch block is now a breach too
+                    }
+                    if (risk.cancelOnBreach() && cancelAllNow(participant.id(), CancelReason.RISK_LIMIT, null, null) > 0) {
+                        again = true; // the cancels may have moved pegs into trades
+                    }
+                }
+            }
+        } finally {
+            settlingRisk = false;
+        }
     }
 
     /** Fault injection: reject the participant's next {@code count} new orders with code {@code INJECTED}. */
@@ -1880,6 +2187,14 @@ public final class Venue {
 
     /** The operator starts the short sale price test, as the listing market would: today and the next trading day. */
     public void restrictShortSales(String symbol) {
+        try {
+            restrictShortSalesNow(symbol);
+        } finally {
+            settleRisk();
+        }
+    }
+
+    private void restrictShortSalesNow(String symbol) {
         InstrumentState state = state(symbol);
         startShortSaleTest(state, null);
         publishMarketData(state);
@@ -2562,6 +2877,9 @@ public final class Venue {
         // An extended-hours trade is like a Form T trade on the consolidated tape: volume only.
         boolean extended = state.phase.isExtended();
         state.recordTrade(price, qty, extended);
+        BigDecimal value = price.multiply(BigDecimal.valueOf(qty));
+        executedToday.merge(buy.participant, value, BigDecimal::add);
+        executedToday.merge(sell.participant, value, BigDecimal::add);
         if (state.instrument.luldTier() != null && state.phase == Phase.CONTINUOUS) {
             state.recent.addLast(new TimedPrice(now, price)); // for the reference price's five-minute mean
             state.recentSum = state.recentSum.add(price);

@@ -176,6 +176,8 @@ public final class Explainer {
                     + " (market, immediate-or-cancel and fill-or-kill orders do not rest at the band)";
                 case MARKET_COLLAR -> "market collar: its next execution would have been further from the best price"
                     + " when it arrived than the venue's collar allows, so the rest was cancelled";
+                case RISK_LIMIT -> "its owner's credit limit was breached, and its risk settings cancel open orders then";
+                case KILL_SWITCH -> "the kill switch was used on its owner, with open orders cancelled";
                 case SELF_TRADE -> "self-trade prevention (it would have traded with its own firm)";
                 case AUCTION_REMAINDER -> "only valid for the auction, which did not fill it";
                 case SHORT_SALE_PRICE_TEST -> "short sale under the price test: it could only have traded at or below"

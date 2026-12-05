@@ -66,7 +66,9 @@ class VenueFuzzTest {
                 }
                 if (event instanceof Event.OrderRejected rejected && (rejected.code() == RejectCode.THROTTLED || rejected.code() == RejectCode.TOO_LATE
                     || rejected.code() == RejectCode.WOULD_TAKE_LIQUIDITY || rejected.code() == RejectCode.SHORT_SALE_PRICE_TEST
-                    || rejected.code() == RejectCode.PRICE_PROTECTION)) {
+                    || rejected.code() == RejectCode.PRICE_PROTECTION || rejected.code() == RejectCode.EXCEEDS_MAX_NOTIONAL
+                    || rejected.code() == RejectCode.CREDIT_LIMIT || rejected.code() == RejectCode.DUPLICATE_ORDER
+                    || rejected.code() == RejectCode.RESTRICTED_SYMBOL || rejected.code() == RejectCode.BLOCKED)) {
                     key += ":" + rejected.code();
                 }
                 if (event instanceof Event.VolatilityInterruption vi) {
@@ -76,6 +78,7 @@ class VenueFuzzTest {
                 if (event instanceof Event.LimitStateChanged limit) key += ":" + limit.state();
                 if (event instanceof Event.MarketWideHalt halt) key += ":" + halt.level() + (halt.price() == null ? "" : ":INDEX");
                 if (event instanceof Event.OrderRepriced repriced && repriced.price() == null) key += ":OFF_BOOK";
+                if (event instanceof Event.ParticipantBlocked blocked) key += ":" + blocked.reason();
                 seen.merge(key, 1, Integer::sum);
             }
         }
@@ -93,7 +96,10 @@ class VenueFuzzTest {
             "OrderCancelled:PRICE_BAND", "VolatilityInterruption:LULD", "VolatilityInterruption:LULD_EXTENDED",
             "MarketWideHalt:1", "MarketWideHalt:2:INDEX", "MarketWideHalt:3",
             "PhaseChanged:PRE_MARKET", "PhaseChanged:POST_MARKET", "Trade:EXTENDED_HOURS",
-            "OrderRejected:TOO_LATE", "CancelRejected:CUTOFF", "OrderCancelled:MARKET_COLLAR", "OrderRejected:PRICE_PROTECTION")) {
+            "OrderRejected:TOO_LATE", "CancelRejected:CUTOFF", "OrderCancelled:MARKET_COLLAR", "OrderRejected:PRICE_PROTECTION",
+            "OrderRejected:EXCEEDS_MAX_NOTIONAL", "OrderRejected:CREDIT_LIMIT", "OrderRejected:DUPLICATE_ORDER",
+            "OrderRejected:RESTRICTED_SYMBOL", "OrderRejected:BLOCKED", "ParticipantBlocked:CREDIT_LIMIT",
+            "ParticipantBlocked:KILL_SWITCH", "ParticipantUnblocked", "OrderCancelled:RISK_LIMIT", "OrderCancelled:KILL_SWITCH")) {
             assertTrue(seen.getOrDefault(required, 0) > 0, "never produced " + required + ": " + seen);
         }
     }
@@ -124,10 +130,17 @@ class VenueFuzzTest {
         builder.instrument(BBB);
         builder.instrument(CCC);
         builder.instrument(IDX);
-        builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER));
-        builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm"));
-        builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm"));
-        builder.participant(Participant.of("p4").withPositionCheck(true).withPosition("AAA", 500).withPosition("BBB", 50));
+        // And the last fourth pre-trade risk limits: p1 a notional per order, p2 a credit limit that
+        // cancels its orders when breached, p3 a duplicate check, p4 a restricted symbol.
+        boolean risky = seed % 4 == 3;
+        builder.participant(Participant.of("p1").withStpMode(StpMode.CANCEL_TAKER)
+            .withRisk(risky ? new RiskLimits(new BigDecimal("600"), null, false, 0, null, Set.of()) : null));
+        builder.participant(Participant.of("p2").withStpMode(StpMode.CANCEL_MAKER).withStpGroup("firm")
+            .withRisk(risky ? new RiskLimits(null, new BigDecimal("15000"), true, 0, null, Set.of()) : null));
+        builder.participant(Participant.of("p3").withStpMode(StpMode.CANCEL_BOTH).withStpGroup("firm")
+            .withRisk(risky ? new RiskLimits(null, null, false, 1, java.time.Duration.ofSeconds(30), Set.of()) : null));
+        builder.participant(Participant.of("p4").withPositionCheck(true).withPosition("AAA", 500).withPosition("BBB", 50)
+            .withRisk(risky ? new RiskLimits(null, null, false, 0, null, Set.of("CCC")) : null));
         builder.participant(Participant.of("p5").withMaxMessagesPerSecond(1));
         // Background flow trades with the random orders, so its ticks are covered by the same invariants.
         builder.flow(new Flow("AAA", java.time.Duration.ofSeconds(30), 42, null, 3, 2, 2, 1, 5, 0.5, null, null));
@@ -151,7 +164,35 @@ class VenueFuzzTest {
         List<String> breaches = new ArrayList<>();
         Map<Long, BigDecimal> collars = new HashMap<>(); // market order → the worst price it may trade at
         Map<Long, BigDecimal> limits = new HashMap<>(); // limit order → its price, unless the venue ever re-priced it
+        Set<String> blockedNow = new HashSet<>(); // participants whose order entry is blocked
+        Map<String, BigDecimal> executed = new HashMap<>(); // today's executed notional per participant
         venue.addListener(event -> {
+            // Pre-trade risk: nothing accepted from a blocked participant, over its notional, on its
+            // restricted list, or taking it over its credit limit (open orders plus today's executions).
+            if (event instanceof Event.ParticipantBlocked blocked) blockedNow.add(blocked.participant());
+            if (event instanceof Event.ParticipantUnblocked unblocked) blockedNow.remove(unblocked.participant());
+            if (event instanceof Event.DayStarted) executed.clear();
+            if (event instanceof Event.Trade trade) {
+                BigDecimal value = trade.price().multiply(BigDecimal.valueOf(trade.quantity()));
+                executed.merge(trade.buyer(), value, BigDecimal::add);
+                executed.merge(trade.seller(), value, BigDecimal::add);
+            }
+            if (event instanceof Event.OrderAccepted accepted) {
+                RiskLimits risk = participantRisk(venue, accepted.participant());
+                if (blockedNow.contains(accepted.participant())) breaches.add("order accepted while blocked: " + accepted);
+                if (risk.restrictedSymbols().contains(accepted.symbol())) breaches.add("restricted symbol accepted: " + accepted);
+                if (risk.maxOrderNotional() != null && accepted.price() != null && accepted.orderType() != OrderType.MIDPOINT_PEG
+                    && accepted.price().multiply(BigDecimal.valueOf(accepted.quantity())).compareTo(risk.maxOrderNotional()) > 0) {
+                    breaches.add("order over the notional limit accepted: " + accepted);
+                }
+                if (risk.creditLimit() != null && accepted.price() != null
+                    && exposureOf(venue, executed, accepted.participant()).compareTo(risk.creditLimit()) > 0) {
+                    breaches.add("order accepted over the credit limit: " + accepted);
+                }
+            }
+            if (event instanceof Event.OrderReplaced replaced && blockedNow.contains(replaced.participant())) {
+                breaches.add("order replaced while blocked: " + replaced);
+            }
             if (event instanceof Event.OrderAccepted accepted && accepted.orderType() == OrderType.LIMIT) {
                 limits.put(accepted.orderId(), accepted.price());
             }
@@ -315,6 +356,16 @@ class VenueFuzzTest {
                 venue.submit(NewOrder.limit("ix1", "IDX-B", "IDX", Side.BUY, 1, "87.00"));
                 venue.submit(NewOrder.limit("ix2", "IDX-S", "IDX", Side.SELL, 1, "87.00"));
             }
+            // The kill switch on p1 (cancelling its orders) and off again; p2 unblocked now and then.
+            if (seed % 4 == 3 && step == 500) venue.block("p1", true);
+            if (seed % 4 == 3 && step == 650) venue.unblock("p1");
+            if (seed % 4 == 3 && (step == 1000 || step == 2000)) venue.unblock("p2");
+            // p3 sends the same order three times in a row: the third is one duplicate too many.
+            if (seed % 4 == 3 && (step == 400 || step == 1900)) {
+                for (int copy = 0; copy < 3; copy++) {
+                    venue.submit(NewOrder.limit("p3", "dup" + step + "-" + copy, "BBB", Side.BUY, 1, "50.0"));
+                }
+            }
             if (step == 700 || step == 2700) {
                 try {
                     venue.marketWideHalt(step == 700 ? 1 : 3);
@@ -344,6 +395,14 @@ class VenueFuzzTest {
                 venue.resume(symbol);
             }
             if (check) {
+                // After every command, a participant over its credit limit is blocked.
+                for (String person : PEOPLE) {
+                    RiskLimits risk = participantRisk(venue, person);
+                    if (risk.creditLimit() != null && exposureOf(venue, executed, person).compareTo(risk.creditLimit()) > 0
+                        && !blockedNow.contains(person)) {
+                        breaches.add(person + " is over its credit limit but not blocked");
+                    }
+                }
                 assertTrue(breaches.isEmpty(), "seed " + seed + " step " + step + ": " + breaches);
                 checkInvariants(venue, seed, step, tally, stops, extendedTrades);
                 if (step % 100 == 0) checkPrices(venue, standing, today[0], "seed " + seed + " step " + step);
@@ -355,6 +414,22 @@ class VenueFuzzTest {
             checkPrices(venue, standing, today[0], "seed " + seed + " at the end");
         }
         return venue.events();
+    }
+
+    private static RiskLimits participantRisk(Venue venue, String id) {
+        return venue.config().participants().stream().filter(p -> p.id().equals(id)).findFirst()
+            .map(Participant::risk).orElse(RiskLimits.NONE);
+    }
+
+    /** Open orders (booked price times leaves) plus today's executions, worked out apart from the venue's own sum. */
+    private static BigDecimal exposureOf(Venue venue, Map<String, BigDecimal> executed, String participant) {
+        BigDecimal total = executed.getOrDefault(participant, BigDecimal.ZERO);
+        for (OrderView order : venue.orders()) {
+            if (order.participant().equals(participant) && !order.status().isDone() && order.price() != null) {
+                total = total.add(order.price().multiply(BigDecimal.valueOf(order.leavesQty())));
+            }
+        }
+        return total;
     }
 
     private static NewOrder randomOrder(Random random, String who, String id, String symbol) {

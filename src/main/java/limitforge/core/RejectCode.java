@@ -32,5 +32,15 @@ public enum RejectCode {
     INVALID_TIME_IN_FORCE,
     /** A limit order priced too far through the best contra price (limit order price protection). */
     PRICE_PROTECTION,
+    /** The order's notional value is over the participant's maximum (FIX OrdRejReason 3). */
+    EXCEEDS_MAX_NOTIONAL,
+    /** The order would take the participant's exposure over its credit limit (FIX OrdRejReason 3). */
+    CREDIT_LIMIT,
+    /** One duplicate too many: the same symbol, side, price and quantity as the previous orders. */
+    DUPLICATE_ORDER,
+    /** The symbol is on the participant's restricted list. */
+    RESTRICTED_SYMBOL,
+    /** The participant's order entry is blocked (credit limit breached, or the kill switch). */
+    BLOCKED,
     INJECTED
 }

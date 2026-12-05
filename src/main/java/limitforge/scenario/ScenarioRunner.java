@@ -68,6 +68,10 @@ public final class ScenarioRunner {
             venue.injectRejects(fail.participant(), fail.count(), fail.text());
         } else if (command instanceof Command.CancelAll all) {
             venue.cancelAll(all.participant(), all.reason(), all.symbol(), all.side());
+        } else if (command instanceof Command.Block block) {
+            venue.block(block.participant(), block.cancel());
+        } else if (command instanceof Command.Unblock unblock) {
+            venue.unblock(unblock.participant());
         } else {
             throw new IllegalArgumentException("not an action: " + command);
         }

@@ -52,6 +52,10 @@ public enum CancelReason {
     MARKET_COLLAR,
     /** Day order (or other non-GTC order) still open when the market closed. */
     EXPIRED,
+    /** The participant's credit limit was breached, and its settings cancel its orders then. */
+    RISK_LIMIT,
+    /** The kill switch was used on the participant, with its orders cancelled. */
+    KILL_SWITCH,
     /** Cancelled by the venue operator. */
     ADMIN,
     /** Cancelled because the owner's session disconnected. */

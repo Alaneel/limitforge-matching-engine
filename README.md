@@ -65,6 +65,7 @@ LimitForge is built for the test, not the exchange:
 | US market-wide circuit breakers: Level 1, 2 and 3 halts of every instrument from an index instrument's fall, with re-opening auctions | ✅ | not surveyed | not surveyed |
 | US auction cutoffs: market- and limit-on-open/close orders rejected, and their cancels refused, from NYSE's, Nasdaq's or Cboe's cutoff times | ✅ | not surveyed | not surveyed |
 | US price protection: market order collars (the rest cancelled) and limit order price protection (rejects), per Nasdaq, NYSE or Cboe | ✅ | not surveyed | not surveyed |
+| Exchange pre-trade risk controls: order notional, daily credit limit (block and cancel on breach), duplicate orders, restricted symbols, kill switch | ✅ | not surveyed | not surveyed |
 | US extended hours: pre-market and post-market sessions for orders flagged eligible (TimeInForce GTX or TradingSessionID), regular-hours orders held for the open | ✅ | not surveyed | not surveyed |
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
@@ -250,6 +251,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [extended-hours](examples/extended-hours.yaml) | US pre-market and post-market sessions: only eligible orders trade, regular-hours orders wait for the opening auction, extended-hours prints count in volume only, DAY orders expire at the session's end |
 | [auction-cutoffs](examples/auction-cutoffs.yaml) | Nasdaq's cutoffs for on-open and on-close orders: late orders rejected as too late, cancels refused after 9:25 and 3:50, the closing auction at 4:00 |
 | [price-protection](examples/price-protection.yaml) | Nasdaq's market collar and limit order protection: the rest of a market order cancelled at its collar, a limit order priced too far through the offer rejected, and such a replace refused |
+| [risk-controls](examples/risk-controls.yaml) | A participant's credit limit and duplicate check: orders over the limit rejected, a market order's execution that breaches it blocks the participant and cancels its orders; the kill switch blocks another one |
 | [tick-table](examples/tick-table.yaml) | tick sizes by price band (0.0001 below 1.00, 0.01 from 1.00): refused off-band prices, the short sale floor and a midpoint across the band edge |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
@@ -281,6 +283,10 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
 - Optional price protection as at Nasdaq, NYSE and Cboe: a market order trades only up to its
   collar from the best price on arrival and the rest is cancelled; a limit order priced too far
   through the best offer or bid is rejected.
+- Optional pre-trade risk controls per participant, as US exchanges offer them: maximum order
+  notional, a daily credit limit (open orders plus executions) that blocks order entry when
+  breached and can cancel open orders, a duplicate order check and restricted symbols; and a kill
+  switch that blocks a participant and cancels its orders.
 - Optional US extended hours (Nasdaq, NYSE Arca and Cboe practice): a pre-market session before the
   opening auction and a post-market session after the closing auction, where only orders flagged
   eligible trade; regular-hours orders wait off the book for the open, and extended-hours trades

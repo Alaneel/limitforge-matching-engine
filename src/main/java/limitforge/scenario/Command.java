@@ -67,6 +67,14 @@ public sealed interface Command {
         }
     }
 
+    /** The kill switch: blocks the participant's order entry, and with {@code cancel} cancels its orders. */
+    record Block(String participant, boolean cancel) implements Command {
+    }
+
+    /** Lifts a block on the participant's order entry. */
+    record Unblock(String participant) implements Command {
+    }
+
     /** Assertions about the venue at this point; see {@link Expectations}. */
     record Expect(JsonNode spec) implements Command {
     }
