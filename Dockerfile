@@ -1,5 +1,7 @@
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /workspace
+# Maven Central rate-limits busy CI runners (HTTP 429): retry downloads longer than the default.
+ENV MAVEN_ARGS="-Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.intervalMax=60000"
 COPY pom.xml ./
 # Release builds pass the tag's version; local builds keep the pom's.
 ARG VERSION=
@@ -7,7 +9,8 @@ RUN if [ -n "$VERSION" ]; then \
       mvn --batch-mode --no-transfer-progress versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false; \
     fi
 # Full plugin coordinates: no prefix lookup in Central's metadata (a CI run once failed on that step).
-RUN mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.6.1:go-offline
+RUN mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.6.1:go-offline \
+    || (sleep 60 && mvn --batch-mode --no-transfer-progress org.apache.maven.plugins:maven-dependency-plugin:3.6.1:go-offline)
 COPY src ./src
 RUN mvn --batch-mode --no-transfer-progress package -DskipTests
 
