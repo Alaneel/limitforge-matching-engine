@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import limitforge.core.AuctionCutoffs;
 import limitforge.core.Instrument;
 import limitforge.core.NewOrder;
 import limitforge.core.OrderType;
@@ -113,6 +114,46 @@ public final class ScenarioParser {
         }
     }
 
+    /**
+     * venue.cutoffs: how long before the opening and closing auctions auction-only orders can no
+     * longer be entered, cancelled or replaced, as {marketOnClose: 5m, ...}; or a listing market's
+     * rules by name: NYSE, NASDAQ or CBOE.
+     */
+    static AuctionCutoffs cutoffs(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) return AuctionCutoffs.NONE;
+        java.time.Duration m2 = java.time.Duration.ofMinutes(2);
+        java.time.Duration m5 = java.time.Duration.ofMinutes(5);
+        java.time.Duration m10 = java.time.Duration.ofMinutes(10);
+        if (node.isTextual()) {
+            return switch (node.asText().trim().toUpperCase(java.util.Locale.ROOT)) {
+                // NYSE Rule 7.35B(f): MOC and LOC orders rejected, and cancels too, from 10 minutes before
+                // the close; Rule 7.35A: no restrictions before the Core Open Auction.
+                case "NYSE" -> new AuctionCutoffs(null, null, null, m10, m10, m10);
+                // Nasdaq Rule 4702(b): MOO/LOO until 9:28, cancels until 9:25; MOC until 3:55, LOC until
+                // 3:58, cancels until 3:50.
+                case "NASDAQ" -> new AuctionCutoffs(m2, m2, m5, m5, m2, m10);
+                // Cboe BZX Rule 11.23: MOO/LOO until 9:28 and no cancels after; MOC until 3:55, LOC until
+                // 3:59, cancels until 3:55.
+                case "CBOE" -> new AuctionCutoffs(m2, m2, m2, m5, java.time.Duration.ofMinutes(1), m5);
+                default -> throw new ScenarioException("venue.cutoffs: '" + node.asText()
+                    + "' is not NYSE, NASDAQ or CBOE; or give the times, e.g. {marketOnClose: 10m, limitOnClose: 10m, cancelOnClose: 10m}");
+            };
+        }
+        if (!node.isObject()) throw new ScenarioException("venue.cutoffs: expected NYSE, NASDAQ, CBOE or a mapping such as {marketOnClose: 10m}");
+        checkKeys(node, "venue.cutoffs", Set.of("marketOnOpen", "limitOnOpen", "cancelOnOpen", "marketOnClose", "limitOnClose",
+            "cancelOnClose"));
+        try {
+            return new AuctionCutoffs(duration(node.path("marketOnOpen"), "venue.cutoffs.marketOnOpen"),
+                duration(node.path("limitOnOpen"), "venue.cutoffs.limitOnOpen"),
+                duration(node.path("cancelOnOpen"), "venue.cutoffs.cancelOnOpen"),
+                duration(node.path("marketOnClose"), "venue.cutoffs.marketOnClose"),
+                duration(node.path("limitOnClose"), "venue.cutoffs.limitOnClose"),
+                duration(node.path("cancelOnClose"), "venue.cutoffs.cancelOnClose"));
+        } catch (IllegalArgumentException e) {
+            throw new ScenarioException("venue.cutoffs: " + e.getMessage(), e);
+        }
+    }
+
     /** venue.circuitBreaker: {index: SYMBOL}, the instrument standing in for the S&P 500. */
     private static String circuitBreakerIndex(JsonNode node) {
         if (node.isMissingNode() || node.isNull()) return null;
@@ -133,7 +174,7 @@ public final class ScenarioParser {
         JsonNode venue = root.path("venue");
         if (!venue.isMissingNode()) {
             checkKeys(venue, "venue", Set.of("start", "open", "closingCall", "close", "stp", "autoRegister", "date",
-                "holidays", "earlyCloses", "circuitBreaker", "preMarket", "postMarket"));
+                "holidays", "earlyCloses", "circuitBreaker", "preMarket", "postMarket", "cutoffs"));
         }
         Schedule defaults = Schedule.DEFAULT;
         Schedule schedule;
@@ -153,7 +194,8 @@ public final class ScenarioParser {
             .stpMode(stp(venue.path("stp"), "venue.stp", StpMode.NONE))
             .autoRegister(venue.path("autoRegister").asBoolean(true))
             .calendar(calendar(venue))
-            .circuitBreakerIndex(circuitBreakerIndex(venue.path("circuitBreaker")));
+            .circuitBreakerIndex(circuitBreakerIndex(venue.path("circuitBreaker")))
+            .auctionCutoffs(cutoffs(venue.path("cutoffs")));
 
         JsonNode instruments = root.path("instruments");
         if (!instruments.isArray() || instruments.isEmpty()) {

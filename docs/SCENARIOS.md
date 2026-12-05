@@ -26,6 +26,8 @@ venue:
   circuitBreaker: {index: SPX} # this instrument's fall from its previous close halts every instrument (7%, 13%, 20%)
   preMarket: "04:00:00"    # US extended hours: a pre-market session from then to the open (default: none)
   postMarket: "20:00:00"   # and a post-market session from the close to then (default: none)
+  cutoffs: NASDAQ          # auction-only order cutoffs: NYSE, NASDAQ, CBOE, or times before the auction,
+                           #   {marketOnOpen, limitOnOpen, cancelOnOpen, marketOnClose, limitOnClose, cancelOnClose: 10m}
 instruments:
   - symbol: XYZ
     tick: "0.01"           # price increment (default 0.01)

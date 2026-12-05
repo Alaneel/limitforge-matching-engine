@@ -1,0 +1,45 @@
+name: Auction cutoffs
+description: >
+  Nasdaq's cutoffs for auction-only orders (Rule 4702): market- and limit-on-open orders until
+  9:28 and their cancels until 9:25; market-on-close orders until 3:55, limit-on-close until 3:58
+  and their cancels until 3:50. Late orders are rejected as too late (FIX OrdRejReason 4), late
+  cancels refused (CxlRejReason 0). The closing auction is at 4:00, with no closing call before it.
+venue: {start: "09:20:00", closingCall: "16:00:00", close: "16:00:00", cutoffs: NASDAQ}
+instruments:
+  - {symbol: XYZ, tick: "0.01", reference: "50.00"}
+steps:
+  - buy: {id: MOO1, by: FUND, qty: 100, tif: OPG}
+  - sell: {id: LOO1, by: MM, qty: 100, price: "50.00", tif: OPG}
+
+  # From 9:25 on-open orders can no longer be cancelled; from 9:28 no new ones are accepted.
+  - {at: "09:25:00", cancel: {id: MOO1, by: FUND}}
+  - {at: "09:28:00", buy: {id: MOO2, by: FUND, qty: 100, tif: OPG}}
+  - expect:
+      orders: {MOO1: NEW}
+      rejects: [{id: MOO2, code: TOO_LATE, text: "Market-on-open orders are not accepted from 09:28:00, 2 minutes before the opening auction at 09:30:00"}]
+      events: [{type: CancelRejected, code: TOO_LATE}]
+  - at: "09:30:00"
+  - expect: {phase: CONTINUOUS, auction: {auction: OPENING, price: "50.00", volume: 100}}
+
+  # On-close orders: cancels are fine until 3:50.
+  - {at: "15:45:00", buy: {id: MOC1, by: FUND, qty: 200, tif: ATC}}
+  - buy: {id: MOC0, by: FUND, qty: 50, tif: ATC}
+  - cancel: {id: MOC0, by: FUND}
+  - {at: "15:50:00", cancel: {id: MOC1, by: FUND}}
+  - expect:
+      orders: {MOC0: CANCELLED, MOC1: NEW}
+      events: [{type: CancelRejected, code: TOO_LATE, text: "At-the-close orders are not cancelled or replaced from 15:50:00, 10 minutes before the closing auction at 16:00:00"}]
+
+  # A market-on-close order at 3:55 is too late; a limit-on-close order is accepted until 3:58.
+  - {at: "15:55:00", sell: {id: MOC2, by: MM, qty: 100, tif: ATC}}
+  - sell: {id: LOC1, by: MM, qty: 200, price: "49.90", tif: ATC}
+  - {at: "15:58:00", sell: {id: LOC2, by: MM, qty: 100, price: "49.90", tif: ATC}}
+  - expect:
+      orders: {LOC1: NEW}
+      rejects: [{id: MOC2, code: TOO_LATE}, {id: LOC2, code: TOO_LATE}]
+
+  - at: "16:00:00"
+  - expect:
+      phase: CLOSED
+      auction: {auction: CLOSING, price: "50.00", volume: 200}
+      orders: {MOC1: FILLED, LOC1: FILLED}

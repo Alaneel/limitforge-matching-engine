@@ -34,6 +34,20 @@ public final class ScenarioWriter {
             config.calendar().holidays().stream().sorted().forEach(date -> holidays.add(date.toString()));
         }
         if (config.circuitBreakerIndex() != null) venue.putObject("circuitBreaker").put("index", config.circuitBreakerIndex());
+        if (config.auctionCutoffs().any()) {
+            ObjectNode cutoffs = venue.putObject("cutoffs");
+            var c = config.auctionCutoffs();
+            java.util.Map<String, java.time.Duration> values = new java.util.LinkedHashMap<>();
+            values.put("marketOnOpen", c.marketOnOpen());
+            values.put("limitOnOpen", c.limitOnOpen());
+            values.put("cancelOnOpen", c.cancelOnOpen());
+            values.put("marketOnClose", c.marketOnClose());
+            values.put("limitOnClose", c.limitOnClose());
+            values.put("cancelOnClose", c.cancelOnClose());
+            values.forEach((key, value) -> {
+                if (value != null) cutoffs.put(key, value.toMillis() + "ms");
+            });
+        }
         if (!config.calendar().earlyCloses().isEmpty()) {
             ObjectNode early = venue.putObject("earlyCloses");
             config.calendar().earlyCloses().forEach((date, close) -> early.put(date.toString(), Json.time(close)));

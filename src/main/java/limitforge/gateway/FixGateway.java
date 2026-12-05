@@ -1328,6 +1328,7 @@ final class FixGateway implements Application {
             case UNKNOWN_SYMBOL -> 1;
             case MARKET_CLOSED -> 2;
             case EXCEEDS_MAX_QUANTITY -> 3;
+            case TOO_LATE -> 4; // too late to enter: past an auction-only order cutoff
             case DUPLICATE_CLORDID -> 6;
             case INVALID_QUANTITY -> 13;
             default -> 99;

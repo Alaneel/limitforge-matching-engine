@@ -331,6 +331,38 @@ surplus or reference price changes during a call phase — the content of Nasdaq
 Imbalance Indicator (paired shares, imbalance shares and side, reference price; *Nasdaq
 TotalView-ITCH 5.0*, §1.6), without NOII's fixed 10-second/1-second cadence.
 
+## Auction cutoffs
+
+US listing markets stop taking auction-only orders some minutes before their auctions, and stop
+letting them be cancelled, so the published imbalance means something. The venue's `cutoffs`
+set this, each as a time before the auction (the schedule's open or close, so an early close
+moves them too):
+
+| | Market-on-open | Limit-on-open | On-open cancel | Market-on-close | Limit-on-close | On-close cancel |
+| --- | --- | --- | --- | --- | --- | --- |
+| `NYSE` (Rule 7.35B(f), 7.35A) | — | — | — | 10 min | 10 min | 10 min |
+| `NASDAQ` (Rule 4702(b)) | 2 min | 2 min | 5 min | 5 min | 2 min | 10 min |
+| `CBOE` (BZX Rule 11.23) | 2 min | 2 min | 2 min | 5 min | 1 min | 5 min |
+
+- From its entry cutoff a new at-the-open or at-the-close order (market or limit) is rejected
+  with `TOO_LATE` (FIX OrdRejReason 4, too late to enter); the Text gives the cutoff and the
+  auction time. Other orders are not affected.
+- From the cancel cutoff a cancel or replace of a working at-the-open or at-the-close order is
+  refused with `TOO_LATE` (FIX CxlRejReason 0, too late to cancel), a quantity decrease included:
+  none of these markets allows one. The owner's mass cancel leaves such orders working; the
+  venue's own cancels (cancel-on-disconnect, the operator's) still remove them.
+- `GET /state` shows today's cutoff times.
+- For a US-style day put the closing auction at the close of continuous trading
+  (`closingCall` = `close`, for example both 16:00): auction-only orders then wait, hidden, until
+  the closing auction itself.
+
+Simplifications: NYSE accepts MOC and LOC orders after 3:50 on the side opposite a published
+significant imbalance, and Arca those that reduce the imbalance; Nasdaq accepts late LOC orders
+between 3:55 and 3:58, re-priced to its reference price, and allows cancels to correct a
+"legitimate error" until 3:58; Nasdaq answers a full cancel in the late period with Cancel
+Pending (cancelled after the cross); Cboe has late-limit-on-close orders. None of this is
+modelled. Imbalance-only orders do not exist here.
+
 ## Self-trade prevention
 
 Self-trade prevention applies when the **incoming** order's mode is not `NONE` and the resting
@@ -679,8 +711,8 @@ instead of cancelling it (`correct: {trade: 3, price: "100.05"}` step, or
 | replaced | ExecutionReport | ExecType=5, OrigClOrdID |
 | cancelled | ExecutionReport | ExecType=4, Text = reason |
 | expired | ExecutionReport | ExecType=C |
-| rejected | ExecutionReport | ExecType=8, OrdRejReason, Text = code and explanation |
-| cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late, 1 unknown order, 6 duplicate ClOrdID) |
+| rejected | ExecutionReport | ExecType=8, OrdRejReason (1 unknown symbol, 2 market closed, 3 over the size limit, 4 too late to enter: past an auction cutoff, 6 duplicate ClOrdID, 13 bad quantity, 99 other), Text = code and explanation |
+| cancel/replace rejected | OrderCancelReject | CxlRejResponseTo, CxlRejReason (0 too late: the order is done, or an auction-only order past its cancel cutoff; 1 unknown order, 6 duplicate ClOrdID) |
 | good till date (TimeInForce 6, ExpireTime 126 or ExpireDate 432) | ExecutionReport | ExpireTime or ExpireDate echoed. ExpireTime's date picks the trading day by the trading calendar; ExpireDate means the end of that day's session. Both must be trading dates: a weekend or holiday is refused, as is a date before the first trading day. Both may be sent if they name the same day; Expiry is ExecType C; neither can be changed by a replace (restating the same day with ExpireDate alone is not a change) |
 | iceberg (MaxFloor 111 on NewOrderSingle) | ExecutionReport | MaxFloor echoed; it cannot be changed by a replace |
 | minimum quantity (MinQty 110 on an IOC NewOrderSingle) | ExecutionReport | MinQty echoed; ExecType 4 with Text `MIN_QTY_UNFILLED` if that much could not trade on arrival |
@@ -899,6 +931,12 @@ checks that equal seeds produce identical event logs.
   <https://www.nyse.com/publicdocs/nyse/markets/nyse/Report_of_the_Market-Wide_Circuit_Breaker_Working_Group.pdf>;
   NYSE MWCB FAQ: <https://www.nyse.com/publicdocs/nyse/NYSE_MWCB_FAQ.pdf>; Cboe MWCB FAQ:
   <https://cdn.cboe.com/resources/techspec/technical-specifications-u-s-market-wide-circuit-breaker-faq.pdf>
+- Auction cutoffs: NYSE Rule 7.35B (<https://nyseguide.srorules.com/browse/9f1695867d5110008049005056881d2303>) and
+  Rule 7.35A; SEC approval of the removal of NYSE's "legitimate error" window (34-95086):
+  <https://sec.gov/files/rules/sro/nyse/2022/34-95086.pdf>; Nasdaq Rule 4702(b) as quoted in SR-NASDAQ-2024-065
+  (<https://www.sec.gov/files/rules/sro/nasdaq/2024/34-101620-ex5.pdf>), SR-NASDAQ-2021-004
+  (<https://www.sec.gov/rules/sro/nasdaq/2021/34-91096-ex5.pdf>) and 34-89334; Cboe BZX Rule 11.23
+  (<https://cdn.cboe.com/resources/regulation/rule_book/BZX_Exchange_Rulebook.pdf>)
 - Extended hours: Nasdaq Equity 1 (session definitions) and Equity 4 Rules 4702, 4703, 4752, 4754
   (<https://listingcenter.nasdaq.com/rulebook/nasdaq/rules/nasdaq-equity-4>); Nasdaq INET FIX
   (TimeInForce 5): <https://nasdaqtrader.com/content/technicalsupport/specifications/tradingproducts/inet_fix_sb.pdf>;

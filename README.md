@@ -63,6 +63,7 @@ LimitForge is built for the test, not the exchange:
 | Opening, closing and re-opening auctions with indicative price and imbalance, and volatility interruptions, per Xetra T7 | ✅ | ✗ none found | varies |
 | US Limit Up-Limit Down: price bands from the five-minute mean, limit states, trading pauses with collared reopening auctions | ✅ | not surveyed | not surveyed |
 | US market-wide circuit breakers: Level 1, 2 and 3 halts of every instrument from an index instrument's fall, with re-opening auctions | ✅ | not surveyed | not surveyed |
+| US auction cutoffs: market- and limit-on-open/close orders rejected, and their cancels refused, from NYSE's, Nasdaq's or Cboe's cutoff times | ✅ | not surveyed | not surveyed |
 | US extended hours: pre-market and post-market sessions for orders flagged eligible (TimeInForce GTX or TradingSessionID), regular-hours orders held for the open | ✅ | not surveyed | not surveyed |
 | Self-trade prevention, cancel/replace priority rules, iceberg, stop, post-only, hidden, midpoint peg and minimum-quantity orders, short sale marking and the Reg SHO price test, risk rejects, message throttles | ✅ | partial | ✅ |
 | Fault injection: rejects on demand, delayed or lost acks, dropped connections, cancel-on-disconnect | ✅ | ✗ | ✅ |
@@ -246,6 +247,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [luld](examples/luld.yaml) | US Limit Up-Limit Down price bands: orders re-priced to the band, a market order stopped at it, a limit state left in time, a trading pause with an extended reopening auction |
 | [circuit-breaker](examples/circuit-breaker.yaml) | US market-wide circuit breakers: an index instrument 7% down halts every instrument for 15 minutes, re-opening auctions, once per level a day, Level 3 to the close without a closing auction |
 | [extended-hours](examples/extended-hours.yaml) | US pre-market and post-market sessions: only eligible orders trade, regular-hours orders wait for the opening auction, extended-hours prints count in volume only, DAY orders expire at the session's end |
+| [auction-cutoffs](examples/auction-cutoffs.yaml) | Nasdaq's cutoffs for on-open and on-close orders: late orders rejected as too late, cancels refused after 9:25 and 3:50, the closing auction at 4:00 |
 | [tick-table](examples/tick-table.yaml) | tick sizes by price band (0.0001 below 1.00, 0.01 from 1.00): refused off-band prices, the short sale floor and a midpoint across the band edge |
 | [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
 
@@ -271,6 +273,8 @@ The rules are written down with their sources in [docs/RULES.md](docs/RULES.md).
 - Optional US market-wide circuit breakers (NYSE Rule 7.12): an index instrument's fall of 7%, 13%
   or 20% from its previous close halts every instrument, for 15 minutes or (Level 3) the rest of
   the day; the operator can trigger the same halts.
+- Optional auction cutoffs as at NYSE, Nasdaq and Cboe: from set times before the opening and
+  closing auctions, new on-open/on-close orders are rejected and their cancels refused.
 - Optional US extended hours (Nasdaq, NYSE Arca and Cboe practice): a pre-market session before the
   opening auction and a post-market session after the closing auction, where only orders flagged
   eligible trade; regular-hours orders wait off the book for the open, and extended-hours trades
