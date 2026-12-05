@@ -112,7 +112,7 @@ class ScenarioTest {
     void writtenScenariosReadBackToTheSameEvents() {
         for (String file : List.of("examples/amend-and-priority.yaml", "examples/message-throttle.yaml",
             "examples/volatility-interruption.yaml", "examples/stop-orders.yaml", "examples/trade-bust.yaml", "examples/multi-day.yaml",
-            "examples/price-protection.yaml", "examples/risk-controls.yaml")) {
+            "examples/price-protection.yaml", "examples/risk-controls.yaml", "examples/odd-lots.yaml")) {
             Scenario original = ScenarioParser.parse(Path.of(file));
             String written = ScenarioWriter.write(original.name(), original.description(), original.config(), original.steps());
             Scenario reread = ScenarioParser.parse(written, null);
@@ -2059,6 +2059,46 @@ class ScenarioTest {
                   rejects: [{id: B1, code: PRICE_PROTECTION, text: "Buy price 22.00 is 2.00 (the greater of 10% and 0.15) or more above the previous close 20.00: limit order price protection allows up to 21.99"}]
                   trades: [{price: "21.99", qty: 10}, {price: "30.00", qty: 10}]
             """);
+    }
+
+    @Test
+    void oddLotsTradeAsUsualButTheQuoteAddsUpToARoundLot() {
+        passes("""
+            venue: {start: "10:00:00"}
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "50.00", roundLot: US}]
+            steps:
+              # 25 at 50.00, 25 at 49.99 and 50 at 49.98 are quoted as 100 at 49.98 (Nasdaq Rule 4756(c)(2)).
+              - buy: {id: B1, by: MM, qty: 25, price: "50.00"}
+              - buy: {id: B2, by: MM, qty: 25, price: "49.99"}
+              - buy: {id: B3, by: MM, qty: 57, price: "49.98"}
+              - sell: {id: A1, by: MM, qty: 30, price: "50.03"}
+              - sell: {id: A2, by: MM, qty: 100, price: "50.10"}
+              - expect:
+                  events: [{type: BookTop, bidPrice: "49.98", bidQty: 100, askPrice: "50.10", askQty: 100}]
+                  book: {bids: [["50.00", 25], ["49.99", 25], ["49.98", 57]], asks: [["50.03", 30], ["50.10", 100]]}
+              # A midpoint peg goes by the quote (midpoint 50.04), so it takes the odd lot offered inside it.
+              - buy: {id: P1, by: ALGO, qty: 10, type: MIDPOINT_PEG}
+              - expect:
+                  trades: [{price: "50.03", qty: 10}]
+                  orders: {P1: FILLED, A1: {status: PARTIALLY_FILLED, leaves: 20}}
+              # Under the short sale price test the bid to stay above is the quote's, 49.98: a short sale
+              # priced at it rests at 49.99, and so trades with the odd lots bid above that.
+              - restrictShortSales: XYZ
+              - sell: {id: S1, by: ALGO, qty: 60, price: "49.98", short: true}
+              - expect:
+                  events: [{type: OrderRepriced, clOrdId: S1, price: "49.99"}]
+                  trades: [{price: "50.00", qty: 25}, {price: "49.99", qty: 25}]
+                  orders: {S1: {status: PARTIALLY_FILLED, leaves: 10, price: "49.99"}}
+            """);
+        // The tier goes by the reference price; a round lot must be whole lots.
+        assertEquals(40, ScenarioParser.parse("""
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "400.00", roundLot: US}]
+            steps: []
+            """, null).config().instruments().get(0).roundLot());
+        for (String bad : List.of("roundLot: 15, lot: 10", "roundLot: 0", "roundLot: 2.5", "roundLot: odd")) {
+            assertThrows(ScenarioException.class, () -> ScenarioParser.parse(
+                "instruments: [{symbol: XYZ, tick: \"0.01\", " + bad + "}]\nsteps: []\n", null), bad);
+        }
     }
 
     @Test

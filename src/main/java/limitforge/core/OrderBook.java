@@ -81,6 +81,25 @@ final class OrderBook {
         return null;
     }
 
+    /** A side's quote: a price, and the size shown there. */
+    record Quote(BigDecimal price, long quantity) {
+    }
+
+    /**
+     * A side's round-lot quote, or null if its displayed interest does not add up to a round lot: the
+     * least aggressive price at which the displayed interest at and better than it adds up to one,
+     * and that interest rounded down to whole round lots. With a round lot of one lot it is the best
+     * displayed price and the quantity there.
+     */
+    Quote quote(Side side, long roundLot) {
+        long total = 0;
+        for (Map.Entry<BigDecimal, Long> entry : levelTotalsInOrder(side)) {
+            total += entry.getValue();
+            if (total >= roundLot) return new Quote(entry.getKey(), total / roundLot * roundLot);
+        }
+        return null;
+    }
+
     private Iterable<Map.Entry<BigDecimal, Long>> levelTotalsInOrder(Side side) {
         return () -> levels(side).keySet().stream()
             .map(price -> Map.entry(price, totals(side).get(price))).iterator();

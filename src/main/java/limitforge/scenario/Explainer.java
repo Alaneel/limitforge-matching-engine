@@ -108,7 +108,7 @@ public final class Explainer {
         }
         if (event instanceof Event.OrderRepriced e && e.orderId() == order.orderId() && order.orderType() == OrderType.MIDPOINT_PEG) {
             if (e.price() == null) {
-                return "left the book: one side of the book is empty, so there is no midpoint; it comes back when both sides are quoted";
+                return "left the book: one side has no quote (no displayed round lot), so there is no midpoint; it comes back when both sides are quoted";
             }
             boolean atLimit = e.limit() != null && e.price().compareTo(e.limit()) == 0;
             return "re-pegged " + (e.oldPrice() == null ? "onto the book" : e.oldPrice().toPlainString()) + " → "
@@ -252,7 +252,7 @@ public final class Explainer {
         } else if (order.orderType() == OrderType.MIDPOINT_PEG) {
             boolean atLimit = order.price() != null && order.pegLimit() != null && order.price().compareTo(order.pegLimit()) == 0;
             lines.add(order.price() == null
-                ? "  why: midpoint peg waiting off the book: one side of the book is empty, so there is no midpoint"
+                ? "  why: midpoint peg waiting off the book: one side has no quote (no displayed round lot), so there is no midpoint"
                 : "  why: midpoint peg resting, not displayed, at " + order.price().toPlainString()
                     + (atLimit ? " (its limit; the midpoint is beyond it)" : " (the midpoint of the best bid and offer)")
                     + "; incoming orders that reach it trade with it, and it moves with the midpoint");

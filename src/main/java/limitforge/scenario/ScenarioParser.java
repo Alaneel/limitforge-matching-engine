@@ -252,20 +252,22 @@ public final class ScenarioParser {
                 continue;
             }
             checkKeys(node, path, Set.of("symbol", "tick", "ticks", "lot", "currency", "reference", "collarPercent",
-                "dynamicRangePercent", "staticRangePercent", "interruption", "luld"));
+                "dynamicRangePercent", "staticRangePercent", "interruption", "luld", "roundLot"));
             try {
+                BigDecimal reference = decimal(node.path("reference"), path + ".reference");
                 builder.instrument(new Instrument(
                     required(node, "symbol", path).asText(),
                     decimal(node.path("tick"), path + ".tick"),
                     node.path("lot").asLong(1),
                     node.path("currency").asText(null),
-                    decimal(node.path("reference"), path + ".reference"),
+                    reference,
                     decimal(node.path("collarPercent"), path + ".collarPercent"),
                     decimal(node.path("dynamicRangePercent"), path + ".dynamicRangePercent"),
                     decimal(node.path("staticRangePercent"), path + ".staticRangePercent"),
                     duration(node.path("interruption"), path + ".interruption"),
                     tickTable(node.path("ticks"), path + ".ticks"),
-                    luldTier(node.path("luld"), path + ".luld")));
+                    luldTier(node.path("luld"), path + ".luld"),
+                    roundLot(node.path("roundLot"), path + ".roundLot", reference)));
             } catch (IllegalArgumentException e) {
                 throw new ScenarioException(path + ": " + e.getMessage(), e);
             }
@@ -659,6 +661,16 @@ public final class ScenarioParser {
     }
 
     /** Limit Up-Limit Down tier: 1 or 2, or absent for none. */
+    /** roundLot: a number of shares, or US for the Reg NMS tier of the reference price; absent means the lot. */
+    private static long roundLot(JsonNode node, String path, BigDecimal reference) {
+        if (node.isMissingNode() || node.isNull()) return 0;
+        if (node.isTextual() && node.asText().equals("US")) return Instrument.usRoundLot(reference);
+        if (!node.isIntegralNumber() || !node.canConvertToLong() || node.asLong() <= 0) {
+            throw new ScenarioException(path + ": expected a positive whole number of shares, or US, got " + node);
+        }
+        return node.asLong();
+    }
+
     private static Integer luldTier(JsonNode node, String path) {
         if (node.isMissingNode() || node.isNull()) return null;
         if (!node.isInt() || node.asInt() != 1 && node.asInt() != 2) {

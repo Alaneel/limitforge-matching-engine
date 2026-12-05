@@ -28,9 +28,10 @@ class VenueFuzzTest {
     // BBB has price ranges: big moves interrupt trading, and some interruptions stay extended until resumed.
     private static final Instrument BBB = new Instrument("BBB", new BigDecimal("0.5"), 1, null, null, null)
         .withPriceRanges("3", "6", java.time.Duration.ofSeconds(30));
-    // CCC has Limit Up-Limit Down bands (Tier 1: 5%), and orders priced through them.
+    // CCC has Limit Up-Limit Down bands (Tier 1: 5%), and orders priced through them; and a round lot of
+    // 10, so most of its orders are odd lots and its quote adds up levels.
     private static final Instrument CCC = new Instrument("CCC", new BigDecimal("0.01"), 1, null, new BigDecimal("20.00"), null)
-        .withLuld(1);
+        .withLuld(1).withRoundLot(10);
     // IDX is the circuit breaker index, outside the random stream: it trades only at fixed steps.
     private static final Instrument IDX = new Instrument("IDX", new BigDecimal("0.01"), 1, null, new BigDecimal("100.00"), null);
     private static final List<String> PEOPLE = List.of("p1", "p2", "p3", "p4", "p5");
@@ -166,7 +167,9 @@ class VenueFuzzTest {
         Map<Long, BigDecimal> limits = new HashMap<>(); // limit order → its price, unless the venue ever re-priced it
         Set<String> blockedNow = new HashSet<>(); // participants whose order entry is blocked
         Map<String, BigDecimal> executed = new HashMap<>(); // today's executed notional per participant
+        Map<String, Event.BookTop> tops = new HashMap<>();
         venue.addListener(event -> {
+            if (event instanceof Event.BookTop top) tops.put(top.symbol(), top);
             // Pre-trade risk: nothing accepted from a blocked participant, over its notional, on its
             // restricted list, or taking it over its credit limit (open orders plus today's executions).
             if (event instanceof Event.ParticipantBlocked blocked) blockedNow.add(blocked.participant());
@@ -201,12 +204,12 @@ class VenueFuzzTest {
             if (event instanceof Event.OrderReplaced replaced && limits.containsKey(replaced.orderId())) {
                 BigDecimal before = limits.put(replaced.orderId(), replaced.price());
                 OrderView order = venue.order(replaced.orderId());
-                List<limitforge.core.BookLevel> top = venue.depth(replaced.symbol(), replaced.side().opposite());
+                BigDecimal quoted = quote(venue, replaced.symbol(), replaced.side().opposite());
                 PriceProtection.Band band = venue.config().priceProtection().limitProtection();
-                if (band != null && !top.isEmpty() && replaced.price().compareTo(before) != 0
+                if (band != null && quoted != null && replaced.price().compareTo(before) != 0
                     && venue.phase(replaced.symbol()) == Phase.CONTINUOUS
                     && order.timeInForce() != TimeInForce.AT_THE_OPEN && order.timeInForce() != TimeInForce.AT_THE_CLOSE) {
-                    BigDecimal best = top.get(0).price();
+                    BigDecimal best = quoted;
                     BigDecimal distance = band.distance(best, best);
                     if (replaced.side() == Side.BUY ? replaced.price().compareTo(best.add(distance)) > 0
                         : replaced.price().compareTo(best.subtract(distance)) < 0) {
@@ -220,8 +223,7 @@ class VenueFuzzTest {
             if (event instanceof Event.OrderAccepted accepted && venue.phase(accepted.symbol()) == Phase.CONTINUOUS
                 && accepted.timeInForce() != TimeInForce.AT_THE_OPEN && accepted.timeInForce() != TimeInForce.AT_THE_CLOSE) {
                 Side contra = accepted.side().opposite();
-                List<limitforge.core.BookLevel> top = venue.depth(accepted.symbol(), contra);
-                BigDecimal best = top.isEmpty() ? null : top.get(0).price();
+                BigDecimal best = quote(venue, accepted.symbol(), contra);
                 Instrument instrument = venue.config().instruments().stream()
                     .filter(i -> i.symbol().equals(accepted.symbol())).findFirst().orElseThrow();
                 if (best != null && accepted.orderType() == OrderType.MARKET && protection.marketCollar() != null) {
@@ -248,8 +250,10 @@ class VenueFuzzTest {
                 restrictedThrough.put(restricted.symbol(), restricted.throughDay());
             }
             // Under the test a short sale (not exempt) may not trade at or below the best displayed bid,
-            // so in continuous trading it only takes hidden bids above it: never a displayed one.
+            // so in continuous trading it only takes hidden bids above it: never a displayed one. (With a
+            // round lot the bid is the round-lot quote, and odd lots above it may be displayed.)
             if (event instanceof Event.Trade trade && trade.auction() == null && trade.aggressor() == Side.SELL
+                && instrument(trade.symbol()).roundLot() == instrument(trade.symbol()).lotSize()
                 && venue.order(trade.sellOrderId()).shortSale() == ShortSale.SHORT
                 && !venue.order(trade.buyOrderId()).hidden() && venue.order(trade.buyOrderId()).orderType() != OrderType.MIDPOINT_PEG
                 && restrictedThrough.getOrDefault(trade.symbol(), 0) >= today[0]) {
@@ -404,6 +408,20 @@ class VenueFuzzTest {
                     }
                 }
                 assertTrue(breaches.isEmpty(), "seed " + seed + " step " + step + ": " + breaches);
+                // The top of book last published is the round-lot quote of the book as it is now.
+                for (String quoted : SYMBOLS) {
+                    Event.BookTop top = tops.get(quoted);
+                    for (Side side : Side.values()) {
+                        long[] quote = quoteOf(venue, quoted, side);
+                        BigDecimal price = quote == null ? null : venue.depth(quoted, side).get((int) quote[0]).price();
+                        BigDecimal shown = top == null ? null : side == Side.BUY ? top.bidPrice() : top.askPrice();
+                        long size = top == null ? 0 : side == Side.BUY ? top.bidQty() : top.askQty();
+                        assertTrue((price == null ? shown == null : shown != null && price.compareTo(shown) == 0)
+                            && size == (quote == null ? 0 : quote[1]),
+                            "seed " + seed + " step " + step + ": " + quoted + " " + side + " quote " + price + " x "
+                                + (quote == null ? 0 : quote[1]) + " but published " + top + " " + venue.depth(quoted, side));
+                    }
+                }
                 checkInvariants(venue, seed, step, tally, stops, extendedTrades);
                 if (step % 100 == 0) checkPrices(venue, standing, today[0], "seed " + seed + " step " + step);
             }
@@ -486,6 +504,27 @@ class VenueFuzzTest {
         // Half the other limit orders are eligible for extended hours (no random draw), but not auction-only ones.
         return type == OrderType.LIMIT && tif != TimeInForce.AT_THE_OPEN && tif != TimeInForce.AT_THE_CLOSE
             && Math.floorMod(id.hashCode() / 13, 2) == 0 ? order.withExtendedHours() : order;
+    }
+
+    /**
+     * The round-lot quote, worked out apart from the venue: the least aggressive displayed price at
+     * which the displayed quantity at and better than it adds up to a round lot; null if none.
+     */
+    private static BigDecimal quote(Venue venue, String symbol, Side side) {
+        long[] quote = quoteOf(venue, symbol, side);
+        return quote == null ? null : venue.depth(symbol, side).get((int) quote[0]).price();
+    }
+
+    /** The quote's level index and size (rounded down to round lots), or null. */
+    private static long[] quoteOf(Venue venue, String symbol, Side side) {
+        long roundLot = instrument(symbol).roundLot();
+        long total = 0;
+        List<BookLevel> levels = venue.depth(symbol, side);
+        for (int i = 0; i < levels.size(); i++) {
+            total += levels.get(i).quantity();
+            if (total >= roundLot) return new long[] {i, total / roundLot * roundLot};
+        }
+        return null;
     }
 
     private static Instrument instrument(String symbol) {
@@ -598,8 +637,8 @@ class VenueFuzzTest {
             if (order.shortSale() == ShortSale.SHORT && !order.status().isDone() && order.price() != null
                 && venue.shortSalesRestricted(order.symbol()) && venue.phase(order.symbol()).isContinuous()
                 && order.triggered() != Boolean.FALSE && !order.held()) { // not off the book
-                BookLevel bid = venue.depth(order.symbol(), Side.BUY).stream().findFirst().orElse(null);
-                assertTrue(bid == null || order.price().compareTo(bid.price()) > 0,
+                BigDecimal bid = quote(venue, order.symbol(), Side.BUY);
+                assertTrue(bid == null || order.price().compareTo(bid) > 0,
                     where + ": short sale resting at or below the bid " + bid + " under the price test " + order);
             }
             Instrument instrument = instrument(order.symbol());
@@ -611,11 +650,11 @@ class VenueFuzzTest {
             }
             if (order.orderType() == OrderType.MIDPOINT_PEG && !order.status().isDone()) {
                 assertEquals(Phase.CONTINUOUS, venue.phase(order.symbol()), where + ": midpoint peg working outside continuous trading " + order);
-                BookLevel bid = venue.depth(order.symbol(), Side.BUY).stream().findFirst().orElse(null);
-                BookLevel ask = venue.depth(order.symbol(), Side.SELL).stream().findFirst().orElse(null);
+                BigDecimal bid = quote(venue, order.symbol(), Side.BUY);
+                BigDecimal ask = quote(venue, order.symbol(), Side.SELL);
                 BigDecimal expected = null;
                 if (bid != null && ask != null) {
-                    BigDecimal mid = bid.price().add(ask.price()).divide(BigDecimal.valueOf(2));
+                    BigDecimal mid = bid.add(ask).divide(BigDecimal.valueOf(2));
                     BigDecimal limit = order.pegLimit();
                     expected = limit == null ? mid : order.side() == Side.BUY ? limit.min(mid) : limit.max(mid);
                     Event.PriceBand band = venue.priceBand(order.symbol());

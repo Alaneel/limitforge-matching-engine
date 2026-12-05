@@ -195,6 +195,9 @@ public class GatewayEndToEndTest {
         JsonNode book = get("/book/DEMO");
         assertEquals("100.10", book.get("asks").get(0).get(0).asText());
         assertEquals(70, book.get("asks").get(0).get(1).asLong());
+        assertEquals("100.10", book.get("quote").get("ask").asText(), "a round lot of one lot quotes the best level: " + book);
+        assertEquals(70, book.get("quote").get("askQty").asLong());
+        assertEquals(1, book.get("roundLot").asLong());
 
         post("/clock", "{\"to\": \"16:10:00\"}");
         maker.close();
@@ -1261,7 +1264,7 @@ public class GatewayEndToEndTest {
         client.send(one);
         Message vola = client.next(MsgType.SECURITY_LIST);
         assertEquals(1, vola.getGroupCount(146));
-        assertEquals("1", vola.getGroup(1, 146).getString(561), "RoundLot is the lot size");
+        assertEquals("1", vola.getGroup(1, 146).getString(561), "RoundLot is the lot size unless a round lot is set");
 
         Message unknown = new quickfix.fix44.SecurityListRequest();
         unknown.setString(320, "NOPE");
