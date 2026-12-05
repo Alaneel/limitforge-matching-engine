@@ -19,4 +19,5 @@ dependency-reduced-pom.xml
 logs/
 limitforge-report.xml
 .claude/settings.local.json
+.claude/worktrees/
 __pycache__/

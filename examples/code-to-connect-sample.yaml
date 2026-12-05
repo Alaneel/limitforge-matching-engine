@@ -1,6 +1,6 @@
 name: Code to Connect sample day
 description: >
-  The 17 orders from the original challenge's sample input (input_orders.csv), on one SIA
+  The 17 orders from the Code to Connect matching-engine challenge's sample input (input_orders.csv), on one SIA
   trading day: opening call until 09:30, continuous trading, closing call from 16:00 and the
   closing auction at 16:10. Client limits come from input_clients.csv.
 venue:

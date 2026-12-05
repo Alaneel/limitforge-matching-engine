@@ -260,7 +260,7 @@ and `at` to move the clock. See [docs/SCENARIOS.md](docs/SCENARIOS.md) for every
 | [tick-table](examples/tick-table.yaml) | tick sizes by price band (0.0001 below 1.00, 0.01 from 1.00): refused off-band prices, the short sale floor and a midpoint across the band edge |
 | [mass-quotes](examples/mass-quotes.yaml) | a market maker's mass quotes: an update keeping its place only if it does not grow, size 0 withdrawing a side, a crossed entry rejected and withdrawing the quotes it names |
 | [market-maker-protection](examples/market-maker-protection.yaml) | quotes pulled after 200 traded within a second against a limit of 150, the next quote in that symbol refused while the other symbol's goes ahead, and a reset |
-| [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the original challenge's 17-order day; reproduces its reference output exactly |
+| [code-to-connect-sample](examples/code-to-connect-sample.yaml) | the 17-order sample day of the Code to Connect matching-engine challenge; reproduces the challenge's reference output exactly |
 
 ## Market model
 
@@ -322,9 +322,6 @@ src/main/java/limitforge/cli        limitforge test | run | explain | serve
 examples/                           scenarios, run in CI
 ```
 
-## Attribution
+## License
 
-LimitForge started as EricFan2002's solution to a matching-engine coding challenge (MIT, see
-[LICENSE](LICENSE)); Alaneel extended it. Version 2 is a rewrite with a different purpose: the
-challenge's sample day lives on as [an example scenario](examples/code-to-connect-sample.yaml),
-and the new engine reproduces its reference output.
+MIT, see [LICENSE](LICENSE).
