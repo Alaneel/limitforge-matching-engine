@@ -517,6 +517,18 @@ lots, a mixed lot.
   lots on the other side measures from the best of them. An order the venue moves (a short sale
   following the bid down, an order following a band) that then crosses displayed odd lots trades
   with them, best price first, before any midpoint peg moves to the new quotes.
+- An odd-lot trade (less than a round lot) is reported with sale condition I on the consolidated
+  tape, which updates volume only (CTS and UTP sale condition matrices). Here, like an
+  extended-hours trade, it counts in volume, trade count and VWAP, but it is not the last price,
+  high or low, sets no reference price for auctions, price ranges or the Limit Up-Limit Down
+  five-minute mean (the LULD Plan's Eligible Reported Transactions update the last sale), does not
+  trigger stop orders, and does not start the short sale price test (the SEC's Rule 201 FAQ 1.1:
+  last-sale eligible prices). A mixed lot (150 with a round lot of 100) is one regular print. An
+  auction is one print of all it executes: of less than a round lot, it sets no official open or
+  close (as NYSE Rule 123C and Cboe Rule 11.23 have it; Nasdaq would take it) and no Limit
+  Up-Limit Down reference, and the next day's previous close is the last last-sale eligible trade.
+  Trades carry no odd-lot flag: as on Nasdaq's ITCH feed, a client compares the
+  size with the round lot (FIX 4.4 TradeCondition has no odd-lot value).
 
 Simplifications: the tier is assigned once from the reference price, where the rule takes the
 average closing price of March or September and reassigns it on the first business day of May and
