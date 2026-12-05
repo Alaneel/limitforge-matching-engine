@@ -2171,6 +2171,40 @@ class ScenarioTest {
     }
 
     @Test
+    void sellsThatDoNotMeetTheBookAreValuedWhereTheyAreBooked() {
+        // A market-on-close sell (and in the pre-market a regular-hours one) waits off the book, so the
+        // bid above its limit does not count: the order is valued at its limit, and making it smaller is fine.
+        for (String hours : List.of("venue: {start: \"10:00:00\"}\n", "venue: {start: \"05:00:00\", preMarket: \"04:00:00\"}\n")) {
+            boolean pre = hours.contains("preMarket");
+            passes(hours + """
+                participants: [{id: ALGO, risk: {creditLimit: "2000"}}]
+                instruments: [{symbol: XYZ, tick: "0.01", reference: "15.00"}]
+                steps:
+                  - buy: {id: MB, by: MM, qty: 100, price: "20.00", extendedHours: true}
+                  - sell: {id: S1, by: ALGO, qty: 100, price: "10.00", tif: %s}
+                  - buy: {id: B1, by: ALGO, qty: 90, price: "10.00", extendedHours: true}
+                  - amend: {id: S1, by: ALGO, qty: 60}
+                  - expect:
+                      rejects: []
+                      orders: {S1: {status: NEW, qty: 60}, B1: NEW}
+                """.formatted(pre ? "DAY" : "ATC"));
+        }
+        // Under the short sale price test a short sale is booked a tick above the bid: valued there,
+        // it is rejected rather than accepted and then blocking its owner.
+        passes("""
+            venue: {start: "10:00:00"}
+            participants: [{id: ALGO, risk: {creditLimit: "2000"}}]
+            instruments: [{symbol: XYZ, tick: "0.01", reference: "20.00"}]
+            steps:
+              - restrictShortSales: XYZ
+              - buy: {id: MB, by: MM, qty: 100, price: "20.00"}
+              - sell: {id: S1, by: ALGO, qty: 100, price: "10.00", short: true}
+              - expect:
+                  rejects: [{id: S1, code: CREDIT_LIMIT, text: "Exposure 2001.00 (open orders and today's executions 0, plus 2001.00) would exceed the credit limit of 2000"}]
+            """);
+    }
+
+    @Test
     void aKillSwitchBlockThatBecomesABreachIsReportedAndRiskSettingsAreChecked() {
         passes("""
             venue: {start: "09:00:00"}

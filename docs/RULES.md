@@ -448,9 +448,12 @@ participant's `risk` settings here:
   nothing) plus everything it executed today, buys and sells alike, at the trade prices (busts and
   corrections do not change it). A new order, or a replace that adds notional, that would take the
   exposure over the limit is rejected `CREDIT_LIMIT` (OrdRejReason 3; an OrderCancelReject for a
-  replace). The check values a midpoint peg where it would be pegged now (its limit if there is no
-  midpoint), and a sell in continuous trading at the best bid when that is above its limit, since it
-  would trade there; otherwise an order at its limit. If the exposure goes over the limit anyway (a
+  replace). The check values an order where it would be booked: at its limit, or inside a Limit
+  Up-Limit Down band or a tick above the bid under the short sale price test if it would be re-priced
+  there, and a midpoint peg where it would be pegged now (its limit if there is no midpoint). A sell
+  that meets the book at once (in continuous trading, not one waiting off the book such as a
+  market-on-close order or a regular-hours order in an extended-hours session, and not post-only)
+  is valued at the best bid instead when that is higher, since it would trade there. If the exposure goes over the limit anyway (a
   market order's executions, a sell executed in an auction above its limit, a peg that moved up with
   the midpoint, an order re-priced by the venue), the participant is blocked at that event: at the
   end of the operation, or of the auction or other scheduled event within a time advance (a
